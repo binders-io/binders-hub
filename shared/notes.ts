@@ -25,6 +25,12 @@ export interface Binder {
   notesBranch?: string
   /** Whether a Challenge's findings are posted as a review on its card's pull request: off unless turned on. */
   reviewComments?: boolean
+  /**
+   * Who opens a shared tree's pull requests when every part is done: `hub`, the hub itself as the binder's GitHub App,
+   * with one commit per part; `owner`, the runner of the person whose agent finished last, as them. Unset: the hub for a
+   * personal binder, the owner's runner for a team's.
+   */
+  shipAs?: 'hub' | 'owner'
   /** Whether a daily copy of the whole binder is pushed to that repo, on a branch of its own (binders-copies): off unless turned on. */
   copies?: boolean
   createdBy?: string

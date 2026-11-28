@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { LayoutGroup, motion, AnimatePresence } from 'motion/react'
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, ListFilter, MessageCircleQuestion, OctagonAlert, Plus, Sparkles, X } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, ListFilter, MessageCircleQuestion, OctagonAlert, Plug, Plus, Sparkles, X } from 'lucide-react'
 import { stages, type Agent, type Card, type Proposal, type Stage } from '../data/model'
-import { asksOf, cardNumber, mayTake, meantForNow } from '../../../shared/work.ts'
+import { asksOf, cardNumber, mayTake, meantForNow, shownStage, workModeOf } from '../../../shared/work.ts'
 import { nameFor, sameList, sameValues, useActions, useClock, useHub, type State } from '../data/store'
 import { forAttention, type Waiting } from '../../../shared/waiting.ts'
 import { useWaiting } from '../data/notify'
@@ -23,6 +23,10 @@ import { go, href } from '../route'
 
 const spring = { type: 'spring', stiffness: 380, damping: 34 } as const
 const noProposals: Proposal[] = []
+const noItems: ProposalItem[] = []
+
+/** What Distill proposed, as the board shows it: one proposal, or a note's proposals together as the parts of its one card. */
+type ProposalItem = { kind: 'one'; proposal: Proposal } | { kind: 'note'; noteId: string; proposals: Proposal[] }
 /** Done shows what finished in the last month: a board that keeps everything ever finished only grows. */
 const doneShownMs = 30 * 24 * 3600_000
 const doneCutoff = () => Date.now() - doneShownMs
@@ -69,29 +73,58 @@ export function Flow() {
   const [olderShown, setOlderShown] = useState(false)
   const toggleOlder = useCallback(() => setOlderShown((now) => !now), [])
   const cards = useMemo(() => allCards.filter((c) => binder === 'all' || c.binderId === binder), [allCards, binder])
+  // A card's parts are in it, not in the columns: by the card they're part of (one that's gone leaves them on their own).
+  const partsOf = useMemo(() => {
+    const ids = new Set(cards.map((c) => c.id))
+    const parts = new Map<string, Card[]>()
+    for (const c of cards) if (c.parent && ids.has(c.parent)) parts.set(c.parent, [...(parts.get(c.parent) ?? []), c])
+    return parts
+  }, [cards])
   const mineAgents = useMemo(() => new Set(agents.filter((a) => sameLogin(a.owner, me)).map((a) => a.id)), [agents, me])
   const filterAgents = useMemo(() => agents.filter((a) => cards.some((c) => c.agentId === a.id || c.meantFor === a.id)), [agents, cards])
   // A choice that has nothing behind it any more (an agent whose cards are all gone) isn't applied.
   const active = pick === 'mine' ? (me ? 'mine' : '') : filterAgents.some((a) => `agent:${a.id}` === pick) ? pick : ''
   const agentOf = active.startsWith('agent:') ? active.slice(6) : undefined
-  // Mine: cards I made, and what an agent I own holds or is meant for. A proposal is mine when I or an agent of mine made it, or it's meant for one.
-  const shownCards = useMemo(() => cards.filter((c) => !active || (agentOf ? c.agentId === agentOf || c.meantFor === agentOf : sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))), [cards, active, agentOf, me, mineAgents])
+  // Mine: cards I made, and what an agent I own holds or is meant for; a card with parts when one of them is. A proposal is mine when I or an agent of mine made it, or it's meant for one.
+  const shownCards = useMemo(() => {
+    const fits = (c: Card) => !active || (agentOf ? c.agentId === agentOf || c.meantFor === agentOf : sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))
+    const parted = new Set([...partsOf.values()].flat().map((c) => c.id))
+    return cards.filter((c) => !parted.has(c.id) && (fits(c) || (partsOf.get(c.id) ?? []).some(fits)))
+  }, [cards, partsOf, active, agentOf, me, mineAgents])
   const proposals = useMemo(() => allProposals.filter((p) => p.state === 'new' && (binder === 'all' || p.binderId === binder) && (!active || (agentOf ? p.by === agentOf || p.meantFor === agentOf : sameLogin(p.by, me) || mineAgents.has(p.by) || mineAgents.has(p.meantFor ?? '')))), [allProposals, binder, active, agentOf, me, mineAgents])
+  // A note that's one card shows what was proposed from it as one item, the parts of that card.
+  const notes = useHub((state) => state.notes)
+  const noteWork = useHub((state) => state.noteWork)
+  const folderRules = useHub((state) => state.folderRules)
+  const folders = useHub((state) => state.folders)
+  const proposalItems = useMemo((): ProposalItem[] => {
+    if (!showDistilled) return noItems
+    const ways = { noteWork, folderRules, folders }
+    const byNote = new Map<string, Proposal[]>()
+    for (const p of proposals) byNote.set(p.noteId, [...(byNote.get(p.noteId) ?? []), p])
+    const items: ProposalItem[] = []
+    for (const [noteId, list] of byNote) {
+      const note = notes.find((n) => n.id === noteId)
+      if (list.length > 1 && (!note || workModeOf(ways, note) === 'one-card')) items.push({ kind: 'note', noteId, proposals: list })
+      else items.push(...list.map((proposal): ProposalItem => ({ kind: 'one', proposal })))
+    }
+    return items
+  }, [proposals, showDistilled, notes, noteWork, folderRules, folders])
   const shownProposals = showDistilled ? proposals : noProposals
   const columns = useMemo(() => {
     const cutoff = doneCutoff()
     return stages.map((stage) => {
-      const all = shownCards.filter((c) => c.stage === stage.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      const all = shownCards.filter((c) => shownStage(c, partsOf.get(c.id) ?? []) === stage.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       if (stage.id !== 'live') return { stage, cards: all, older: 0 }
       // A time that can't be read counts as recent: better one too many than one lost.
       const recent = all.filter((c) => !(Date.parse(c.updatedAt) < cutoff))
       return { stage, cards: olderShown ? all : recent, older: all.length - recent.length }
     })
-  }, [shownCards, olderShown])
+  }, [shownCards, partsOf, olderShown])
   // What waits on you, as Home lists it: one slim line over the board, and the list itself a press away.
   const attention = forAttention(useWaiting(binder))
   const board = useRef<HTMLDivElement>(null)
-  const stageCounts = useMemo(() => columns.map(({ stage, cards: here }) => here.length + (stage.id === 'proposed' ? shownProposals.length : 0)), [columns, shownProposals])
+  const stageCounts = useMemo(() => columns.map(({ stage, cards: here }) => here.length + (stage.id === 'proposed' ? proposalItems.length : 0)), [columns, proposalItems])
   const filtering = cards.length > 0 && (!!me || filterAgents.length > 0)
   const activeName = active === 'mine' ? 'Mine' : agentOf ? filterAgents.find((a) => a.id === agentOf)?.name ?? 'Everyone' : 'Everyone'
 
@@ -154,7 +187,7 @@ export function Flow() {
         <LayoutGroup>
           <div className="columns" ref={board}>
             {columns.map(({ stage, cards: here, older }) => (
-              <Column key={stage.id} stage={stage} cards={here} proposals={stage.id === 'proposed' ? shownProposals : noProposals} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={olderShown} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
+              <Column key={stage.id} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={olderShown} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
             ))}
           </div>
         </LayoutGroup>
@@ -240,7 +273,7 @@ function StageSwitch({ counts, board }: { counts: number[]; board: RefObject<HTM
 interface ColumnProps {
   stage: (typeof stages)[number]
   cards: Card[]
-  proposals: Proposal[]
+  proposals: ProposalItem[]
   /** How many proposals are set aside, for saying why an empty column is empty. */
   hidden: number
   /** Done only: how many finished before the last month. */
@@ -286,9 +319,10 @@ const Column = memo(function Column({ stage, cards, proposals, hidden, older, ol
       <div className="column-cards">
         {stage.id === 'proposed' && (
           <AnimatePresence initial={false}>
-            {proposals.map((p) => {
-              const agent = agents.find((a) => a.id === p.meantFor)
-              return <ProposalCard key={p.id} proposal={p} agent={agent} />
+            {proposals.map((item) => {
+              if (item.kind === 'note') return <ProposalGroup key={`note-${item.noteId}`} noteId={item.noteId} proposals={item.proposals} />
+              const p = item.proposal
+              return <ProposalCard key={p.id} proposal={p} agent={agents.find((a) => a.id === p.meantFor)} />
             })}
           </AnimatePresence>
         )}
@@ -385,6 +419,80 @@ function ProposalCard({ proposal: p, agent }: { proposal: Proposal; agent?: Agen
   )
 }
 
+/**
+ * What Distill proposed from a note that's one card: one item, the parts of that card. Its title opens the parts in place;
+ * accepted, it's the note's card with them as its parts, worked together; dismissed, they all go.
+ */
+function ProposalGroup({ noteId, proposals }: { noteId: string; proposals: Proposal[] }) {
+  const store = useActions()
+  const may = useMayChangeBinder()
+  const { openItem } = useUI()
+  const note = useHub((state) => state.notes.find((n) => n.id === noteId))
+  const agents = useHub((state) => state.agents)
+  const [open, setOpen] = useState(false)
+  const accept = async () => {
+    const made = await attempt(() => store.acceptReading(noteId, proposals.map((p) => p.id)))
+    const cards = made?.filter((c) => !c.parent).length ?? 0
+    if (made?.[0]) toast(cards > 1 ? `On the board as ${cards} cards.` : 'On the board as one card, with its parts.', { action: { label: 'Open', run: () => openItem(made[0].id) } })
+  }
+  const dismiss = () => {
+    for (const p of proposals) store.dismissProposal(p.id)
+    toast('Dismissed.', { action: { label: 'Undo', run: () => { for (const p of proposals) store.restoreProposal(p.id) } } })
+  }
+  return (
+    <motion.div layout className="card proposal proposal-group" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }} transition={spring}>
+      <div className="card-top">
+        <span className="card-facts">
+          <span className="proposal-from"><Sparkles size={12} aria-hidden="true" />From a note</span>
+          <span className="num">{proposals.length} parts</span>
+        </span>
+        {may && <button type="button" className="card-dismiss" aria-label="Dismiss all" title="Dismiss all" onClick={dismiss}><X size={14} /></button>}
+      </div>
+      <h3>
+        <button type="button" className="proposal-open" aria-expanded={open} aria-controls={`proposal-note-${noteId}`} onClick={() => setOpen(!open)}>
+          <span>{note?.title ?? 'A note'}</span>
+          <ChevronDown size={14} aria-hidden="true" style={{ transform: open ? 'rotate(180deg)' : 'none' }} />
+        </button>
+      </h3>
+      {open && (
+        <ol className="proposal-parts" id={`proposal-note-${noteId}`}>
+          {proposals.map((p) => {
+            const agent = agents.find((a) => a.id === p.meantFor)
+            return <li key={p.id}><span>{p.title}</span><span className="size">{p.size}</span>{agent && <AgentAvatar agent={agent} size={16} />}</li>
+          })}
+        </ol>
+      )}
+      {may && (
+        <div className="proposal-actions">
+          <button type="button" className="button small primary" onClick={() => void accept()}>Accept as one card</button>
+          <a className="button small" href={href({ screen: 'notes', id: noteId })}>Open the note</a>
+        </div>
+      )}
+    </motion.div>
+  )
+}
+
+/** A card's parts, in it on the board: each one's stage, title, what it's doing and who has it. Read, not pressed: the card opens to them. */
+function CardParts({ parts }: { parts: Card[] }) {
+  const agents = useHub((state) => state.agents)
+  return (
+    <ol className="card-parts" aria-label="Its parts">
+      {parts.map((p) => {
+        const agent = agents.find((a) => a.id === (p.agentId ?? p.meantFor))
+        const asks = asksOf(p)
+        return (
+          <li key={p.id} className={`card-part ${p.stage}${asks ? ' asks' : ''}`}>
+            <i className={`dot ${stageTone[p.stage]}`} aria-hidden="true" />
+            <span className="card-part-title">{p.title}</span>
+            <span className="sr-only">{stages.find((s) => s.id === p.stage)?.title}</span>
+            {agent && <AgentAvatar agent={agent} size={14} live={p.stage === 'working'} />}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 /** What's been happening: every card's activity, newest first. Beside the board on a wide window, over it on the rest. */
 const Feed = memo(function Feed({ cards, agents, close }: { cards: Card[]; agents: Agent[]; close: () => void }) {
   useClock()
@@ -444,6 +552,9 @@ const CardView = memo(function CardView({ card, stage }: { card: Card; stage: St
   const split = splitCard && may ? () => splitCard(card.id) : undefined
   const select = useCallback((state: State) => cardFacts(state, card), [card])
   const { agent, pull, set, binder, noteTitle, untakeable } = useHub(select, sameValues)
+  const selectParts = useCallback((state: State) => state.cards.filter((c) => c.parent === card.id), [card.id])
+  const parts = useHub(selectParts, sameList)
+  const partsDone = parts.filter((p) => p.stage === 'live' || p.stage === 'review').length
   const asks = asksOf(card)
   const code = codeRepo(card, pull?.repo, binder?.repo)
   const checks = pull && checksSummary(pull.checks)
@@ -466,15 +577,20 @@ const CardView = memo(function CardView({ card, stage }: { card: Card; stage: St
         : stoppedBlock(card) ? <p className="card-stopped"><OctagonAlert size={12} aria-hidden="true" /><span>Stopped twice</span></p>
         : asks && <p className="card-asks"><MessageCircleQuestion size={12} aria-hidden="true" /><span>Asks: {asks}</span></p>}
       {card.stopped && !stoppedBlock(card) && asks && <p className="card-asks"><MessageCircleQuestion size={12} aria-hidden="true" /><span>Asks: {asks}</span></p>}
-      {stage === 'working' && card.progress !== undefined && (
+      {stage === 'working' && card.progress !== undefined && !parts.length && (
         <div className="card-work">
           <Progress value={card.progress} />
           <span className="doing">{card.doing ?? 'Working'}</span>
         </div>
       )}
+      {parts.length > 0 && <CardParts parts={parts} />}
       <div className="card-foot">
         <span className="card-who">
-          {agent
+          {parts.length
+            ? <span className="parts-done num" title={card.sharedTree ? 'Its parts work in one shared tree' : undefined}>{partsDone} of {parts.length} parts done{card.sharedTree ? ', one tree' : ''}</span>
+            : card.heldBy || card.meantForName
+            ? <span className="unclaimed client" title={card.heldBy ? `@${card.heldBy.login}’s MCP client has it` : 'Meant for an MCP client, by the name it goes by'}><Plug size={12} aria-hidden="true" /> {card.heldBy?.as ?? card.meantForName}</span>
+            : agent
             ? <AgentAvatar agent={agent} size={20} live={stage === 'working'} />
             : <span className={untakeable ? 'unclaimed none' : 'unclaimed'} title={untakeable ? 'No agent works in this binder and its repo: set an agent’s binders and repos on the Agents page, or mean this card for one.' : undefined}>{stage === 'ready' ? (untakeable ? 'No agent can take it' : 'Any agent') : ''}</span>}
         </span>

@@ -39,9 +39,11 @@ your own machines, where your code is: the hub only hands them work.
    docker compose -f deploy/compose.yml -f deploy/compose.port.yml up -d --build
    ```
 
-   A Caddyfile for it is two lines: `hub.example.com {` / `reverse_proxy 127.0.0.1:4400 }`. With a Cloudflare tunnel
-   instead, put `TUNNEL_TOKEN=…` in `/etc/binders/tunnel.env` and run
-   `docker compose -f deploy/compose.yml --profile tunnel up -d --build`.
+   A Caddyfile for it is two lines: `hub.example.com {` / `reverse_proxy 127.0.0.1:4400 }`. On a private mesh instead,
+   on a server nothing else can come in to, set `HUB_BIND=0.0.0.0` in `hub.env` so the mesh's devices reach the port,
+   and give it a name and HTTPS there (a Covee host: `covee host add <network> binders --to <device>:4400`); nothing
+   then comes in from the internet, and the hub follows GitHub by polling, as GitHub's webhooks can't reach it. With a Cloudflare tunnel, put
+   `TUNNEL_TOKEN=…` in `/etc/binders/tunnel.env` and add `--profile tunnel`.
 
 3. **Open the setup link.** Nobody can sign in to a new hub yet, so it prints a one-time link:
    `docker compose -f deploy/compose.yml logs hub | grep -i setup`. Open it to become the hub's first admin.
@@ -213,10 +215,14 @@ app is installed. Three steps:
    owner, or the members of its organization (add more with `HUB_ALLOWED_USERS` / `HUB_ALLOWED_ORGS`).
 
 Then give each binder its repo, in Settings → GitHub. People sign in to the hub through the app of the Binder whose
-address they're at (or the first Binder with one), and connect their GitHub to their other Binders from their account page (their picture, top right).
+address they're at; at the hub's own address, through the Binder chosen in Settings → Who gets in → Signing in with
+GitHub (or the first Binder with one). They connect their GitHub to their other Binders from their account page (their
+picture, top right).
 
 **Signing in, with a private GitHub App.** A private GitHub App lets only its own organization's members sign in
-through it. To let anyone you allow sign in, give the hub a GitHub OAuth App: set `GITHUB_OAUTH_CLIENT_ID` and
+through it: GitHub answers anyone else with a 404. When the people on a hub are in one organization and its first
+Binder's app is another's, sign them in through their own Binder's app (Settings → Who gets in → Signing in with GitHub,
+or `HUB_SIGN_IN_BINDER`). To let anyone you allow sign in, whatever their organization, give the hub a GitHub OAuth App: set `GITHUB_OAUTH_CLIENT_ID` and
 `GITHUB_OAUTH_CLIENT_SECRET` on the hub, with the callback `https://your-hub/auth/github/callback`. It asks
 GitHub only who people are; the hub's allowed people and each binder's members decide who gets in. What's done as
 someone on repos (approving, merging, an agent pushing as its owner) still goes through the GitHub App, which each
@@ -238,10 +244,10 @@ The hub's secret, which seals what it keeps, is `HUB_SECRET`, or `hub/.data/secr
 
 ## Options
 
-Settings → Who gets in has who may sign in and who the admins are, and Settings → Agents how change sets merge and who
+Settings → Who gets in has who may sign in, the Binder whose GitHub App they sign in through and who the admins are, and Settings → Agents how change sets merge and who
 agents commit as. They're kept by the hub and take effect at once. Only admins change them; until someone names admins, whoever
 can sign in can. An environment variable fixes one (Settings shows it as set on the hub): `HUB_ALLOWED_USERS`,
-`HUB_ALLOWED_ORGS`, `HUB_ADMINS`, `MERGE_METHOD`, `HUB_AGENT_COMMITS`.
+`HUB_ALLOWED_ORGS`, `HUB_ADMINS`, `HUB_SIGN_IN_BINDER`, `MERGE_METHOD`, `HUB_AGENT_COMMITS`.
 
 A few have no switch, as their defaults suit nearly every hub, and only an environment variable changes them:
 `HUB_POLL` (following GitHub by asking: `auto` while no webhook arrives, `on`, or `off`), `HUB_POLL_SECONDS` (how often, 30),
@@ -335,6 +341,21 @@ binders list            # every agent on this machine: running or not, its proce
 binders logs NAME -f    # what it's doing
 binders restart NAME    # also stop, start, remove; --all for every one
 ```
+
+The same `binders` is your own way into Binders from a terminal: sign in once, through your browser, and every tool you
+have as a person on the hub's MCP server is a command (`binders help` lists them all):
+
+```bash
+binders login --hub https://your-hub    # the hub's Allow page, as for any MCP client; --in BINDER for one Binder of it
+binders cards --stage ready             # also card CARD, card-new, comment, assign, card-split, card-done…
+binders notes                           # also note, note-new, note-edit, note-move, accept, dismiss…
+binders ask "Where is the deploy runbook?"
+binders logout
+```
+
+It signs in as an OAuth client of the hub on a loopback address of its own, keeps its tokens in `~/.binders/person`,
+readable by you alone, and renews them as they run out. The connection is listed, and can be stopped, under Your
+account.
 
 The installer asks for Node 22 or newer, as an agent's terminal links to the hub with Node's own WebSocket; on an older
 Node, cards still work, and the runner says once that terminals need 22.

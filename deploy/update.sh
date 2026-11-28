@@ -18,6 +18,9 @@ running=$(cat "$data/deployed" 2>/dev/null || true)
 
 echo "Updating to $next (running ${running:-nothing})."
 git checkout -q -f --detach "$next"
+# This script may have just changed under itself: the commit's own copy runs instead, once, from the top. Bash reads a
+# script as it goes, so without this a commit that changes it is deployed by the one before it.
+if [ -z "${BINDERS_UPDATE_AGAIN:-}" ]; then BINDERS_UPDATE_AGAIN=1 exec "$src/deploy/update.sh" "$@"; fi
 # What the image is built from, so the hub can say which commit it runs.
 export BINDERS_COMMIT=$next
 BINDERS_COMMIT_SUBJECT=$(git log -1 --format=%s "$next")
@@ -40,9 +43,16 @@ if ! docker build --target test -t binders-hub:test . >"$data/test.log" 2>&1; th
   exit 1
 fi
 
-# With a tunnel's settings, the tunnel; without, the hub on a port of this machine for Caddy or nginx.
-compose=(-f deploy/compose.yml)
-if [ -f "$etc/tunnel.env" ]; then compose+=(--profile tunnel); else compose+=(-f deploy/compose.port.yml); fi
+# The hub on a port of this machine, for what serves it from here: Caddy or nginx on loopback (the default), or the
+# devices of a mesh (Tailscale's, Covee's), with HUB_BIND=0.0.0.0 in hub.env on a server nothing else can come in to.
+# HUB_BIND and HUB_PORT are read from hub.env as compose's env_file reads it, quoted or not. With a tunnel's settings,
+# the tunnel too.
+for name in HUB_BIND HUB_PORT; do
+  value=$(sed -n "s/^$name=//p" "$etc/hub.env" 2>/dev/null | tail -n 1 | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')
+  if [ -n "$value" ]; then export "$name=$value"; fi
+done
+compose=(-f deploy/compose.yml -f deploy/compose.port.yml)
+if [ -f "$etc/tunnel.env" ]; then compose+=(--profile tunnel); fi
 # A machine the hub keeps for agents that have none: the sandbox service, when the hub's settings hold the secret both
 # ends need. The hub reads its address and secret from hub.env; compose reads the secret here, for the sandbox itself.
 # Quoted or not, as compose's env_file reads it for the hub, so both ends have the same secret.

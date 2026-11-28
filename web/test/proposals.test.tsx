@@ -93,7 +93,7 @@ describe('Dismiss', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(await within(proposed()).findByRole('button', { name: 'Add dark mode' })).toBeTruthy()
     // What the hub ends up with is that it's new again.
-    await waitFor(() => expect(changes(posted).filter((c) => c.type === 'proposal.update').at(-1)).toEqual({ type: 'proposal.update', id: 'p1', fields: { state: 'new' } }))
+    await waitFor(() => expect(changes(posted).filter((c) => c.type === 'proposal.update').at(-1)).toEqual({ type: 'proposal.update', id: 'p1', fields: { state: 'new', since: expect.any(String) } }))
   })
 })
 

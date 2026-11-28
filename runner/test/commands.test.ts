@@ -77,3 +77,55 @@ describe('the reasoning a person asks for', () => {
     assert.equal(runner.commandFor({ tool: 'claude', access: 'full', timeoutMinutes: 60 }, 'k', '/tmp', undefined, 'Go').env.MAX_THINKING_TOKENS, undefined)
   })
 })
+
+describe('OpenCode', () => {
+  type Built = { args: string[] }
+  type Seen = { standalone: boolean; tuiModel: boolean } | undefined
+  const make = async (seen: Seen) => {
+    const { Runner } = await import('../src/runner.ts')
+    const runner = new Runner({ hubUrl: 'http://hub.test', token: 'bnd_x', workspace: '/tmp' }) as unknown as {
+      opencodeSeen: Seen
+      commandFor: (settings: object, key: string, dir: string, mcp: string | undefined, prompt: string) => Built
+      interactiveFor: (settings: object, dir: string, mcp: string | undefined) => Built
+      mcpConfig: (settings: object) => Promise<{ path?: string; env: Record<string, string> }>
+    }
+    runner.opencodeSeen = seen
+    return runner
+  }
+  const settings = { tool: 'opencode', access: 'full', timeoutMinutes: 10, worktrees: false, model: 'foundry/DeepSeek-V4.1-Flash-1017' }
+
+  it('runs each card and terminal with a private server on OpenCode 2, and its interface without -m, which it lacks', async () => {
+    const runner = await make({ standalone: true, tuiModel: false })
+    assert.deepEqual(runner.commandFor(settings, 'k', '/tmp', '/tmp/mcp.json', 'Go').args, ['run', '--standalone', '--auto', '-m', 'foundry/DeepSeek-V4.1-Flash-1017', 'Go'])
+    assert.deepEqual(runner.interactiveFor(settings, '/tmp', '/tmp/mcp.json').args, ['--standalone'])
+  })
+
+  it('runs as before on an OpenCode with no background service, or when it isn’t known', async () => {
+    for (const seen of [{ standalone: false, tuiModel: true }, undefined]) {
+      const runner = await make(seen)
+      assert.deepEqual(runner.commandFor(settings, 'k', '/tmp', '/tmp/mcp.json', 'Go').args, ['run', '--auto', '-m', 'foundry/DeepSeek-V4.1-Flash-1017', 'Go'])
+      assert.deepEqual(runner.interactiveFor(settings, '/tmp', '/tmp/mcp.json').args, ['-m', 'foundry/DeepSeek-V4.1-Flash-1017'])
+    }
+  })
+
+  it('puts its model in the config it’s given, beside Binders’ server, so its own interface uses it too', async () => {
+    const { readFile } = await import('node:fs/promises')
+    const runner = await make({ standalone: true, tuiModel: false })
+    const config = await runner.mcpConfig(settings)
+    const written = JSON.parse(await readFile(config.path!, 'utf8')) as { model?: string; mcp?: Record<string, { url: string }> }
+    assert.equal(config.env.OPENCODE_CONFIG, config.path)
+    assert.equal(written.model, 'foundry/DeepSeek-V4.1-Flash-1017')
+    assert.equal(written.mcp?.binders_hub?.url, 'http://hub.test/mcp')
+    const none = JSON.parse(await readFile((await runner.mcpConfig({ ...settings, model: undefined })).path!, 'utf8')) as { model?: string }
+    assert.equal('model' in none, false)
+  })
+})
+
+describe('where a runner works', () => {
+  it('takes a workspace typed for a run, and lets the agent’s own setting go over a service’s, the folder it was set up from', async () => {
+    const { workspaceChosen } = await import('../src/runner.ts')
+    assert.equal(workspaceChosen({ workspace: '/code' }), true)
+    assert.equal(workspaceChosen({ workspace: '/Users/me/Documents/BindersPublic', 'token-file': '/Users/me/.binders/agents/opencode.token' }), false)
+    assert.equal(workspaceChosen({}), false)
+  })
+})

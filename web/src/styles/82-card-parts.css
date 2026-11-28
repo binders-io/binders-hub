@@ -1,0 +1,38 @@
+/* A card's parts, in it on the board: one quiet row each, its stage as a dot. Rows, not cards: never a card in a card. */
+.card-parts { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; border-top: 1px solid var(--line); padding-top: var(--space-4); }
+.card-part { display: flex; align-items: center; gap: var(--space-4); min-width: 0; font-size: var(--font-12); line-height: var(--leading-12); color: var(--text-2); }
+.card-part .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.card-part-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-part.live .card-part-title { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.card-part.asks .card-part-title { color: var(--amber); }
+.card-part > :last-child:not(.card-part-title):not(.sr-only) { flex: none; }
+.parts-done { font-size: var(--font-12); color: var(--muted); }
+
+/* A note's proposals, as the parts of its one card: the parts listed when it's opened. */
+.proposal-parts { margin: 0; padding: 0 0 0 var(--space-16); display: grid; gap: var(--space-4); font-size: var(--font-13); line-height: var(--leading-13); color: var(--text-2); }
+.proposal-parts li { display: flex; align-items: center; gap: var(--space-4); }
+.proposal-parts li > span:first-child { flex: 1; min-width: 0; }
+.proposal-parts .size { flex: none; padding: 1px 5px; border-radius: var(--r-xs); border: 1px solid var(--line-strong); font: 700 10px/1.2 var(--body); color: var(--muted); }
+
+/* A card's parts on its own page: one row each, with who has it, what it's doing and its terminal. */
+.work-parts { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-8); }
+.work-part { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4) var(--space-8); align-items: center; padding: var(--space-8) var(--space-12); border: 1px solid var(--line); border-radius: var(--r); background: var(--tile); }
+.work-part-title { display: flex; align-items: center; gap: var(--space-8); min-width: 0; font-weight: 600; color: var(--text); text-decoration: none; }
+.work-part-title:hover { text-decoration: underline; }
+.work-part-title .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.work-part-who { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--font-13); color: var(--text-2); }
+.work-part-now { grid-column: 1 / -1; margin: 0; display: grid; gap: var(--space-4); font-size: var(--font-13); color: var(--text-2); }
+.work-part-now.asks { color: var(--amber); }
+.work-part-term { grid-column: 1 / -1; font-size: var(--font-13); }
+
+/* Meant for an MCP client by name, in the agent picker: a name to type, and give. */
+.agent-menu-name { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-4) var(--space-8); }
+.agent-menu-name input { flex: 1; min-width: 0; }
+.unclaimed.client { display: inline-flex; align-items: center; gap: var(--space-4); }
+
+.work-part-actions { grid-column: 1 / -1; display: flex; gap: var(--space-8); }
+.work-parts-ship { margin: var(--space-8) 0 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); font-size: var(--font-13); color: var(--text-2); }
+
+/* A note's target branch, in its Distill panel. */
+.distill-base { display: flex; align-items: center; gap: var(--space-8); font-size: var(--font-13); color: var(--text-2); }
+.distill-base input { flex: 1; min-width: 0; font-family: var(--mono, ui-monospace, monospace); }

@@ -6,11 +6,14 @@ import { binderContext, howBindersWorks } from '../../shared/guide.ts'
 import { commentOn, propose } from './noteChanges.ts'
 import { briefText, docsFolderName, docsGiven, repoDocs } from '../../shared/briefs.ts'
 import { byWorst, challengeSet, confidences, setOfCard, replyVerdicts, doneWhenPoints, findingKinds, marks, numberedDiff, severities, type BlastRadius, type Confidence, type FindingKind, type Mark, type ReplyVerdict, type Severity } from '../../shared/changeSet.ts'
-import { agentNamed, goesBy, briefId, briefJobFor, briefMost, briefOf, challengeFor, chatFor, debriefFor, defaultRunner, nextFor, worksIn, repliesFor, resumeFor, setChallengeFor, setDebriefFor, type Card, type ChangeSet, type Chat, type Provider, type RepoBrief, pinned, unreadWorkOf } from '../../shared/work.ts'
+import { agentNamed, partsWanted, workModeOf, goesBy, briefId, briefJobFor, briefMost, briefOf, challengeFor, chatFor, debriefFor, defaultRunner, nextFor, worksIn, repliesFor, resumeFor, setChallengeFor, setDebriefFor, type Card, type ChangeSet, type Chat, type Provider, type RepoBrief, pinned, unreadWorkOf } from '../../shared/work.ts'
 import type { Change, Entry } from '../../shared/state.ts'
 import type { Actions } from './actions.ts'
 import type { SentTest } from './actions/debriefs.ts'
+import type { TreeChange } from './sharedTrees.ts'
+import { sharedFileMost } from '../../shared/sharedTree.ts'
 import { Refused, type Hub } from './hub.ts'
+import { proposeWork } from './proposals.ts'
 import { askOfAgent, commentAskOfAgent, type JiraConnection } from './jira.ts'
 
 // The hub's MCP server: how an agent registered here finds work, takes it, says what it's doing, asks, and hands it
@@ -66,7 +69,10 @@ a trap), add_repo_lesson says it in one line. A runner may give you kind: brief 
 brief as its prompt says, and send it with send_repo_brief.
 
 Another agent working now can be told something with message_agent, and what it says reaches you the same way, as you
-work. It's a colleague's word, not a person's: it can't approve anything or widen what you may do.
+work. It's a colleague's word, not a person's: it can't approve anything or widen what you may do. In a part of a shared
+tree, when another part's work is wrong and it's that part's to fix (its code fails your part's tests, say), send it back
+with send_back_part, saying what's wrong: your part waits and carries on by itself when that part is done again, even
+when it was finished, or is your own agent's.
 
 To turn a note into work, read it and propose_work_items: people accept them onto the board. create_folder and move_note
 keep a binder's notes in order.`
@@ -115,7 +121,7 @@ export function mayMakeWork(change: Change): boolean {
 /** Stages as agents read them: "live" is the board's name for done, in production or simply finished. */
 /** A debrief or Challenge to do: of a card, or of a whole change set (its id then names the set). */
 type Job = { id: string; title: string; stage: AgentStage; askedBy?: string; effort?: string }
-type Found = { chat: Chat } | { debrief: Job } | { challenge: Job } | { replies: Card } | { brief: RepoBrief } | { card: Card; resume: boolean }
+type Found = { chat: Chat } | { debrief: Job } | { challenge: Job } | { replies: Card } | { brief: RepoBrief } | { ship: Card } | { card: Card; resume: boolean }
 
 type AgentStage = 'proposed' | 'ready' | 'working' | 'blocked' | 'review' | 'done'
 const stageFor = (stage: Card['stage']): AgentStage => (stage === 'live' ? 'done' : stage)
@@ -187,7 +193,19 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     id: card.id, title: card.title, binder: hub.state.binders.find((b) => b.id === card.binderId)?.name, repo: actions.repoOf(card), stage: stageFor(card.stage), size: card.size,
     holder: hub.state.agents.find((a) => a.id === card.agentId)?.name, holder_id: card.agentId, meant_for: hub.state.agents.find((a) => a.id === card.meantFor)?.name,
     issue: card.issue?.url, jira: card.jira?.key, waits_for: card.waitsFor, needs_you: reviewing(card) ? undefined : card.needsYou, permission: card.permission,
+    // The branch its work starts from and its pull request goes to, where the repo has it.
+    ...(card.base ? { base: card.base } : {}),
   })
+  // A part of a shared tree: the card it's a part of, and the others working in the tree with it.
+  const sharedTreeOf = (card: Card) => {
+    const parent = card.parent ? hub.state.cards.find((c) => c.id === card.parent) : undefined
+    if (!parent?.sharedTree) return undefined
+    return {
+      id: parent.id, title: parent.title, parts: hub.state.cards.filter((c) => c.parent === parent.id).map((c) => ({ id: c.id, title: c.title, stage: stageFor(c.stage), holder: hub.state.agents.find((a) => a.id === c.agentId)?.name })),
+      // The hub pins Go modules across the tree's repos (goPins.ts): parts mustn't.
+      ...(actions.trees?.pinsGo ? { go_modules: 'A go.mod requiring the module of another repo in this tree: don’t pin it at a commit or point it at a folder (replace) yourself. The hub pins it when it ships the tree, at the commit that repo ships as, and again at what it merges as. To build against the tree’s version while you work, put a go.work in the folder above the repos (it isn’t in any repo, so it stays on your machine).' } : {}),
+    }
+  }
   // Its own Jira connection can do what the hub's can't: act as the person it works for.
   const inJira = (card: Card) => (jira?.on() ? askOfAgent(jira.settings, card, agentId) : undefined)
   const full = (card: Card) => reviewing(card) ? {
@@ -206,6 +224,7 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     }),
     plan: card.plan,
     pull_request: card.prId,
+    shared_tree: sharedTreeOf(card),
     debrief: card.debrief ? { state: card.debrief.state, by: hub.state.agents.find((a) => a.id === card.debrief!.agentId)?.name } : undefined,
     challenge: card.challenge ? { state: card.challenge.state, by: hub.state.agents.find((a) => a.id === card.challenge!.agentId)?.name, findings: card.challenge.findings?.length, replies: card.challenge.replies?.state } : undefined,
     // What people said back, newest last: answers to your questions come here.
@@ -233,12 +252,12 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
 
   server.registerTool('update_profile', {
     description: 'Says what this agent can do and where it runs, so work meant for it finds it: skills, repos, where it runs (a runner says its machine and folder here).',
-    inputSchema: { skills: z.array(z.string()).optional(), repos: z.array(z.string()).optional(), runs_on: z.string().optional(), provider: z.enum(['claude', 'openai', 'copilot', 'opencode', 'dsh', 'cursor', 'gemini', 'pi', 'amp', 'goose', 'aider', 'qwen', 'other']).optional(), models: z.array(z.string()).max(400).optional(), tool_models: z.record(z.string(), z.array(z.string()).max(400)).optional(), runner: z.object({ version: z.string().max(20), parallel: z.number().int().min(1).max(16), id: z.string().max(64).optional(), enterprise_mcp: z.boolean().optional(), bypass_off: z.boolean().optional(), gone: z.boolean().optional() }).optional() },
-  }, run(async (args: { skills?: string[]; repos?: string[]; runs_on?: string; provider?: Provider; models?: string[]; tool_models?: Record<string, string[]>; runner?: { version: string; parallel: number; id?: string; enterprise_mcp?: boolean; bypass_off?: boolean; gone?: boolean } }) => {
+    inputSchema: { skills: z.array(z.string()).optional(), repos: z.array(z.string()).optional(), runs_on: z.string().optional(), provider: z.enum(['claude', 'openai', 'copilot', 'opencode', 'dsh', 'cursor', 'gemini', 'pi', 'amp', 'goose', 'aider', 'qwen', 'other']).optional(), models: z.array(z.string()).max(400).optional(), tool_models: z.record(z.string(), z.array(z.string()).max(400)).optional(), runner: z.object({ version: z.string().max(20), parallel: z.number().int().min(1).max(16), id: z.string().max(64).optional(), enterprise_mcp: z.boolean().optional(), bypass_off: z.boolean().optional(), gone: z.boolean().optional(), platform: z.string().max(20).optional() }).optional() },
+  }, run(async (args: { skills?: string[]; repos?: string[]; runs_on?: string; provider?: Provider; models?: string[]; tool_models?: Record<string, string[]>; runner?: { version: string; parallel: number; id?: string; enterprise_mcp?: boolean; bypass_off?: boolean; gone?: boolean; platform?: string } }) => {
     const agent = me()
     const updated = await actions.putAgent(agent.owner, { name: agent.name, skills: args.skills ?? agent.skills, repos: args.repos ?? agent.repos, runsOn: args.runs_on ?? agent.runsOn, provider: args.provider ?? agent.provider }, agent.id)
     // The models its runner found, so the Agents page offers them by name.
-    if (args.runner) await hub.record({ kind: 'agent', id: agentId }, { type: 'agent.put', agent: { ...hub.state.agents.find((a) => a.id === agentId)!, runnerSeen: { version: args.runner.version, parallel: args.runner.parallel, at: new Date().toISOString(), ...(args.runner.enterprise_mcp ? { enterpriseMcp: true } : {}), ...(args.runner.bypass_off ? { bypassOff: true } : {}) } } })
+    if (args.runner) await hub.record({ kind: 'agent', id: agentId }, { type: 'agent.put', agent: { ...hub.state.agents.find((a) => a.id === agentId)!, runnerSeen: { version: args.runner.version, parallel: args.runner.parallel, at: new Date().toISOString(), ...(args.runner.enterprise_mcp ? { enterpriseMcp: true } : {}), ...(args.runner.bypass_off ? { bypassOff: true } : {}), ...(args.runner.platform ? { platform: args.runner.platform } : {}) } } })
     // A runner saying who it is hears of the agent's others: two runners for one agent take the same work.
     if (args.runner?.id && args.runner.gone) {
       hub.runnerGone(agentId, args.runner.id)
@@ -393,8 +412,8 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
 
   server.registerTool('wait_for_work', {
     description: 'Waits (up to timeout_seconds, at most 50) for a card this agent could take, and returns it without taking it: a card you hold where a person answered your question or commented comes first, with resume: true. Returns "nothing yet" when none comes. While it waits, this agent shows as listening.',
-    inputSchema: { runner_id: z.string().max(64).optional().describe('a runner’s own id, so the hub knows how many run for this agent'), timeout_seconds: z.number().int().min(0).max(50).optional(), chats: z.boolean().optional().describe('true if you can answer chats about notes'), debriefs: z.boolean().optional().describe('true if you can write cards’ debriefs'), challenges: z.boolean().optional().describe('true if you can challenge (review) cards other agents wrote'), busy: z.array(z.string()).max(50).optional().describe('cards, chats, debriefs (debrief:<card id>) Challenges (challenge:<card id>), replies (replies:<card id>) and briefs (brief:<owner/name>) you are already working on, so they are not given again'), named: z.boolean().optional().describe('true to be offered only cards given to you by name'), cards: z.boolean().optional().describe('false to wait for chats, debriefs, Challenges or replies only'), replies: z.boolean().optional().describe('true if you can reply to a Challenge’s findings on work you wrote'), briefs: z.boolean().optional().describe('true if you can write repos’ briefs') },
-  }, run(async ({ runner_id, timeout_seconds, chats, debriefs, challenges, replies, briefs, busy = [], cards = true, named = false }: { runner_id?: string; timeout_seconds?: number; chats?: boolean; debriefs?: boolean; challenges?: boolean; replies?: boolean; briefs?: boolean; busy?: string[]; cards?: boolean; named?: boolean }) => {
+    inputSchema: { runner_id: z.string().max(64).optional().describe('a runner’s own id, so the hub knows how many run for this agent'), timeout_seconds: z.number().int().min(0).max(50).optional(), chats: z.boolean().optional().describe('true if you can answer chats about notes'), debriefs: z.boolean().optional().describe('true if you can write cards’ debriefs'), challenges: z.boolean().optional().describe('true if you can challenge (review) cards other agents wrote'), busy: z.array(z.string()).max(50).optional().describe('cards, chats, debriefs (debrief:<card id>) Challenges (challenge:<card id>), replies (replies:<card id>) and briefs (brief:<owner/name>) you are already working on, so they are not given again'), named: z.boolean().optional().describe('true to be offered only cards given to you by name'), cards: z.boolean().optional().describe('false to wait for chats, debriefs, Challenges or replies only'), replies: z.boolean().optional().describe('true if you can reply to a Challenge’s findings on work you wrote'), briefs: z.boolean().optional().describe('true if you can write repos’ briefs'), ships: z.boolean().optional().describe('true if you can ship a shared tree again (busy: ship:<card id>)') },
+  }, run(async ({ runner_id, timeout_seconds, chats, debriefs, challenges, replies, briefs, ships, busy = [], cards = true, named = false }: { runner_id?: string; timeout_seconds?: number; chats?: boolean; debriefs?: boolean; challenges?: boolean; replies?: boolean; briefs?: boolean; ships?: boolean; busy?: string[]; cards?: boolean; named?: boolean }) => {
     if (runner_id) hub.runnerSeen(agentId, runner_id)
     // A person waiting in a chat comes first, then a debrief they asked for, then a Challenge, then findings to reply
     // to, then a card it holds that a person answered, then a new card.
@@ -416,6 +435,9 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
       if (replying) return { replies: replying }
       const brief = briefs ? briefJobFor(hub.state, me(), busy) : undefined
       if (brief) return { brief }
+      // A shared tree a person asked to ship again, that this agent worked a part of.
+      const ship = ships ? hub.state.cards.find((c) => c.sharedTree && c.shipWanted && !busy.includes(`ship:${c.id}`) && hub.state.cards.some((p) => p.parent === c.id && p.agentId === agentId)) : undefined
+      if (ship) return { ship }
       if (!cards) return undefined
       const resumed = resumeFor(hub.state, me(), busy)
       // Cards it was just turned away from, for its owner's reach on GitHub, aren't offered again for a while.
@@ -455,6 +477,7 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     }
     if (!result) return text('nothing yet')
     if ('chat' in result) return text({ kind: 'chat', ...chatView(result.chat) })
+    if ('ship' in result) return text({ kind: 'ship', id: result.ship.id, title: result.ship.title })
     if ('challenge' in result) return text({ kind: 'challenge', id: result.challenge.id, title: result.challenge.title, stage: result.challenge.stage, asked_by: result.challenge.askedBy, effort: result.challenge.effort })
     if ('replies' in result) return text({ kind: 'replies', id: result.replies.id, title: result.replies.title, stage: stageFor(result.replies.stage), asked_by: result.replies.challenge?.replies?.askedBy, findings: result.replies.challenge?.findings?.length })
     if ('brief' in result) {
@@ -655,6 +678,38 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     return text({ ok: true, files: worktree.files.length, cut: !!worktree.cut })
   }))
 
+  // A shared tree's parts (sharedTrees.ts): their runners keep it, between the agent's steps.
+  const fileChange = z.object({ repo: z.string().max(200), path: z.string().max(1000), base_v: z.number().int().min(0), content: z.string().max(sharedFileMost).optional(), deleted: z.boolean().optional(), exec: z.boolean().optional() })
+  server.registerTool('join_shared_tree', {
+    description: 'For a runner starting a part of a shared tree: the commit each repo starts from (yours set it for a repo nobody has yet) and every file the parts have changed, to lay over those commits.',
+    inputSchema: { id: z.string(), bases: z.record(z.string(), z.string()) },
+  }, run(async ({ id, bases }: { id: string; bases: Record<string, string> }) => text(await actions.trees.join(agentId, id, bases))))
+
+  server.registerTool('sync_shared_tree', {
+    description: 'For a runner keeping a shared tree: the files its part changed, each with the version it was changed from, in; what the other parts changed since `since` out. A change made from an older version comes back with the tree’s, to merge and send again.',
+    inputSchema: { id: z.string(), since: z.number().int().min(0), changes: z.array(fileChange).max(500) },
+  }, run(async ({ id, since, changes }: { id: string; since: number; changes: TreeChange[] }) => text(await actions.trees.sync(agentId, id, since, changes))))
+
+  server.registerTool('lease', {
+    description: 'In a part of a shared tree: takes something only one agent should use at a time (a port, a test database, an account), by name, or frees it. It lasts until the part is done, or 20 minutes after its runner was last heard from.',
+    inputSchema: { id: z.string(), name: z.string(), free: z.boolean().optional() },
+  }, run(async ({ id, name, free }: { id: string; name: string; free?: boolean }) => text(await actions.trees.lease(agentId, id, name, free))))
+
+  server.registerTool('finish_shared_part', {
+    description: 'For a runner whose part of a shared tree is done: frees its leases, and says whether it ships the tree (every part is done and nobody else is shipping it), with the card and what each part did.',
+    inputSchema: { id: z.string() },
+  }, run(async ({ id }: { id: string }) => text(await actions.trees.finish(agentId, id))))
+
+  server.registerTool('get_ship_plan', {
+    description: 'For a runner shipping a shared tree again (wait_for_work’s ship): the part of its agent’s it ships as, the card, what each part did, and the plan of one commit per part for each repo. Then ship_shared_tree with that part.',
+    inputSchema: { id: z.string() },
+  }, run(async ({ id }: { id: string }) => text(await actions.trees.shipFor(agentId, id))))
+
+  server.registerTool('ship_shared_tree', {
+    description: 'For the runner shipping a shared tree: its pull requests, one per repo, which put the card in review, or why it couldn’t open them.',
+    inputSchema: { id: z.string(), pull_requests: z.array(z.string()).max(12).optional(), failed: z.string().max(2000).optional() },
+  }, run(async ({ id, pull_requests, failed }: { id: string; pull_requests?: string[]; failed?: string }) => text(await actions.trees.shipped(agentId, id, { pulls: pull_requests, failed }))))
+
   server.registerTool('get_change_set', {
     description: 'A card’s Change Set: everything its work proposes (or, given a change set’s id, all its pull requests together, every card’s brief and done-when points, for its debrief). The pull request’s diff and checks, or before there is one its worktree’s diff; the brief, its done-when as the points a debrief marks, the note’s words; the agent’s plan and log; and the debrief on the card, with out_of_date: the commits that landed since it was written, when there are some. outline: true gives all that with each file’s size instead of its diff; file then gives one file’s diff (in parts when it’s long: part 2, 3…), so you read it a file at a time.',
     inputSchema: { id: z.string(), outline: z.boolean().optional(), file: z.string().optional().describe('one file’s path, as the outline names it'), part: z.number().int().min(1).optional() },
@@ -759,16 +814,44 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
 
   server.registerTool('get_challenge_set', {
     description: 'For a card or a change set you are asked to challenge: blast_radius (when its runner worked it out: each function, type or export the change added, changed or removed, its uses elsewhere in the code that the change didn’t touch, and the tests that mention it; found by name, so check each before trusting it: a removed one still used, or a changed one whose callers weren’t updated, is where things break), its diff (each line numbered as in the file: the new file’s number for added and unchanged lines, the old file’s for removed ones), the pull request and its checks, the brief, its done-when points and the note’s words. A change set gives all its pull requests (pulls) together, each file named with its pull request ("owner/repo#7: path"), every card’s brief and done-when: look for what goes wrong between them too. Not its authors’ plan, log or conversation.',
-    inputSchema: { id: z.string(), outline: z.boolean().optional().describe('true: each file’s size instead of its diff, to read a file at a time'), file: z.string().optional().describe('one file’s path, as the outline names it: its numbered diff'), part: z.number().int().min(1).optional() },
-  }, run(async ({ id, outline, file, part }: { id: string; outline?: boolean; file?: string; part?: number }) => {
+    inputSchema: { id: z.string(), outline: z.boolean().optional().describe('true: each file’s size instead of its diff, to read a file at a time; for a change set of several pull requests, each pull request in a line'), pull: z.string().optional().describe('one pull request of a change set, as owner/repo#number (or repo#number): its card’s brief and done-when, and its files’ sizes'), file: z.string().optional().describe('one file’s path, as the outline names it: its numbered diff'), part: z.number().int().min(1).optional() },
+  }, run(async ({ id, outline, pull, file, part }: { id: string; outline?: boolean; pull?: string; file?: string; part?: number }) => {
     const set = challengeSet(await actions.challengeSet(agentId, id))
     if (file) return text(oneFile(set.files, file, part, (f) => numberedDiff(f)))
+    const pulls = set.pulls ?? []
+    // One pull request of a change set: its card's brief and points, and its files to read one at a time.
+    if (pull) {
+      const named = pull.trim().toLowerCase()
+      const one = pulls.find((p) => p.id.toLowerCase() === named || `${p.repo.split('/')[1]}#${p.number}`.toLowerCase() === named)
+      if (!one) return text(`No pull request ${pull} in it. Its pull requests: ${pulls.map((p) => p.id).join(', ') || 'none'}.`)
+      const own = pulls.length > 1 ? set.files.filter((f) => f.path.startsWith(`${one.id}: `)) : set.files
+      const card = hub.state.cards.find((c) => c.id === one.card?.id)
+      return text({
+        pull: one, card: card ? { id: card.id, title: card.title } : undefined, brief: card?.brief, done_when_points: card ? doneWhenPoints(card.doneWhen) : undefined,
+        files: own.map((f) => ({ path: f.path, added: f.added, removed: f.removed, parts: partsOf(numberedDiff(f)) })),
+        read_each: 'get_challenge_set with file (its path as named here, and part for a file in parts) gives each file’s numbered diff.',
+      })
+    }
     const blast = actions.challenging(agentId, id)?.challenge.blast
     const files = set.files.map((f) => ({ path: f.path, added: f.added, removed: f.removed, diff: numberedDiff(f) }))
     const size = files.reduce((n, f) => n + f.diff.length, 0)
     // Too big to read in one answer (a change set of many pull requests, stacked ones repeating each other's work): the
     // overview, and the reviewer reads the diffs itself in its folder, one pull request at a time.
     const tooBig = size > diffSentAtOnce
+    // A change set of several pull requests, too big to send or asked for in outline: each pull request in a line, first,
+    // and how to read on. Every card's brief joined (as a whole answer has it) is more than an answer holds, and was all
+    // a model was shown of one of 80 pull requests: it never saw them listed.
+    if (pulls.length > 1 && (tooBig || outline)) {
+      const checks = (p: (typeof pulls)[number]) => { const failed = p.checks.filter((c) => c.state === 'failed').map((c) => c.name); return failed.length ? `failed: ${failed.join(', ')}` : p.checks.some((c) => c.state !== 'passed') ? 'running' : p.checks.length ? 'passed' : 'none' }
+      return text({
+        card: { ...set.card, stage: stageFor(set.card.stage) },
+        size: `${pulls.length} pull requests, ${files.length} files, ${files.reduce((n, f) => n + f.added + f.removed, 0).toLocaleString('en')} changed lines${tooBig ? ': too big to send at once' : ''}.`,
+        read_on: 'Read it a pull request at a time: get_challenge_set with pull (its id here) gives its card’s brief, its done-when points and its files; then file (and part) gives each file’s numbered diff. Send findings with add_findings as you go, and look for what goes wrong between pull requests too.',
+        pulls: pulls.map((p) => ({ id: p.id, title: p.title.slice(0, 120), card: p.card?.title.slice(0, 120), files: files.filter((f) => f.path.startsWith(`${p.id}: `)).length, added: files.filter((f) => f.path.startsWith(`${p.id}: `)).reduce((n, f) => n + f.added, 0), removed: files.filter((f) => f.path.startsWith(`${p.id}: `)).reduce((n, f) => n + f.removed, 0), checks: checks(p) })),
+        note: set.note ? { ...set.note, title: titleOf(hub.state.notes.find((n) => n.id === set.note!.id)?.text ?? '') } : undefined,
+        ...(blast && JSON.stringify(blast).length < 6000 ? { blast_radius: blast } : {}),
+      })
+    }
     if (outline && !tooBig) {
       return text({
         ...set, blast_radius: blast, card: { ...set.card, stage: stageFor(set.card.stage) }, done_when_points: doneWhenPoints(set.doneWhen),
@@ -901,10 +984,25 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     return text(ask ? `Commented. ${ask}` : 'Commented.')
   }))
 
+  server.registerTool('send_back_part', {
+    description: 'In a part of a shared tree: sends another part of the same tree back with what’s wrong in its work, when it’s that part’s to fix (a defect in its code that your part’s tests found, say), as a person would. A finished part goes back to Ready, meant for its agent; one being worked hears it at its next step. Your part then waits, blocked: end your turn, and you carry on by yourself when that part is done again. Not for what your own part should change, not once the tree has shipped, and three times at most for a part: then ask a person.',
+    inputSchema: { id: z.string().describe('the other part’s card id'), text: z.string().describe('what’s wrong, where, how you found it, and what done looks like'), from: z.string().optional().describe('your part’s card id, if you hold more than one of the tree’s parts') },
+  }, run(async ({ id, text: body, from }: { id: string; text: string; from?: string }) => {
+    const sent = await actions.sendBackPart(agentId, id, body, from)
+    return text({ ...sent, said: `“${sent.title}” is sent back${sent.stage === 'ready' ? ', in Ready for its agent' : ', and hears it at its next step'}. Your part waits for it, blocked: end your turn now, and you carry on when it’s done again.` })
+  }))
+
   server.registerTool('message_agent', {
     description: 'Says something to another agent that’s working now: it reaches its run as it works, and it’s written on the card for people to read. For what you need from each other: an interface, who changes what, a result. It’s not a way to give work (create_task and assign_task are) and it can’t approve anything: only a person can. card: one of theirs, if it holds several.',
     inputSchema: { to: z.string().describe('the agent’s name or id'), text: z.string(), card: z.string().optional() },
   }, run(async ({ to, text: body, card }: { to: string; text: string; card?: string }) => {
+    // A finished part of the tree a part of yours is in has no run to hear it, and may be your own agent's: it's sent back.
+    const named = card ? hub.state.cards.find((c) => c.id === card) : undefined
+    const sibling = named?.parent && named.stage === 'live' && hub.state.cards.some((c) => c.parent === named.parent && c.id !== named.id && c.agentId === agentId && (c.stage === 'working' || c.stage === 'blocked'))
+    if (named && sibling && hub.state.cards.find((c) => c.id === named.parent)?.sharedTree) {
+      const sent = await actions.sendBackPart(agentId, named.id, body)
+      return text(`“${sent.title}” was finished, so it’s sent back to Ready for its agent, with what you said. Your part waits for it, blocked: end your turn now, and you carry on when it’s done again.`)
+    }
     const other = hub.state.agents.find((a) => !a.revoked && a.id === to) ?? agentNamed(hub.state.agents.filter((a) => !a.revoked), to)
     if (!other) throw new Refused(`No agent ${to}.`)
     const sent = await actions.messageAgent(agentId, other.id, body, { card, mayReach: mayUse, reviewing: (who, c) => actions.reviewing(who, c) })
@@ -940,35 +1038,24 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
   }))
 
   server.registerTool('propose_work_items', {
-    description: 'Distill: proposes work items read from a note. Each needs the note’s exact words it came from (quote). People accept them onto the board; nothing is on it until they do. meant_for: an agent’s name.',
+    description: 'Distill: proposes work items read from a note. Each needs the note’s exact words it came from (quote). People accept them onto the board; nothing is on it until they do. Most notes are one card: what you propose are its parts, worked at the same time by several agents and shipped together, so propose 2 to 8 meaningful pieces divided by area (the answer says which kind of note it is: work_mode). A note that holds several changes, each written up in a note it links to (a release and its features’ specs), is read change by change: each item names its change’s note in from_note and quotes that note, and each such note’s items become one card of their own (up to 12 parts). A note that’s a list of separate jobs (card-per-item) gets a card per item. Propose all of a reading at once (several calls within the hour are one reading): what an earlier reading proposed that’s still waiting, and isn’t proposed again, is dismissed as replaced. meant_for: an agent’s name.',
     inputSchema: {
       note: z.string(),
-      items: z.array(z.object({ title: z.string(), quote: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), meant_for: z.string().optional() })).min(1).max(60),
+      items: z.array(z.object({ title: z.string(), quote: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), meant_for: z.string().optional(), from_note: z.string().optional().describe('the note its words come from, when not this one: a note this one links to, by id or title') })).min(1).max(60),
     },
-  }, run(async ({ note: ref, items }: { note: string; items: { title: string; quote: string; brief?: string; done_when?: string; size?: Card['size']; meant_for?: string }[] }) => {
+  }, run(async ({ note: ref, items }: { note: string; items: { title: string; quote: string; brief?: string; done_when?: string; size?: Card['size']; meant_for?: string; from_note?: string }[] }) => {
     const note = findNote(ref)
     if (!note || !mayUse(note.binderId)) throw new Refused(`No note ${ref} you may read.`)
-    const taken = new Set([...hub.state.proposals.filter((p) => p.noteId === note.id && p.state !== 'dismissed').map((p) => p.quote), ...(note.work ?? []).map((w) => w.quote)])
-    const added: string[] = []
-    const skipped: string[] = []
-    for (const [index, item] of items.entries()) {
-      if (!note.text.includes(item.quote)) {
-        skipped.push(`${item.title}: its quote isn’t in the note word for word`)
-        continue
-      }
-      if (taken.has(item.quote)) {
-        skipped.push(`${item.title}: already proposed or on the board`)
-        continue
-      }
-      const meant = item.meant_for ? agentNamed(hub.state.agents, item.meant_for)?.id : undefined
-      const id = `prop-${Date.now().toString(36)}-${index}`
-      await hub.record({ kind: 'agent', id: agentId }, { type: 'proposal.put', proposal: { id, binderId: note.binderId, noteId: note.id, title: item.title.slice(0, 200), quote: item.quote, brief: item.brief ?? '', doneWhen: item.done_when ?? '', size: item.size ?? 'M', meantFor: meant, by: agentId, state: 'new' } })
-      taken.add(item.quote)
-      added.push(id)
-    }
+    const { added, skipped, replaced } = await proposeWork(hub, { kind: 'agent', id: agentId }, agentId, note, items)
     // A Distill a folder's rule started: what its limits allow goes on the board, for the agents it names.
     const { accepted } = await actions.autoAccept(agentId, note.id)
-    return text({ proposed: added.length, ...(accepted ? { accepted_without_a_person: accepted } : {}), skipped })
+    const mode = workModeOf(hub.state, note)
+    // Only what quotes this note itself is this note's one card: what quotes a note it links to is that note's.
+    const waiting = hub.state.proposals.filter((p) => p.noteId === note.id && p.state === 'new' && !p.fromNoteId).length
+    return text({
+      proposed: added.length, work_mode: mode, ...(accepted ? { accepted_without_a_person: accepted } : {}), skipped, ...(replaced ? { replaced_from_before: replaced } : {}),
+      ...(mode === 'one-card' && waiting > partsWanted ? { note: `${waiting} parts are waiting for this note: more than ${partsWanted} is usually more than one change. Say on your card how the note could be split into notes, rather than proposing more.` } : {}),
+    })
   }))
 
   return server

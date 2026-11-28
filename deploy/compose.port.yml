@@ -1,7 +1,10 @@
-# The hub on a port of the server, for a reverse proxy (Caddy, nginx) on the same machine to put HTTPS in front of,
-# instead of the Cloudflare tunnel. Add it after compose.yml:
+# The hub on a port of the server: for a reverse proxy (Caddy, nginx) on the same machine to put HTTPS in front of, or
+# for the other devices of a mesh (Tailscale's, Covee's) to reach, where a Covee host gives it a name and HTTPS.
+# deploy/update.sh always adds it after compose.yml, beside the Cloudflare tunnel when there is one, with HUB_BIND and
+# HUB_PORT from /etc/binders/hub.env:
 #   docker compose -f deploy/compose.yml -f deploy/compose.port.yml up -d --build
-# HUB_PORT moves it (4400); HUB_BIND=0.0.0.0 opens it beyond this machine, which you only want behind a firewall.
+# HUB_PORT moves it (4400); HUB_BIND=0.0.0.0 opens it beyond this machine, which you only want on a server nothing can
+# come in to but its mesh (no public address, a firewall that refuses everything else).
 
 services:
   hub:

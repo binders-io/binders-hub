@@ -102,6 +102,19 @@ describe('setting up an agent is short', () => {
       cleanup()
       expect(await opened('Experimenting', { runner: { ...run, cli: true } })).toBe(true)
     })
+
+    it('works in all repos with one choice, its list emptied, as the hub reads it', async () => {
+      await opened('Narrowed', { runner: run, repos: ['o/one', 'o/two'] })
+      const saved = standInRoute('PATCH', `/api/agents/${agent.id}`, () => ({}))
+      const dialog = screen.getByRole('dialog', { name: 'Edit Narrowed' })
+      const choice = within(dialog).getByRole('radiogroup', { name: 'Which repos it works in' })
+      expect(within(choice).getByRole('radio', { name: 'Some' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(within(choice).getByRole('radio', { name: /^All repos/ }))
+      expect(within(choice).getByRole('radio', { name: /^All repos/ }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect((saved[0] as { repos: string[] }).repos).toEqual([])
+    })
   })
 
   it('says in a line what each access level lets it do without asking', async () => {

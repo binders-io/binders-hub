@@ -61,6 +61,42 @@ export type FromViewer =
   /** Names it; empty for its tool's name again. */
   | { type: 'rename'; name: string }
 
+/**
+ * Every terminal a person may open, on every machine of theirs, across the binders they're in: what the multiplexer
+ * lists. An agent is a machine's runner, by its binder (space) and id.
+ */
+export interface MachineTerminals {
+  space: string
+  /** The binder's name, to tell two agents of the same name apart. */
+  spaceName: string
+  agentId: string
+  agentName: string
+  /** The machine it runs on, as its runner says. */
+  runsOn?: string
+  /** Its runner's live link is up: its terminals can be opened. */
+  online: boolean
+  sessions: TerminalInfo[]
+}
+
+/** Which pane of the multiplexer a message is for: one socket carries them all. */
+export type Paned<T> = T & { pane: string }
+
+/** The web app's multiplexer to the hub, over one socket. */
+export type FromMux =
+  /** A terminal in a pane: one already open (sid), or a new one on that agent's machine. */
+  | { type: 'open'; pane: string; space: string; agent: string; sid?: string; cols?: number; rows?: number }
+  /** The pane closes; the terminal goes on. */
+  | { type: 'detach'; pane: string }
+  | Paned<FromViewer>
+
+/** The hub to the multiplexer. */
+export type ToMux =
+  | Paned<ToViewer>
+  /** The pane is no longer joined to a terminal: it ended, it was refused, or it fell too far behind and should open again. */
+  | { type: 'closed'; pane: string; why?: string; again?: boolean }
+  /** Every terminal of the person's, as it is now: sent on joining, and again when one opens, ends or is renamed. */
+  | { type: 'machines'; machines: MachineTerminals[] }
+
 /** A terminal's name as kept: one line, not too long. */
 export const terminalName = (name: unknown) => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40)
 

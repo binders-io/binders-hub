@@ -417,8 +417,8 @@ describe('where Binders’ own agent finds its model on its own machine', () => 
         assert.equal(refused.status, 422)
         assert.match(refused.raw, why)
       }
-      // Another tool has no use for it: it isn't kept.
-      const other = (await ana('PATCH', `/api/agents/${made.agent.id}`, { name: 'On a machine', runner: { tool: 'claude', access: 'full', timeoutMinutes: 60, worktrees: true, modelUrl: 'http://127.0.0.1:8000', model: 'opus' } })).body as { runner: { modelUrl?: string } }
+      // A tool that can't use one (Codex; Claude Code and OpenCode can) has no use for it: it isn't kept.
+      const other = (await ana('PATCH', `/api/agents/${made.agent.id}`, { name: 'On a machine', runner: { tool: 'codex', access: 'full', timeoutMinutes: 60, worktrees: true, modelUrl: 'http://127.0.0.1:8000', model: 'opus' } })).body as { runner: { modelUrl?: string } }
       assert.equal(other.runner.modelUrl, undefined)
     } finally {
       await set.close()

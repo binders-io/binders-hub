@@ -14,7 +14,9 @@ import { buildServer } from '../src/server.ts'
 import { Webhooks } from '../src/webhooks.ts'
 import { IssuesSaver } from '../src/savers/issues.ts'
 import { Terminals } from '../../runner/src/terminal.ts'
-import type { ToViewer } from '../../shared/terminal.ts'
+import { Terminals as Relay } from '../src/terminals.ts'
+import { EventEmitter } from 'node:events'
+import type { MachineTerminals, ToMux, ToViewer } from '../../shared/terminal.ts'
 import { oneSpace, seed, tempDir, until } from './helpers.ts'
 
 async function setUp() {
@@ -55,6 +57,113 @@ const python = (() => {
     return false
   }
 })()
+
+describe('a runner’s live link', () => {
+  it('keeps the terminals a runner lists straight after its hello, while the hub is still checking whose token it is', async () => {
+    const relay = new Relay()
+    const socket = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, ping() {}, send() {}, close() {} })
+    relay.runner(socket as never, async () => {
+      await new Promise((done) => setTimeout(done, 30))
+      return 'b1/a1'
+    })
+    try {
+      socket.emit('message', JSON.stringify({ type: 'hello', token: 't' }))
+      socket.emit('message', JSON.stringify({ type: 'sessions', sessions: [{ sid: 'run-abc123', tool: 'Claude Code', by: 'Builder', startedAt: new Date().toISOString(), dir: '/work' }] }))
+      await until(() => relay.list('b1/a1').online)
+      await new Promise((done) => setTimeout(done, 50))
+      assert.deepEqual(relay.list('b1/a1').sessions.map((s) => s.sid), ['run-abc123'])
+    } finally {
+      // Its ping and hello timers go with the link.
+      socket.emit('close')
+    }
+  })
+})
+
+describe('the multiplexer', () => {
+  /** The web app's multiplexer: one socket, each message for a pane. */
+  function mux(url: string, cookie: string, origin = 'http://hub.test') {
+    const socket = new WebSocket(`${url.replace(/^http/, 'ws')}/api/me/terminals/mux`, { headers: { cookie, origin } })
+    const got: ToMux[] = []
+    socket.on('message', (raw) => got.push(JSON.parse(String(raw)) as ToMux))
+    const screen = (pane: string) => got.map((m) => ('pane' in m && m.pane === pane && (m.type === 'output' || m.type === 'replay') ? m.data : '')).join('')
+    const send = (message: unknown) => socket.send(JSON.stringify(message))
+    return { socket, got, screen, send, opened: new Promise((done) => socket.once('open', done)) }
+  }
+
+  it('carries every pane of a person’s on one socket, lists their machines, and opens only their own agents', { skip: python ? false : 'no python3 here' }, async () => {
+    const { url, signIn, close } = await setUp()
+    const you = await signIn('you')
+    const made = await (await fetch(`${url}/api/agents`, { method: 'POST', headers: { cookie: you, 'x-binders': '1', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Builder' }) })).json() as { agent: { id: string }; token: string }
+    const id = made.agent.id
+    const dir = await tempDir('mux')
+    const runner = new Terminals({
+      hubUrl: url, token: made.token, version: 'test', log: () => {},
+      start: async () => ({ command: 'sh', args: ['-c', 'printf "ready\\n"; while read line; do echo "got $line"; done'], cwd: dir, env: {}, tool: 'Stand-in' }),
+    })
+    runner.start()
+    const machines = async (cookie = you) => (await fetch(`${url}/api/me/terminals`, { headers: { cookie } })).json() as Promise<MachineTerminals[]>
+    await until(async () => (await machines())[0]?.online === true)
+    const [mine] = await machines()
+    assert.deepEqual([mine.agentName, mine.sessions.length], ['Builder', 0])
+    const space = mine.space
+
+    const m = mux(url, you)
+    await m.opened
+    await until(() => m.got.some((x) => x.type === 'machines'))
+    // Two new terminals, each in a pane of its own, on the one socket: what's typed in one shows in that one alone.
+    m.send({ type: 'open', pane: 'left', space, agent: id, cols: 80, rows: 20 })
+    m.send({ type: 'open', pane: 'right', space, agent: id, cols: 80, rows: 20 })
+    await until(() => m.screen('left').includes('ready') && m.screen('right').includes('ready'))
+    m.send({ type: 'input', pane: 'left', data: 'one\r' })
+    m.send({ type: 'input', pane: 'right', data: 'two\r' })
+    await until(() => m.screen('left').includes('got one') && m.screen('right').includes('got two'))
+    assert.ok(!m.screen('left').includes('got two') && !m.screen('right').includes('got one'))
+    // The list follows: both are there, on the socket and the route.
+    await until(() => m.got.some((x) => x.type === 'machines' && x.machines[0]?.sessions.length === 2))
+    const left = m.got.find((x) => x.type === 'ready' && x.pane === 'left')
+    const sid = left && left.type === 'ready' ? left.session.sid : ''
+    // A third pane opens the left one again: what it wrote so far. Detached, the terminal goes on.
+    m.send({ type: 'open', pane: 'again', space, agent: id, sid })
+    await until(() => m.got.some((x) => x.type === 'replay' && x.pane === 'again' && x.data.includes('got one')))
+    m.send({ type: 'detach', pane: 'left' })
+    await until(() => m.got.some((x) => x.type === 'closed' && x.pane === 'left'))
+    m.send({ type: 'input', pane: 'again', data: 'three\r' })
+    await until(() => m.screen('again').includes('got three'))
+
+    // Someone else's socket: their list is empty, and opening this agent is refused, pane by pane.
+    const other = await signIn('other')
+    assert.deepEqual(await machines(other), [])
+    const theirs = mux(url, other)
+    await theirs.opened
+    theirs.send({ type: 'open', pane: 'p', space, agent: id, sid })
+    await until(() => theirs.got.some((x) => x.type === 'closed' && x.pane === 'p' && /only an agent’s owner/.test(x.why ?? '')))
+    assert.equal(theirs.screen('p'), '')
+    // Not from the hub's own pages: refused outright.
+    const elsewhere = mux(url, you, 'https://evil.test')
+    await until(() => elsewhere.got.some((x) => x.type === 'closed' && /own pages/.test(x.why ?? '')))
+    for (const s of [m, theirs, elsewhere]) s.socket.close()
+    runner.stop()
+    await close()
+  })
+})
+
+describe('a person’s terminal layout', () => {
+  it('is kept for them on the hub, theirs alone, and not past what the hub keeps', async () => {
+    const { url, signIn, close } = await setUp()
+    const you = await signIn('you')
+    const other = await signIn('other')
+    const get = async (cookie: string) => (await (await fetch(`${url}/api/me/layouts`, { headers: { cookie } })).json() as { layouts: unknown }).layouts
+    const put = (cookie: string, layouts: unknown) => fetch(`${url}/api/me/layouts`, { method: 'PUT', headers: { cookie, 'x-binders': '1', 'content-type': 'application/json' }, body: JSON.stringify({ layouts }) })
+    assert.equal(await get(you), null)
+    const layout = { workspaces: [{ name: 'Flags', root: { pane: 'p1', kind: 'terminal', space: 'main', agent: 'a1', sid: 't1' } }] }
+    assert.equal((await put(you, layout)).status, 200)
+    assert.deepEqual(await get(you), layout)
+    assert.equal(await get(other), null)
+    assert.equal((await put(you, { big: 'x'.repeat(120_000) })).status, 422)
+    assert.deepEqual(await get(you), layout)
+    await close()
+  })
+})
 
 describe('agents’ terminals', () => {
   it('opens the agent’s tool on its runner for its owner alone, passes typing both ways, and opens it again as it was', { skip: python ? false : 'no python3 here' }, async () => {

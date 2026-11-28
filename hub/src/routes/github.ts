@@ -33,11 +33,23 @@ export async function githubRoutes(app: FastifyInstance, context: Context) {
     const apps = spaces.all().map((s) => s.github.allowed())
     return { admins: firstGitHub()?.admins() ?? [], allowedUsers: [...new Set(apps.flatMap((a) => a.users))], allowedOrgs: [...new Set(apps.flatMap((a) => a.orgs))] }
   }
-  app.get('/api/options', async () => ({ options: hubOptions?.get(), locked: hubOptions?.locked() ?? {}, implied: implied() }))
+  // The Binders people can sign in through, with whose app it is (a private one lets in only its organization), and the
+  // one they do now at the hub's own address.
+  const signIn = () => ({
+    through: spaces.signInThrough(hubOptions?.get().signInBinder),
+    binders: spaces.list().filter((s) => !s.personal && spaces.get(s.id)?.github.signIn()).map((s) => {
+      const app = spaces.get(s.id)!.github.status().app
+      return { id: s.id, name: s.name, ...(app ? { app: app.name, owner: app.owner } : {}) }
+    }),
+  })
+  app.get('/api/options', async () => ({ options: hubOptions?.get(), locked: hubOptions?.locked() ?? {}, implied: implied(), signIn: signIn() }))
   app.patch('/api/options', act(async (request) => {
     if (!hubOptions) throw new Refused('This hub has no options to change.')
     if (!isAdmin(login(request))) throw new Refused('Only the hub’s admins can change its options.')
-    return { options: await hubOptions.set(bodyOf(bodies.options, request) as Partial<HubOptions>), locked: hubOptions.locked(), implied: implied() }
+    const fields = bodyOf(bodies.options, request) as Partial<HubOptions>
+    const through = typeof fields.signInBinder === 'string' ? fields.signInBinder.trim().toLowerCase() : ''
+    if (through && spaces.signInThrough(through) !== through) throw new Refused(`People can’t sign in through ${spaces.info(through)?.name ?? through}: it has no GitHub App of its own.`)
+    return { options: await hubOptions.set(fields), locked: hubOptions.locked(), implied: implied(), signIn: signIn() }
   }))
 
   // People and organizations to suggest as names are typed: members of the organizations the app is installed on, from

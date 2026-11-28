@@ -115,6 +115,33 @@ describe('Settings', () => {
     expect(calls).toEqual([{ method: 'PATCH', body: '{"mergeMethod":"squash"}' }])
   })
 
+  it('picks the binder people sign in through at the hub’s own address, saying whose app each is', async () => {
+    hub('access', true)
+    const signIn = { through: 'binders-io', binders: [{ id: 'binders-io', name: 'Binders', app: 'Binders - Management', owner: 'binders-io' }, { id: 'acme-co', name: 'Acme', app: 'Binders - Agents', owner: 'AcmeInc' }] }
+    const implied = { admins: [], allowedUsers: [], allowedOrgs: [] }
+    const calls: string[] = []
+    const stand = globalThis.fetch
+    const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/options' && init?.method === 'PATCH') {
+        calls.push(String(init.body))
+        return json({ options: { ...options, signInBinder: 'acme-co' }, locked: {}, implied, signIn: { ...signIn, through: 'acme-co' } })
+      }
+      if (url === '/api/options') return json({ options: { ...options, signInBinder: '' }, locked: {}, implied, signIn })
+      return stand(url, init)
+    }))
+    await mount(<Settings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Signing in through Binders. Change it' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Signing in with GitHub' }))
+    expect(dialog.getByRole('radio', { name: /^The first binder with a GitHub App/ }).getAttribute('aria-checked')).toBe('true')
+    expect(dialog.getByRole('radio', { name: /^Acme/ }).textContent).toContain('Binders - Agents, on AcmeInc')
+    fireEvent.click(dialog.getByRole('radio', { name: /^Acme/ }))
+    await screen.findByText('Saved')
+    expect(calls).toEqual(['{"signInBinder":"acme-co"}'])
+    fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
+    expect((await screen.findByText('Through')).closest('.rows-item')!.textContent).toContain('Acme (AcmeInc)')
+  })
+
   it('shows merging greyed, with who can change it, to someone who isn’t an admin', async () => {
     hub('agents', false)
     await mount(<Settings />)

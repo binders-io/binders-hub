@@ -1,6 +1,7 @@
+import type { Change } from '../../../shared/state.ts'
 import { randomUUID } from 'node:crypto'
 import { isBlank, titleOf } from '../../../shared/notes.ts'
-import { changeSetOf, goesBy, ruleFor, worksIn, type Card, type FolderRule } from '../../../shared/work.ts'
+import { branchName, changeSetOf, distillAsk, distillRoster, goesBy, ruleFor, workModeOf, worksIn, type Card, type FolderRule, type Proposal, type WorkMode } from '../../../shared/work.ts'
 import { mayAccept, mayDistill } from '../../../shared/listen.ts'
 import { Refused, type Actor } from '../hub.ts'
 import { CardService } from './cards.ts'
@@ -22,7 +23,7 @@ export abstract class RuleService extends CardService {
   }
 
   /** A folder's rule, made or changed. The route says who may. */
-  async setFolderRule(login: string, folderId: string, fields: { enabled?: boolean; distill?: boolean; agentId?: string | null; quietMinutes?: number; accept?: FolderRule['accept'] | null; changeSet?: FolderRule['changeSet'] }) {
+  async setFolderRule(login: string, folderId: string, fields: { enabled?: boolean; distill?: boolean; agentId?: string | null; quietMinutes?: number; accept?: FolderRule['accept'] | null; changeSet?: FolderRule['changeSet']; workMode?: FolderRule['workMode'] | null }) {
     const folder = this.hub.state.folders.find((f) => f.id === folderId)
     if (!folder) throw new Refused('That folder is gone.')
     const was = this.ruleOf(folderId)
@@ -53,6 +54,8 @@ export abstract class RuleService extends CardService {
       id: was?.id ?? `rule-${randomUUID().slice(0, 8)}`, binderId: folder.binderId, folderId, enabled, distill, quietMinutes,
       ...(agentId ? { agentId } : {}), ...(accept ? { accept } : {}),
       changeSet: fields.changeSet ?? was?.changeSet ?? 'shared',
+      // How its notes' work goes on the board: one card each unless it says a card per item.
+      ...((fields.workMode === undefined ? was?.workMode : fields.workMode ?? undefined) ? { workMode: (fields.workMode === undefined ? was?.workMode : fields.workMode ?? undefined)! } : {}),
       // Turned on: it counts from now, and what's already in the folder is left alone.
       since: was && was.enabled && was.distill ? was.since : at,
       // Whoever last set it answers for it: what it accepts says their name.
@@ -65,6 +68,30 @@ export abstract class RuleService extends CardService {
   async deleteFolderRule(login: string, folderId: string) {
     const rule = this.ruleOf(folderId)
     if (rule) await this.hub.record({ kind: 'user', login }, { type: 'rule.delete', id: rule.id })
+    return { ok: true }
+  }
+
+  /**
+   * The branch a note's work goes to (a release candidate, say), where a repo has it: its cards made from now on carry
+   * it, and so do those still waiting to be taken. None: each repo's default branch.
+   */
+  async setNoteBase(login: string, noteId: string, base: string | null) {
+    if (!this.hub.state.notes.some((n) => n.id === noteId)) throw new Refused('That note is gone.')
+    const named = base ? branchName(base) : undefined
+    if (base && !named) throw new Refused('That isn’t a branch’s name: letters, digits, and . _ / -.')
+    const at = this.now()
+    const waiting = this.hub.state.cards.filter((c) => c.noteId === noteId && (c.stage === 'proposed' || c.stage === 'ready') && !c.agentId && (c.base ?? undefined) !== named)
+    await this.hub.recordAll({ kind: 'user', login }, [
+      { type: 'note.work', noteId, fields: { base: named } },
+      ...waiting.map((c): Change => ({ type: 'card.update', id: c.id, fields: { base: named }, activity: { at, by: login, kind: 'moved', text: named ? `Its work goes to ${named}` : 'Its work goes to each repo’s default branch' } })),
+    ])
+    return { ok: true, base: named ?? null }
+  }
+
+  /** A note's work as one card, or a card per item; none to go by its folder's rule (one card when it has none). */
+  async setNoteWorkMode(login: string, noteId: string, workMode: WorkMode | null) {
+    if (!this.hub.state.notes.some((n) => n.id === noteId)) throw new Refused('That note is gone.')
+    await this.hub.record({ kind: 'user', login }, { type: 'note.work', noteId, fields: { workMode: workMode ?? undefined } })
     return { ok: true }
   }
 
@@ -122,7 +149,7 @@ export abstract class RuleService extends CardService {
       id: cardId,
       binderId: note.binderId,
       title: `Distill “${title}” into work items`,
-      brief: `A note was finished in “${folder}”, whose rule is to Distill its notes. Read the note “${title}” (get_note with id ${noteId}) and propose its work items with propose_work_items: each with the note's exact words it came from, a brief, what done looks like, a size${agents.length ? `, and who it's meant for (${agents.join(' or ')})` : ''}. Leave out what's already on the board. Then complete this card.\n\n${untrusted}`,
+      brief: `A note was finished in “${folder}”, whose rule is to Distill its notes. Read the note “${title}” (get_note with id ${noteId}) and propose its work items with propose_work_items: each with the note's exact words it came from, a brief, what done looks like, a size${agents.length ? `, and who it's meant for (${agents.join(' or ')})` : `, and who it's meant for`}. ${agents.length ? '' : `${distillRoster(this.hub.state.agents, note.binderId, this.hub.state.binders)} `}Leave out what's already on the board. ${distillAsk(workModeOf(this.hub.state, note))} Then complete this card.\n\n${untrusted}`,
       doneWhen: 'The note’s work items are proposed, each quoting its words.',
       size: 'S',
       stage: 'ready',
@@ -159,14 +186,27 @@ export abstract class RuleService extends CardService {
     if (!mayAccept(note.from)) return { accepted: 0 }
     const limits = rule.accept
     const live = limits.agents.filter((id) => state().agents.some((a) => a.id === id && !a.revoked && worksIn(a, note.binderId, state().binders)))
-    const made = () => state().cards.filter((c) => c.noteId === noteId && c.acceptedBy?.rule === rule.id)
+    // Its cards: those on the note, and those a reading change by change put on the notes it links to.
+    const made = () => {
+      const fromHere = new Set(state().proposals.filter((p) => p.noteId === noteId && p.cardId).map((p) => p.cardId))
+      return state().cards.filter((c) => (c.noteId === noteId || fromHere.has(c.id)) && c.acceptedBy?.rule === rule.id && !state().cards.some((p) => p.parent === c.id))
+    }
+    // The one it was meant for, when the rule allows that one; else whoever of them has the fewest from this note.
+    const meantFor = (proposal: Proposal) => (proposal.meantFor && live.includes(proposal.meantFor) ? proposal.meantFor
+      : [...live].sort((a, b) => made().filter((c) => c.meantFor === a).length - made().filter((c) => c.meantFor === b).length)[0])
+    const acceptedBy = { rule: rule.id, setBy: rule.createdBy }
+    const allowed = state().proposals.filter((p) => p.noteId === noteId && p.state === 'new' && p.by === agentId && limits.sizes.includes(p.size))
+    if (!live.length || !allowed.length) return { accepted: 0 }
+    // A note that's one card: what the rule allows, as that card's parts (its maxCards is how many parts, then).
+    if (workModeOf(state(), note) === 'one-card') {
+      const ids = allowed.slice(0, limits.maxCards).map((p) => p.id)
+      const cards = await this.acceptReading({ kind: 'hub' }, noteId, { ids, auto: { acceptedBy, limit: limits.maxCards, meantFor } }).catch(() => [])
+      // What was accepted: each card that isn't a note's card holding parts.
+      return { accepted: cards.filter((c) => !cards.some((p) => p.parent === c.id)).length }
+    }
     let accepted = 0
-    for (const proposal of state().proposals.filter((p) => p.noteId === noteId && p.state === 'new' && p.by === agentId)) {
-      if (!limits.sizes.includes(proposal.size) || !live.length) continue
-      // The one it was meant for, when the rule allows that one; else whoever of them has the fewest from this note.
-      const meantFor = proposal.meantFor && live.includes(proposal.meantFor) ? proposal.meantFor
-        : [...live].sort((a, b) => made().filter((c) => c.meantFor === a).length - made().filter((c) => c.meantFor === b).length)[0]
-      if (await this.acceptProposal({ kind: 'hub' }, proposal.id, { meantFor, acceptedBy: { rule: rule.id, setBy: rule.createdBy }, limit: limits.maxCards })) accepted += 1
+    for (const proposal of allowed) {
+      if (await this.acceptProposal({ kind: 'hub' }, proposal.id, { meantFor: meantFor(proposal), acceptedBy, limit: limits.maxCards })) accepted += 1
     }
     return { accepted }
   }

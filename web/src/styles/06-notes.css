@@ -192,6 +192,8 @@ button.work-chip:hover { background: color-mix(in srgb, var(--tone) 24%, transpa
 .note-progress p { margin: 0; font-size: var(--font-12); color: var(--muted); }
 .proposals { display: grid; gap: var(--space-8); }
 .proposals-head { display: flex; justify-content: space-between; align-items: center; font-size: var(--font-13); color: var(--muted); }
+.proposals-all { display: flex; gap: var(--space-12); }
+.proposals-kept { margin: 0; font-size: var(--font-12); color: var(--muted); }
 .proposal-card { display: grid; gap: var(--space-8); padding: var(--space-12); border-radius: var(--r); background: var(--tile); border: 1px solid var(--line); box-shadow: var(--tile-shadow); }
 .proposal-card.new { border-color: var(--amber-line); }
 .proposal-card .card-top { display: flex; align-items: center; gap: var(--space-8); font-size: var(--font-12); }

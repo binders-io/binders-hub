@@ -73,14 +73,29 @@ describe('a card split for a swarm', () => {
     await assert.rejects(() => actions.splitCard('you', parent.id, [{ title: 'A' }, { title: 'B', agent: 'ghost' }]), /No agent ghost/)
   })
 
-  for (const stage of ['proposed', 'working', 'blocked', 'review', 'live'] as const) {
+  for (const stage of ['working', 'blocked', 'review', 'live'] as const) {
     it(`refuses to split a card that’s ${stage}`, async () => {
       const { hub, actions, parent, move } = await swarm()
       await move(parent.id, stage)
-      await assert.rejects(() => actions.splitCard('you', parent.id, [{ title: 'A' }, { title: 'B' }]), /Only a card that’s ready/)
+      await assert.rejects(() => actions.splitCard('you', parent.id, [{ title: 'A' }, { title: 'B' }]), /Only a card that’s ready or proposed/)
       assert.equal(hub.state.cards.length, 1)
     })
   }
+
+  it('splits a card waiting in Proposed, where no agent takes it, and moves it to Ready with its parts at once', async () => {
+    const { hub, actions } = await swarm()
+    const held = await actions.createCard(actor, { binderId: 'b1', title: 'Held', stage: 'proposed' })
+    assert.notEqual(nextFor(hub.state, agent)?.id, held.id)
+    const seen: string[] = []
+    hub.on('entries', () => seen.push(find(hub, held.id)!.stage + (hub.state.cards.some((c) => c.parent === held.id) ? '+parts' : '')))
+    const parts = await actions.splitCard('you', held.id, [{ title: 'A' }, { title: 'B' }])
+    // Never Ready without its parts: it has them before it moves.
+    assert.equal(seen.includes('ready'), false)
+    assert.equal(seen.at(-1), 'ready+parts')
+    assert.deepEqual(find(hub, held.id)?.waitsFor, parts.map((p) => p.id))
+    assert.notEqual(nextFor(hub.state, agent)?.id, held.id)
+    await assert.rejects(() => actions.claim(agent.id, held.id), /split into parts/)
+  })
 
   it('never offers the whole card while it has parts, even with every part in review', async () => {
     const { hub, actions, parent, move } = await swarm()

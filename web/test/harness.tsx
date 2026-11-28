@@ -17,6 +17,8 @@ export class FakeSocket {
   static OPEN = 1
   readyState = 1
   url: string
+  /** What the app sent on it, as sent. */
+  sent: string[] = []
   onopen?: () => void
   onmessage?: (event: { data: string }) => void
   onclose?: () => void
@@ -25,6 +27,7 @@ export class FakeSocket {
     FakeSocket.open.push(this)
     queueMicrotask(() => this.onopen?.())
   }
+  send(data: string) { this.sent.push(data) }
   close() { this.readyState = 3 }
 }
 

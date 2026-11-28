@@ -110,6 +110,80 @@ describe('Stop', () => {
   })
 })
 
+describe('a card with parts', () => {
+  const parted = () => hubState({ cards: [
+    card('c1', 'ready', { title: 'Flags', sharedTree: true, waitsFor: ['p1', 'p2', 'other'] }),
+    card('p1', 'working', { title: 'The catalog', parent: 'c1', agentId: 'a1', doing: 'Writing the catalog', progress: 0.5 }),
+    card('p2', 'blocked', { title: 'The admin page', parent: 'c1', agentId: 'a1', needsYou: 'Which roles may see it?' }),
+    card('other', 'review', { title: 'Something else' }),
+  ] })
+
+  it('lists its parts, with who has each and what it’s doing, and stands where they are', async () => {
+    standInHub(parted)
+    await page('c1')
+    const parts = within(screen.getByRole('region', { name: 'Its parts' }))
+    expect(parts.getByRole('link', { name: 'The catalog' }).getAttribute('href')).toBe('#/work/p1')
+    expect(parts.getByText('Writing the catalog')).toBeTruthy()
+    expect(parts.getByText('Asks: Which roles may see it?')).toBeTruthy()
+    expect(parts.getByText(/one shared tree/)).toBeTruthy()
+    // One part asks a person: the card is blocked, though it's in Ready itself.
+    expect(document.querySelector('.stage-pill')?.textContent).toMatch(/Blocked/)
+    // What it waits for leaves its parts out.
+    const waits = screen.getByText('Waits for').parentElement!
+    expect(within(waits).getByText('Something else')).toBeTruthy()
+    expect(within(waits).queryByText('The catalog')).toBeNull()
+  })
+})
+
+describe('a shared tree’s parts, from its card', () => {
+  it('works a part again or drops it, asking first, and ships the tree again once every part is done', async () => {
+    standInHub(() => hubState({ cards: [
+      card('c1', 'ready', { title: 'Flags', sharedTree: true, waitsFor: ['p1', 'p2'] }),
+      card('p1', 'live', { title: 'The catalog', parent: 'c1' }),
+      card('p2', 'ready', { title: 'The admin page', parent: 'c1' }),
+    ] }))
+    const rerun = standInRoute('POST', '/api/cards/p2/rerun-part', () => ({ reverted: [], kept: [] }))
+    await page('c1')
+    const row = within(screen.getByRole('link', { name: 'The admin page' }).closest('li')!)
+    fireEvent.click(row.getByRole('button', { name: 'Work it again' }))
+    expect(rerun).toHaveLength(0)
+    fireEvent.click(row.getByRole('button', { name: /Press again/ }))
+    await waitFor(() => expect(rerun).toHaveLength(1))
+    // Not every part is done yet: nothing to ship.
+    expect(screen.queryByRole('button', { name: 'Ship it again' })).toBeNull()
+  })
+
+  it('offers to ship the tree again when every part is done and it isn’t in review', async () => {
+    standInHub(() => hubState({ cards: [
+      card('c1', 'ready', { title: 'Flags', sharedTree: true, waitsFor: ['p1'] }),
+      card('p1', 'live', { title: 'The catalog', parent: 'c1' }),
+    ] }))
+    const ship = standInRoute('POST', '/api/cards/c1/ship', () => ({ shipping: 'the hub' }))
+    await page('c1')
+    fireEvent.click(screen.getByRole('button', { name: 'Ship it again' }))
+    await waitFor(() => expect(ship).toHaveLength(1))
+  })
+})
+
+describe('Split for a swarm', () => {
+  it('is offered on a card in Ready or in Proposed that nobody holds, where an idle agent can’t take it first', async () => {
+    const splits = vi.fn()
+    standInHub(() => hubState({ cards: [card('c1', 'proposed'), card('c2', 'ready'), card('c3', 'review'), card('c4', 'ready', { agentId: 'a1' })] }))
+    function Menu({ index }: { index: number }) {
+      const store = useActions()
+      return <button onClick={(e) => openMenu(e, cardMenuItems(store.current().cards[index], store, () => {}, splits))}>{`Menu ${index}`}</button>
+    }
+    await mount(<><Menu index={0} /><Menu index={1} /><Menu index={2} /><Menu index={3} /><ContextMenuHost /></>)
+    const offered = (index: number) => {
+      fireEvent.click(screen.getByRole('button', { name: `Menu ${index}` }))
+      const item = within(screen.getByRole('menu')).queryByRole('menuitem', { name: 'Split for a swarm…' })
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      return !!item
+    }
+    expect([0, 1, 2, 3].map(offered)).toEqual([true, true, false, false])
+  })
+})
+
 describe('the answer box', () => {
   it('keeps the words when the hub can’t be reached, and says so plainly', async () => {
     standInHub(working)

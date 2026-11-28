@@ -1415,6 +1415,16 @@ describe('agents over MCP', () => {
     assert.deepEqual((view.files as { path: string }[]).map((f) => f.path), ['acme/web#7: src/a.ts', 'acme/web#8: src/a.ts'], 'each file with its pull request')
     assert.deepEqual(view.done_when_points, ['Add a health check: GET /health answers 200.', 'Add a readiness check: GET /ready checks Redis.'])
     assert.equal((view.pulls as unknown[]).length, 2)
+    // In outline, a set of several pull requests: each in a line, first, and how to read on. Not every card's brief
+    // joined, which was all a model was shown of 80 pull requests. Then one pull request at a time.
+    const overview = (await reviewer.call('get_challenge_set', { id: set.id, outline: true })).value
+    assert.deepEqual(Object.keys(overview).slice(0, 4), ['card', 'size', 'read_on', 'pulls'])
+    assert.equal(overview.brief, undefined)
+    assert.deepEqual((overview.pulls as { id: string; card: string; files: number }[]).map((p) => [p.id, p.card, p.files]), [['acme/web#7', 'Add a health check', 1], ['acme/web#8', 'Add a readiness check', 1]])
+    const one = (await reviewer.call('get_challenge_set', { id: set.id, pull: 'web#8' })).value
+    assert.equal(one.brief, 'Add a readiness check.')
+    assert.deepEqual((one.files as { path: string }[]).map((f) => f.path), ['acme/web#8: src/a.ts'])
+    assert.match((await reviewer.call('get_challenge_set', { id: set.id, pull: 'web#9' })).text, /No pull request web#9 in it\. Its pull requests: acme\/web#7, acme\/web#8\./)
 
     // Each finding names its pull request; one that doesn't goes back.
     const finding = { kind: 'bug', line: 2, what: 'Both checks register the same route.', confidence: 'confirmed', severity: 'high' }

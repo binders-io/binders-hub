@@ -349,12 +349,18 @@ describe('Binders’ own agent with its model on its machine', () => {
     expect(within(dialog).queryByLabelText(/^Key/)).toBeNull()
   })
 
-  it('shows the choice and its fields only for the Binders tool, and sends no address with another tool', async () => {
+  it('shows the choice for Binders’ own agent, Claude Code and OpenCode only, starts on the tool’s own after a switch, and sends no address', async () => {
     const dialog = await edit([local])
     const saved = standInRoute('PATCH', '/api/agents/w1', () => ({}))
     fireEvent.click(within(dialog).getByRole('radio', { name: /Claude Code/ }))
-    expect(within(dialog).queryByRole('radiogroup', { name: 'Its model' })).toBeNull()
+    // Claude Code can be pointed at a model server on its machine too, but a switch starts on its own.
+    const group = within(dialog).getByRole('radiogroup', { name: 'Its model' })
+    expect(within(group).getByRole('radio', { name: /Claude Code’s own/ }).getAttribute('aria-checked')).toBe('true')
     expect(within(dialog).queryByLabelText(/^Address on the machine/)).toBeNull()
+    // A tool that can't use one doesn't offer it.
+    fireEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }))
+    expect(within(dialog).queryByRole('radiogroup', { name: 'Its model' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('radio', { name: /Claude Code/ }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(saved).toHaveLength(1))
     const runner = (saved[0] as { runner: Record<string, unknown> }).runner

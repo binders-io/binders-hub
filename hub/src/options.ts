@@ -24,6 +24,12 @@ export interface HubOptions {
   allowedOrgs: string[]
   /** Who may change these options and GitHub's setup, besides the app's maker. */
   admins: string[]
+  /**
+   * The Binder whose GitHub App people sign in through when they sign in at the hub's own address, rather than at a
+   * Binder's: none, the first that has one. A private app lets in only its own organization's members, so a hub whose
+   * people are in another organization signs them in through that one's.
+   */
+  signInBinder: string
   /** Signing in with a name alone: on a hub run on this machine until GitHub is set up (auto), always, or never. */
   devLogin: DevLogin
   /**
@@ -42,6 +48,7 @@ export const defaultOptions: HubOptions = {
   allowedUsers: [],
   allowedOrgs: [],
   admins: [],
+  signInBinder: '',
   devLogin: 'auto',
   agentCommits: 'agent',
 }
@@ -56,6 +63,7 @@ export const optionVariables: Record<keyof HubOptions, string> = {
   allowedUsers: 'HUB_ALLOWED_USERS',
   allowedOrgs: 'HUB_ALLOWED_ORGS',
   admins: 'HUB_ADMINS',
+  signInBinder: 'HUB_SIGN_IN_BINDER',
   devLogin: 'HUB_DEV_LOGIN',
   agentCommits: 'HUB_AGENT_COMMITS',
 }
@@ -69,6 +77,8 @@ const environmentOnly: (keyof HubOptions)[] = ['pollMode', 'pollSeconds', 'notes
 
 const list = (value: string) => value.split(',').map((v) => v.trim()).filter(Boolean)
 const login = /^[A-Za-z0-9-]{1,39}(?:_[A-Za-z0-9]{1,20})?$/
+/** A Binder's address, as spaces.ts has it. */
+const binderId = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/
 
 /** What the environment sets, read as options. */
 export function optionsFromEnv(env: Record<string, string | undefined>): Partial<HubOptions> {
@@ -82,6 +92,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Partial
   if (env[v.allowedUsers]) out.allowedUsers = list(env[v.allowedUsers]!)
   if (env[v.allowedOrgs]) out.allowedOrgs = list(env[v.allowedOrgs]!)
   if (env[v.admins]) out.admins = list(env[v.admins]!)
+  if (env[v.signInBinder]) out.signInBinder = env[v.signInBinder]!.trim()
   if (env[v.devLogin]) out.devLogin = env[v.devLogin] === '1' || env[v.devLogin] === 'on' ? 'on' : env[v.devLogin] === 'auto' ? 'auto' : 'off'
   if (env[v.agentCommits] && ['agent', 'owner', 'app'].includes(env[v.agentCommits]!)) out.agentCommits = env[v.agentCommits] as AgentCommits
   return out
@@ -116,6 +127,11 @@ function checked(fields: Partial<HubOptions>): Partial<HubOptions> {
   if (fields.allowedUsers !== undefined) out.allowedUsers = logins(fields.allowedUsers, 'Who may sign in')
   if (fields.allowedOrgs !== undefined) out.allowedOrgs = logins(fields.allowedOrgs, 'Organizations whose members may sign in')
   if (fields.admins !== undefined) out.admins = logins(fields.admins, 'Admins')
+  if (fields.signInBinder !== undefined) {
+    const id = String(fields.signInBinder).trim().toLowerCase()
+    if (id && !binderId.test(id)) throw new Refusal(`“${id}” isn’t a Binder’s address.`)
+    out.signInBinder = id
+  }
   if (fields.devLogin !== undefined) {
     if (!['auto', 'on', 'off'].includes(fields.devLogin)) throw new Refusal('Signing in by name is auto, on or off.')
     out.devLogin = fields.devLogin

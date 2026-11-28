@@ -361,13 +361,13 @@ describe('machines of yours serving the brain’s models', () => {
 
   it('ranks a big model with no size in its name, on a Spark’s own server, above a smaller one named with its size', () => {
     const spark = { id: 'm-spark', name: 'spark-4793', addedBy: 'boss', addedAt: '', online: true, platform: 'linux arm64', facts: { memoryGb: 128 }, servers: [{ url: 'http://127.0.0.1:8090/v1', kind: 'openai', models: ['GLM-5.3'] }] }
-    const mac = { id: 'm-mac', name: 'helders-macbook-pro', addedBy: 'boss', addedAt: '', online: true, platform: 'darwin arm64', facts: { memoryGb: 64 }, servers: [{ url: 'http://127.0.0.1:11434/v1', kind: 'ollama', models: ['gemma4:26b', 'llama3.2:latest'] }] }
+    const mac = { id: 'm-mac', name: 'sams-macbook-pro', addedBy: 'boss', addedAt: '', online: true, platform: 'darwin arm64', facts: { memoryGb: 64 }, servers: [{ url: 'http://127.0.0.1:11434/v1', kind: 'ollama', models: ['gemma4:26b', 'llama3.2:latest'] }] }
     assert.deepEqual([bestPicks([mac, spark]).chat?.machine, bestPicks([mac, spark]).chat?.model], ['m-spark', 'GLM-5.3'])
     assert.equal(bestPicks([mac]).chat?.model, 'gemma4:26b', 'an Ollama model with no size counts as small')
   })
 
   it('takes a voice downloaded on a Mac over its own voices, with no offer to make', () => {
-    const mac = { id: 'm-mac', name: 'helders-macbook-pro', addedBy: 'boss', addedAt: '', online: true, platform: 'darwin arm64', facts: { memoryGb: 64 },
+    const mac = { id: 'm-mac', name: 'sams-macbook-pro', addedBy: 'boss', addedAt: '', online: true, platform: 'darwin arm64', facts: { memoryGb: 64 },
       servers: [{ url: 'say:', kind: 'say', models: ['Samantha'] }, { url: 'http://models.binders/v1', kind: 'binders', models: ['hexgrad/Kokoro-82M'] }] }
     assert.equal(bestPicks([mac]).speech?.model, 'hexgrad/Kokoro-82M')
     assert.deepEqual(offers([mac], ['speech']), [])

@@ -41,22 +41,25 @@ if mode == 'pty':
     sources[fd] = 'out'
     to_program = fd
 else:
+    # A card's run takes no input: nothing ever sends it any, and a tool that reads what's piped to it till it ends
+    # (OpenCode's run does) would wait for ever on a pipe kept open. It reads nothing, as a run with no holder does.
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
-    in_r, in_w = os.pipe()
     pid = os.fork()
     if pid == 0:
         os.setsid()
-        os.dup2(in_r, 0); os.dup2(out_w, 1); os.dup2(err_w, 2)
-        for f in (in_r, in_w, out_r, out_w, err_r, err_w):
+        nothing = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nothing, 0); os.dup2(out_w, 1); os.dup2(err_w, 2)
+        for f in (nothing, out_r, out_w, err_r, err_w):
             os.close(f)
         run()
-    for f in (in_r, out_w, err_w):
+    for f in (out_w, err_w):
         os.close(f)
     sources[out_r] = 'out'
     sources[err_r] = 'err'
-    to_program = in_w
-os.set_blocking(to_program, False)
+    to_program = None
+if to_program is not None:
+    os.set_blocking(to_program, False)
 out_path = os.path.join(home, 'out')
 out = os.open(out_path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
 reader = os.open(out_path, os.O_RDONLY)

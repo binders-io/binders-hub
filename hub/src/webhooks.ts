@@ -8,7 +8,7 @@ import type { Hub } from './hub.ts'
 import { readBody, readMetadata, withoutMetadata, type IssuesSaver } from './savers/issues.ts'
 import { log } from './logger.ts'
 import { whatsWrongWithWebhook } from './schemas.ts'
-import { binderRepos, handMove, sameRepo } from '../../shared/work.ts'
+import { allMergedWith, binderRepos, handMove, sameRepo } from '../../shared/work.ts'
 import type { Inbox } from './listen/inbox.ts'
 
 // GitHub telling the hub what happened there: an issue edited or closed, a pull request opened or merged, a check
@@ -165,7 +165,13 @@ export class Webhooks {
     const changes: Change[] = []
     const at = new Date().toISOString()
     if (card && action === 'opened' && card.stage === 'working') changes.push({ type: 'card.update', id: card.id, fields: { stage: 'review', prId: id }, activity: { at, by: 'hub', kind: 'pr', text: `Opened ${repo.split('/')[1]}#${p.number}` } })
-    if (card && p.merged && card.stage !== 'live') changes.push({ type: 'card.update', id: card.id, fields: { stage: 'live' }, activity: { at, by: 'hub', kind: 'merged', text: `Merged ${repo.split('/')[1]}#${p.number}` } })
+    // Live once the last of its pull requests merges (a shared tree's are one per repo); each merge is said on it.
+    if (card && p.merged && card.stage !== 'live') {
+      const merged = `Merged ${repo.split('/')[1]}#${p.number}`
+      changes.push(allMergedWith(this.hub.state, card.id, id)
+        ? { type: 'card.update', id: card.id, fields: { stage: 'live' }, activity: { at, by: 'hub', kind: 'merged', text: merged } }
+        : { type: 'card.activity', id: card.id, activity: { at, by: 'hub', kind: 'merged', text: `${merged}; its other pull requests are still open` } })
+    }
     // Closed on GitHub without merging: out of its change set, and its card waits in Proposed for a person to decide.
     if (action === 'closed' && !p.merged) changes.push(...this.closedUnmerged(id, repo, p.number, card, at))
     if (changes.length) await this.hub.recordAll(hubActor, changes)

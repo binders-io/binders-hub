@@ -1,69 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Keyboard, Plus, SquareTerminal, X } from 'lucide-react'
-import { Terminal as XTerm } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import { WebLinksAddon } from '@xterm/addon-web-links'
-import '@xterm/xterm/css/xterm.css'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Plus, SquareTerminal, X } from 'lucide-react'
+import type { Terminal as XTerm } from '@xterm/xterm'
 import { call } from '../data/api'
 import { space } from '../data/space'
 import { useStore } from '../data/store'
 import { AgentAvatar, ago } from '../components/bits'
+import { fontEvent, makeTerminal, savedFont, TermKeys, touch, useKeyboardRoom, withCtrl } from '../components/termKit'
 import { href } from '../route'
 import { EmptyState } from '../kit'
 import type { FromViewer, TerminalInfo, ToViewer } from '../../../shared/terminal.ts'
-
-// A terminal's colours, the same in either theme: the tools draw for a dark terminal.
-const theme = {
-  background: '#0e0f14', foreground: '#e4e4ea', cursor: '#b7adff', cursorAccent: '#0e0f14', selectionBackground: '#4b3fb066',
-  black: '#1b1c24', red: '#ff6b7a', green: '#5fd38d', yellow: '#f2c55c', blue: '#7aa2ff', magenta: '#b48cff', cyan: '#5cd3e0', white: '#d8d8e0',
-  brightBlack: '#5c5e6e', brightRed: '#ff8a96', brightGreen: '#7fe0a6', brightYellow: '#f7d57e', brightBlue: '#9bbaff', brightMagenta: '#c9a8ff', brightCyan: '#82e2ec', brightWhite: '#ffffff',
-}
-
-/** A phone, or a window as narrow as one: the terminal takes the screen, with the keys a phone's keyboard lacks. */
-const narrow = () => window.matchMedia('(max-width: 700px)').matches
-const touch = () => window.matchMedia('(pointer: coarse), (max-width: 700px)').matches
-
-// The text's size, the same in every tab and kept for next time: smaller on a phone, for the columns tools need.
-const fontKey = 'binders-terminal-font'
-const fontEvent = 'binders-terminal-font'
-const fontSizes = [9, 10, 11, 11.5, 12, 13, 14, 15, 16]
-function savedFont() {
-  try {
-    const saved = Number(window.localStorage.getItem(fontKey))
-    if (fontSizes.includes(saved)) return saved
-  } catch { /* only a convenience */ }
-  return narrow() ? 11 : 13
-}
-
-/**
- * Where a phone's keyboard covers the page: iOS leaves the page its full height and slides the keyboard over it, so the
- * terminal is lifted by as much, and the app's top bar goes while it's up. Android's browsers shrink the page instead
- * (the viewport's interactive-widget), so nothing's covered there.
- */
-function useKeyboardRoom() {
-  useEffect(() => {
-    const view = window.visualViewport
-    if (!view) return
-    const root = document.documentElement
-    const fit = () => {
-      const covered = Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop))
-      const open = covered > 80
-      root.style.setProperty('--keyboard', `${open ? covered : 0}px`)
-      document.body.classList.toggle('keyboard-open', open)
-      // iOS scrolls the page to the caret; the terminal is above the keyboard already.
-      if (open && window.scrollY) window.scrollTo(0, 0)
-    }
-    fit()
-    view.addEventListener('resize', fit)
-    view.addEventListener('scroll', fit)
-    return () => {
-      view.removeEventListener('resize', fit)
-      view.removeEventListener('scroll', fit)
-      root.style.removeProperty('--keyboard')
-      document.body.classList.remove('keyboard-open')
-    }
-  }, [])
-}
 
 /** A tab: one of the agent's terminals, open now or starting. */
 interface Tab {
@@ -223,15 +168,8 @@ function TerminalView({ agentId, sid, active, onReady, onEnded, onChanged, onNew
 
   useEffect(() => {
     if (!box.current) return
-    const term = new XTerm({ theme, fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace', fontSize: savedFont(), lineHeight: 1.15, cursorBlink: true, scrollback: 5000, allowProposedApi: true, macOptionIsMeta: true })
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.loadAddon(new WebLinksAddon())
-    term.open(box.current)
+    const { term, fit } = makeTerminal(box.current)
     termRef.current = term
-    // A phone's keyboard, as a terminal wants it: no capitals, corrections or suggestions put in for you.
-    const area = box.current.querySelector('textarea')
-    for (const [name, value] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'], ['spellcheck', 'false'], ['enterkeyhint', 'enter']]) area?.setAttribute(name, value)
     let socket: WebSocket | undefined
     let current = sid
     let closed = false
@@ -308,10 +246,11 @@ function TerminalView({ agentId, sid, active, onReady, onEnded, onChanged, onNew
 
     const typed = term.onData((data) => {
       // Ctrl held from the keys bar: the key typed next is sent as Ctrl and it (Ctrl-C, Ctrl-R…).
-      if (ctrl.current && data.length === 1 && /[a-z@[\\\]^_ ]/i.test(data)) {
+      const held = ctrl.current ? withCtrl(data) : undefined
+      if (held) {
         ctrl.current = false
         setCtrlOn(false)
-        send({ type: 'input', data: String.fromCharCode(data === ' ' ? 0 : data.toUpperCase().charCodeAt(0) & 0x1f) })
+        send({ type: 'input', data: held })
         return
       }
       send({ type: 'input', data })
@@ -358,68 +297,6 @@ function TerminalView({ agentId, sid, active, onReady, onEnded, onChanged, onNew
           {ended && <button type="button" className="button small" onClick={onNew}>Open a new one</button>}
         </p>
       )}
-    </div>
-  )
-}
-
-/**
- * The keys a phone's keyboard doesn't have, for the tools that need them: Esc to stop Claude Code, Tab and Shift-Tab,
- * the arrows to move through a menu, Ctrl for the next key, Ctrl-C. Pressing one leaves the keyboard as it was.
- */
-function TermKeys({ term, send, ctrl, onCtrl, box }: {
-  term: RefObject<XTerm | undefined>
-  send: (data: string) => void
-  ctrl: boolean
-  onCtrl: (on: boolean) => void
-  box: RefObject<HTMLDivElement | null>
-}) {
-  // The arrows as the tool asked for them: a full-screen tool turns on "application" cursor keys.
-  const arrow = (key: 'A' | 'B' | 'C' | 'D') => `\x1b${term.current?.modes.applicationCursorKeysMode ? 'O' : '['}${key}`
-  const typing = () => document.activeElement === box.current?.querySelector('textarea')
-  const font = (step: number) => {
-    const now = fontSizes.indexOf(savedFont())
-    const next = fontSizes[Math.max(0, Math.min(fontSizes.length - 1, (now < 0 ? 5 : now) + step))]
-    try { window.localStorage.setItem(fontKey, String(next)) } catch { /* only a convenience */ }
-    window.dispatchEvent(new Event(fontEvent))
-  }
-  const paste = async () => {
-    const text = await navigator.clipboard?.readText().catch(() => '')
-    if (text) term.current?.paste(text)
-  }
-  const keys: { label: ReactNode; name: string; act: () => void; on?: boolean }[] = [
-    { label: 'Esc', name: 'Escape', act: () => send('\x1b') },
-    { label: 'Tab', name: 'Tab', act: () => send('\t') },
-    { label: '⇧Tab', name: 'Shift-Tab', act: () => send('\x1b[Z') },
-    { label: <ArrowUp size={15} />, name: 'Up', act: () => send(arrow('A')) },
-    { label: <ArrowDown size={15} />, name: 'Down', act: () => send(arrow('B')) },
-    { label: <ArrowLeft size={15} />, name: 'Left', act: () => send(arrow('D')) },
-    { label: <ArrowRight size={15} />, name: 'Right', act: () => send(arrow('C')) },
-    { label: 'Ctrl', name: 'Ctrl, for the next key', act: () => onCtrl(!ctrl), on: ctrl },
-    { label: '^C', name: 'Ctrl-C', act: () => send('\x03') },
-    { label: <ClipboardPaste size={15} />, name: 'Paste', act: () => void paste() },
-    { label: 'A−', name: 'Smaller text', act: () => font(-1) },
-    { label: 'A+', name: 'Larger text', act: () => font(1) },
-    { label: <Keyboard size={15} />, name: 'Show or hide the keyboard', act: () => {
-      const area = box.current?.querySelector('textarea')
-      if (typing()) area?.blur()
-      else area?.focus()
-    } },
-  ]
-  return (
-    <div className="term-keys" role="toolbar" aria-label="Keys">
-      {keys.map((key) => (
-        <button key={key.name} type="button" className={key.on ? 'on' : undefined} aria-label={key.name} title={key.name}
-          aria-pressed={key.on === undefined ? undefined : key.on}
-          // Pressing a key doesn't take the focus from the terminal, so the keyboard stays up.
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const was = typing()
-            key.act()
-            if (was && key.name !== 'Show or hide the keyboard') box.current?.querySelector('textarea')?.focus()
-          }}>
-          {key.label}
-        </button>
-      ))}
     </div>
   )
 }

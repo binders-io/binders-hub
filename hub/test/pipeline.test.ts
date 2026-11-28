@@ -59,7 +59,7 @@ describe('a nightly scan, all the way to a change set', () => {
     const state = () => hub.state
     await hub.record({ kind: 'user', login: 'ana' }, { type: 'note.edit', id: 'n1', text: '# Vulnerability scan\n\nScan the repos.', title: 'Vulnerability scan', by: 'ana', at: clock.at.toISOString() })
     const schedule = await actions.addSchedule('ana', { noteId: 'n1', agentId: 'scanner', cron: '0 2 * * *', tz: 'UTC', folderId: 'scans' })
-    await actions.setFolderRule('ana', 'scans', { distill: true, agentId: 'distiller', quietMinutes: 10, changeSet: 'own', accept: { maxCards: 2, sizes: ['S', 'M'], agents: ['fixer1', 'fixer2'] } })
+    await actions.setFolderRule('ana', 'scans', { distill: true, agentId: 'distiller', quietMinutes: 10, changeSet: 'own', workMode: 'card-per-item', accept: { maxCards: 2, sizes: ['S', 'M'], agents: ['fixer1', 'fixer2'] } })
 
     // Some other work has a change set open already.
     const otherCard = await actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Ongoing work', meantFor: 'other' })
@@ -201,6 +201,60 @@ describe('a folder’s rule', () => {
     await actions.setNoteChangeSet('ana', 'n1', null)
     await made('Third', 'n1', 4)
     assert.deepEqual(hub.state.changeSets.find((s) => !s.forNote)!.prIds, ['acme/app#2', 'acme/app#4'])
+  })
+
+  it('puts the work of every note given one name in one change set of that name, and moves its open work out of the open set', async () => {
+    const { hub, actions } = await setUp()
+    await hub.record({ kind: 'hub' }, { type: 'note.put', note: note('n2', 'Carry-over') })
+    await hub.record({ kind: 'hub' }, { type: 'note.put', note: note('n3', 'A feature') })
+    const made = async (title: string, noteId: string | undefined, pr: number) => {
+      const card = await actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title, noteId, meantFor: 'other' })
+      await actions.claim('other', card.id)
+      await actions.complete('other', card.id, 'Done', `acme/app#${pr}`)
+    }
+    const prIds = (id: string) => hub.state.changeSets.find((s) => s.id === id)?.prIds
+    // Before any name, it all joins the set that's open: the carry-over's work too, one of them merged already.
+    await made('Carried over', 'n2', 1)
+    await made('Unrelated', undefined, 2)
+    await made('Merged already', 'n2', 3)
+    await hub.record({ kind: 'hub' }, { type: 'pr.put', pull: { ...hub.state.pulls.find((p) => p.id === 'acme/app#3')!, state: 'merged' } })
+    const open = hub.state.changeSets[0]
+    assert.deepEqual(open.prIds, ['acme/app#1', 'acme/app#2', 'acme/app#3'])
+
+    // Named: its open pull request moves to a new set of that name; the merged one stays where it merged.
+    assert.deepEqual(await actions.setNoteSetName('ana', 'n2', '  V0.20 '), { ok: true, name: 'V0.20', moved: 1 })
+    const named = hub.state.changeSets.find((s) => s.name === 'V0.20')!
+    assert.equal(named.title, 'V0.20')
+    assert.equal(named.state, 'assembling')
+    assert.deepEqual(named.prIds, ['acme/app#1'])
+    assert.deepEqual(named.noteIds, ['n2'])
+    assert.deepEqual(prIds(open.id), ['acme/app#2', 'acme/app#3'])
+    assert.deepEqual(hub.state.changeSets.find((s) => s.id === open.id)!.noteIds.includes('n2'), true)
+
+    // Another note given the name, however it's written, shares the set; work with no name stays out of it.
+    await actions.setNoteSetName('ana', 'n3', 'v0.20')
+    await made('Feature', 'n3', 4)
+    await made('Elsewhere', undefined, 5)
+    assert.deepEqual(prIds(named.id), ['acme/app#1', 'acme/app#4'])
+    assert.deepEqual(prIds(open.id), ['acme/app#2', 'acme/app#3', 'acme/app#5'])
+
+    // The same name again moves nothing; no name takes its open work back to the set that's open.
+    assert.deepEqual(await actions.setNoteSetName('ana', 'n2', 'V0.20'), { ok: true, name: 'V0.20', moved: 0 })
+    assert.deepEqual(await actions.setNoteSetName('ana', 'n3', null), { ok: true, name: null, moved: 1 })
+    assert.deepEqual(prIds(named.id), ['acme/app#1'])
+    assert.deepEqual(prIds(open.id), ['acme/app#2', 'acme/app#3', 'acme/app#5', 'acme/app#4'])
+    // A set its notes' work all left is gone.
+    await actions.setNoteSetName('ana', 'n2', null)
+    assert.equal(hub.state.changeSets.some((s) => s.id === named.id), false)
+
+    // Once the named set is in review, the name's next work starts a new one.
+    await actions.setNoteSetName('ana', 'n2', 'V0.20')
+    const again = hub.state.changeSets.find((s) => s.name === 'V0.20')!
+    await actions.sendForReview('ana', again.id)
+    await made('Later', 'n2', 6)
+    assert.deepEqual(hub.state.changeSets.filter((s) => s.name === 'V0.20').map((s) => [s.state, s.prIds]), [['review', ['acme/app#1']], ['assembling', ['acme/app#6']]])
+    await assert.rejects(actions.setNoteSetName('ana', 'n2', '   '), /Give the change set a name/)
+    await assert.rejects(actions.setNoteSetName('ana', 'gone', 'V0.20'), /That note is gone/)
   })
 })
 

@@ -5,6 +5,8 @@ import { useStore } from '../data/store'
 import { call } from '../data/api'
 import { useUI } from '../ui'
 import { go } from '../route'
+import { addWorkspace, layouts } from '../data/layouts'
+import { openCockpit, runsFor } from '../data/cockpit'
 import { cardNumber } from '../../../shared/work.ts'
 import { forAttention, type WaitKind } from '../../../shared/waiting.ts'
 import { openRow, waitingFor } from '../data/notify'
@@ -34,8 +36,11 @@ interface Passage {
 const questionWords = /^(what|whats|what's|why|how|when|where|who|whose|which|did|does|do|is|are|was|were|can|could|should|would|will|has|have|had)\b/i
 const isQuestion = (text: string) => /\?\s*$/.test(text) || questionWords.test(text)
 
-/** The groups of things found only by typing: there are too many to list before there's a word to narrow them. */
-const numbered = ['Change sets', 'Pull requests']
+/**
+ * The groups of things found only by typing: there are too many to list before there's a word to narrow them, and
+ * Terminals' own are for whoever looks for them.
+ */
+const numbered = ['Change sets', 'Pull requests', 'Terminals']
 
 /** What each kind of row that waits on you says to do, and its icon. */
 const doing: Record<WaitKind, { verb: string; icon: typeof Search }> = {
@@ -83,7 +88,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { id: 'changes', label: 'Change sets', group: 'Go to', icon: GitPullRequestArrow, hint: '5', run: () => go({ screen: 'changes', id: '' }) },
       { id: 'delivery', label: 'Delivery', group: 'Go to', icon: Rocket, hint: '6', run: () => go({ screen: 'delivery' }) },
       { id: 'agents', label: 'Agents', group: 'Go to', icon: Bot, hint: '7', run: () => go({ screen: 'agents' }) },
-      { id: 'settings', label: 'Settings', group: 'Go to', icon: Settings, hint: '8', run: () => go({ screen: 'settings' }) },
+      { id: 'terminals', label: 'Terminals', group: 'Go to', icon: SquareTerminal, hint: '8', run: () => go({ screen: 'terminals' }) },
+      { id: 'settings', label: 'Settings', group: 'Go to', icon: Settings, hint: '9', run: () => go({ screen: 'settings' }) },
       { id: 'account', label: 'Your account', group: 'Go to', icon: CircleUser, run: () => go({ screen: 'account' }) },
     )
     // Every change set, and every pull request found by its number ("#482" or "482"), its title or its repo: these are
@@ -100,6 +106,14 @@ export function Palette({ onClose }: { onClose: () => void }) {
     }
     for (const note of state.notes) list.push({ id: `n-${note.id}`, label: note.title, group: 'Notes', icon: FileText, hint: state.binders.find((b) => b.id === note.binderId)?.name, run: () => go({ screen: 'notes', id: note.id }) })
     for (const card of state.cards) list.push({ id: `c-${card.id}`, label: card.title, group: 'Cards', icon: SquareCheck, hint: cardNumber(card), run: () => openItem(card.id) })
+    // Terminals: a new workspace, and each card with agents at work in terminals of yours, as its cockpit.
+    list.push({ id: 'new-workspace', label: 'New terminal workspace', group: 'Terminals', icon: SquareTerminal, run: () => {
+      void layouts.load().then(() => layouts.update((l) => addWorkspace(l)))
+      go({ screen: 'terminals' })
+    } })
+    for (const card of state.cards) {
+      if (!card.parent && runsFor(state, card.id).length) list.push({ id: `t-${card.id}`, label: `Open in Terminals: ${card.title}`, group: 'Terminals', icon: SquareTerminal, hint: cardNumber(card), run: () => void openCockpit(state, card.id) })
+    }
     return list
   }, [state, store, openItem, connectClaudeCode, binder, mayChange])
 

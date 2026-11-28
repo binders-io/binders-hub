@@ -75,13 +75,13 @@ export async function workRoutes(app: FastifyInstance, context: Context) {
     return sp(request).actions.answerPermission(login(request), param(request, 'id'), asked, allow)
   }))
   app.post('/api/cards/:id/split', act(async (request) => {
-    const body = request.body as { parts?: { title?: unknown; brief?: unknown; agent?: unknown }[] } | undefined
+    const body = request.body as { parts?: { title?: unknown; brief?: unknown; agent?: unknown }[]; shared?: unknown } | undefined
     const parts = Array.isArray(body?.parts) ? body!.parts : []
     return sp(request).actions.splitCard(login(request), param(request, 'id'), parts.map((part) => ({
       title: String(part?.title ?? ''),
       ...(part?.brief == null ? {} : { brief: String(part.brief) }),
       ...(part?.agent == null ? {} : { agent: String(part.agent) }),
-    })))
+    })), { shared: body?.shared === true })
   }))
   app.post('/api/notes/:id/chat', act(async (request) => {
     const body = bodyOf(bodies.chat, request)
@@ -107,7 +107,7 @@ export async function workRoutes(app: FastifyInstance, context: Context) {
   app.put('/api/folders/:id/rule', act(async (request) => {
     mayManage(request)
     const body = bodyOf(bodies.folderRule, request)
-    return sp(request).actions.setFolderRule(login(request), param(request, 'id'), { enabled: body.enabled, distill: body.distill, agentId: body.agentId, quietMinutes: body.quietMinutes, accept: body.accept as never, changeSet: body.changeSet })
+    return sp(request).actions.setFolderRule(login(request), param(request, 'id'), { enabled: body.enabled, distill: body.distill, agentId: body.agentId, quietMinutes: body.quietMinutes, accept: body.accept as never, changeSet: body.changeSet, workMode: body.workMode })
   }))
   app.delete('/api/folders/:id/rule', act(async (request) => {
     mayManage(request)
@@ -115,6 +115,20 @@ export async function workRoutes(app: FastifyInstance, context: Context) {
   }))
   // Whether one note's work stays together is its people's to say.
   app.put('/api/notes/:id/change-set', act(async (request) => sp(request).actions.setNoteChangeSet(login(request), param(request, 'id'), bodyOf(bodies.noteChangeSet, request).changeSet)))
+  // A shared tree's parts and shipping: drop a part, work one again, ship the tree again.
+  app.post('/api/cards/:id/drop-part', act(async (request) => sp(request).actions.dropPart(login(request), param(request, 'id'))))
+  app.post('/api/cards/:id/rerun-part', act(async (request) => sp(request).actions.rerunPart(login(request), param(request, 'id'))))
+  app.post('/api/cards/:id/ship', act(async (request) => sp(request).actions.shipAgain(login(request), param(request, 'id'))))
+  // A card meant for an MCP client that isn't an agent on the hub, by the name it goes by (null: open to any agent again).
+  app.put('/api/cards/:id/meant-for-name', act(async (request) => sp(request).actions.meanForName(login(request), param(request, 'id'), bodyOf(bodies.meantForName, request).name)))
+  app.put('/api/notes/:id/base', act(async (request) => sp(request).actions.setNoteBase(login(request), param(request, 'id'), bodyOf(bodies.noteBase, request).base)))
+  app.put('/api/notes/:id/set-name', act(async (request) => sp(request).actions.setNoteSetName(login(request), param(request, 'id'), bodyOf(bodies.noteSetName, request).name)))
+  app.put('/api/notes/:id/work-mode', act(async (request) => sp(request).actions.setNoteWorkMode(login(request), param(request, 'id'), bodyOf(bodies.noteWorkMode, request).workMode)))
+  // What Distill proposed from a note, accepted as the note's one card with them as its parts (or the ones given).
+  app.post('/api/notes/:id/accept', act(async (request) => {
+    const body = bodyOf(bodies.acceptReading, request)
+    return sp(request).actions.acceptReading({ kind: 'user', login: login(request) }, param(request, 'id'), { ids: body.ids ?? undefined })
+  }))
 
   const repoParam = (request: FastifyRequest) => `${param(request, 'owner')}/${param(request, 'name')}`
   app.post('/api/briefs/:owner/:name/ask', act(async (request) => {

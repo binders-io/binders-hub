@@ -104,8 +104,14 @@ export async function lookOnDisk(env: Record<string, string | undefined> = proce
     for (const dir of dirs) models.push({ name: join(folder, dir.name), source: 'dir' })
     looked.push({ where: shown(folder), count: dirs.length })
   }
+  // LM Studio's: from `lms` while LM Studio is running (it knows its own names), else from its models folder. `lms` starts
+  // LM Studio when it isn't running, and this looks again every few minutes: it opened on people's machines each time.
   const lms = own && place.lmStudio !== false ? which('lms') : undefined
-  if (lms) {
+  if (!(lms && await lmStudioRunning()) && (lms || place.lmStudio === true)) {
+    const names = await lmStudioDownloads(home)
+    for (const name of names) models.push({ name, source: 'lmstudio' })
+    if (names.length || existsSync(join(home, '.lmstudio'))) looked.push({ where: 'LM Studio', count: names.length })
+  } else if (lms) {
     const { code, out } = await run(lms, ['ls', '--json'], 15_000)
     if (code === 0) {
       try {
@@ -123,6 +129,31 @@ export async function lookOnDisk(env: Record<string, string | undefined> = proce
     }
   }
   return { models: models.slice(0, 300), looked }
+}
+
+/** Whether LM Studio is running here: its app, or its service without one. */
+async function lmStudioRunning() {
+  return (await run('pgrep', ['-ix', 'LM Studio|lm-studio|llmster'], 5_000)).code === 0
+}
+
+/**
+ * LM Studio's downloaded models, by their folders, as publisher/model: those holding a model's weights, in the folder
+ * its settings download to, or its usual ones. Read without LM Studio, which `lms` would start.
+ */
+async function lmStudioDownloads(home: string) {
+  const settings = await readFile(join(home, '.lmstudio', 'settings.json'), 'utf8').then((t) => JSON.parse(t) as { downloadsFolder?: unknown }, () => ({} as { downloadsFolder?: unknown }))
+  const roots = [...new Set([typeof settings.downloadsFolder === 'string' ? settings.downloadsFolder : '', join(home, '.lmstudio', 'models'), join(home, '.cache', 'lm-studio', 'models')].filter(Boolean))]
+  const dirs = async (folder: string) => (await readdir(folder, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name)
+  const names: string[] = []
+  for (const root of roots) {
+    for (const publisher of await dirs(root)) {
+      for (const model of await dirs(join(root, publisher))) {
+        const files = await readdir(join(root, publisher, model)).catch(() => [] as string[])
+        if (files.some((f) => /\.(gguf|safetensors)$/i.test(f))) names.push(`${publisher}/${model}`)
+      }
+    }
+  }
+  return [...new Set(names)].slice(0, 100)
 }
 
 /** The models downloaded here (lookOnDisk's, without where it looked). */

@@ -119,7 +119,21 @@ describe('a note on a phone', () => {
     expect(accepted).toHaveLength(1)
   })
 
-  it('accepts every proposed card from one button', async () => {
+  it('accepts what was proposed as the note’s one card, with them as its parts', async () => {
+    asPhone()
+    const accepted = standInRoute('POST', '/api/notes/n1/accept', () => [])
+    await mount(<Notes id="n1" />)
+    fireEvent.click(views().getByRole('button', { name: 'Distill, 2 proposed' }))
+    expect(screen.getByText('2 parts of this note’s card')).toBeTruthy()
+    // One on its own is still there, as a card of its own.
+    expect(screen.getAllByRole('button', { name: 'Its own card' })).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Accept as one card' }))
+    await settle(20)
+    expect(accepted).toHaveLength(1)
+  })
+
+  it('accepts every proposed card from one button, in a note that’s a card per item', async () => {
+    standInHub(() => world({ noteWork: [{ noteId: 'n1', workMode: 'card-per-item' }] }))
     asPhone()
     const urls: string[] = []
     const hub = globalThis.fetch
@@ -135,6 +149,27 @@ describe('a note on a phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Accept all' }))
     await settle(20)
     expect(urls).toEqual(['/api/proposals/p1/accept', '/api/proposals/p2/accept'])
+  })
+
+  it('sets the branch the note’s work goes to, from its Distill panel', async () => {
+    asPhone()
+    const set = standInRoute('PUT', '/api/notes/n1/base', () => ({ ok: true, base: 'v0.19' }))
+    await mount(<Notes id="n1" />)
+    fireEvent.click(views().getByRole('button', { name: 'Distill, 2 proposed' }))
+    const field = screen.getByRole('textbox', { name: 'Target branch for this note’s work' })
+    fireEvent.change(field, { target: { value: ' v0.19 ' } })
+    fireEvent.blur(field)
+    await settle(20)
+    expect(set).toEqual([{ base: 'v0.19' }])
+  })
+
+  it('dismisses every proposed card from one button, and says what nobody decides on goes after a week', async () => {
+    asPhone()
+    await mount(<><Grab /><Notes id="n1" /></>)
+    fireEvent.click(views().getByRole('button', { name: 'Distill, 2 proposed' }))
+    expect(screen.getByText(/goes after 7 days/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }))
+    expect(actions.current().proposals.filter((p) => p.noteId === 'n1').map((p) => p.state)).toEqual(['dismissed', 'dismissed'])
   })
 
   it('makes room for the keyboard while writing in the chat, and gives it back on leaving', async () => {

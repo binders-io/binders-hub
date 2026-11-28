@@ -32,6 +32,7 @@ process.env.BINDERS_HOME ??= mkdtempSync(join(tmpdir(), 'binders-home-'))
 import { StreamReader } from '../src/stream.ts'
 import { until } from '../../hub/test/helpers.ts'
 import { windowsInstaller } from '../../hub/src/routes/machines.ts'
+import { cliArgs, cliVerb } from '../../shared/agentCli.ts'
 
 // The runner against a real hub, with a stand-in agent: a small script the runner starts as a custom command, which
 // prints Claude Code's stream-json and uses Binders' MCP tools as an agent would. No real agent runs.
@@ -494,7 +495,7 @@ describe('a GitHub token the hub refuses', () => {
     await runner.start(true)
     const back = hub.state.cards.find((c) => c.id === job.id)!
     assert.equal(back.stage, 'ready')
-    assert.match(back.activity.find((a) => a.kind === 'released')!.text, /^acme\/other isn’t one of this card’s binder’s repos or Elsewhere’s/)
+    assert.match(back.activity.find((a) => a.kind === 'released')!.text, /^acme\/other isn’t one of Elsewhere’s 1 repo, and an agent limited to repos of its own works in those alone/)
     assert.deepEqual(seen.released().map((r) => r.failed), [true])
     assert.equal(await stat(seenFile).then(() => true, () => false), false, 'the agent never started')
     assert.ok(lines.some((l) => l.startsWith('Put “Push a fix” back: acme/other')))
@@ -1606,6 +1607,31 @@ await client.close()
     await close()
   })
 
+  it('does from the binders command what Binders’ tools do: cards, notes, other cards, any tool by name, but not the runner’s own', async () => {
+    const { hub, actions, url, dir, issued, close } = await setUp()
+    await hub.record({ kind: 'hub' }, { type: 'note.put', note: { id: 'n1', title: 'Plan', binderId: 'b1', editedAt: 'now', editors: [], text: '# Plan' } })
+    const made = await actions.putAgent('you', { name: 'Clier', runner: { tool: 'custom', access: 'full', timeoutMinutes: 1, worktrees: false, command: 'true' } } as never)
+    const runner = new Runner({ hubUrl: url, token: await issued(made.id), workspace: dir, log: () => {}, waitSeconds: 1 })
+    await runner.connect()
+    const asked = (runner as unknown as { deskAsked: (card: string, verb: string, args: object) => Promise<{ result: unknown }> }).deskAsked.bind(runner)
+    const held = await actions.createCard({ kind: 'user', login: 'you' }, { binderId: 'b1', title: 'Plan the work', meantFor: made.id })
+    await actions.claim(made.id, held.id)
+    const verb = (name: string, argv: string[]) => asked(held.id, name, cliArgs(cliVerb(name)!, argv))
+    await verb('card-new', ['b1', 'Write', 'the', 'runbook', '--done-when', 'It’s in the binder.'])
+    const suggested = hub.state.cards.find((c) => c.title === 'Write the runbook')!
+    assert.equal(suggested.doneWhen, 'It’s in the binder.')
+    assert.equal(suggested.stage, 'proposed')
+    // The run's card where a verb takes one and none is named; another when it is.
+    assert.match(JSON.stringify((await verb('card', [])).result), /Plan the work/)
+    assert.match(JSON.stringify((await verb('card', [suggested.id])).result), /Write the runbook/)
+    await verb('note-edit', ['n1', '--find', '# Plan', '--replace', '# Plan\n\nRunbook first.'])
+    assert.match(hub.state.notes.find((n) => n.id === 'n1')!.text, /Runbook first\./)
+    assert.match(JSON.stringify((await asked(held.id, 'call', { tool: 'list_binders', fields: {} })).result), /b1/)
+    await assert.rejects(asked(held.id, 'call', { tool: 'wait_for_work', fields: {} }), /the runner’s own/)
+    await assert.rejects(asked(held.id, 'nonsense', {}), /binders has no nonsense/)
+    await close()
+  })
+
   it('gives a run a moment after finishing only when it’s asked to act in Jira, and passes on what it’s asked', () => {
     assert.equal(finishingInJira({ jira: { finishing: true } }), true)
     assert.equal(finishingInJira({ jira: {} }), false)
@@ -1748,8 +1774,10 @@ say({ type: 'result', total_cost_usd: 0.1, duration_ms: 1000, result: 'Done.' })
     const ready = async () => {
       for (let i = 0; i < 500 && !(await stat(log + '.ready').then(() => true, () => false)); i++) await new Promise((done) => setTimeout(done, 20))
     }
-    const newRunner = () => new Runner({ hubUrl: set.url, token, workspace: set.dir, log: () => {}, waitSeconds: 1, ...runnerOptions })
-    return { ...set, log, card, notes, ready, newRunner, stored: () => set.hub.state.cards.find((c) => c.id === card.id)! }
+    // What each runner said, kept to say why when a test fails: a hang says nothing on its own.
+    const said: string[] = []
+    const newRunner = (name = 'runner') => new Runner({ hubUrl: set.url, token, workspace: set.dir, log: (line: string) => said.push(`${name}: ${line}`), waitSeconds: 1, ...runnerOptions })
+    return { ...set, log, card, notes, ready, newRunner, said, stored: () => set.hub.state.cards.find((c) => c.id === card.id)! }
   }
 
   it('works a card with no token in its environment and no MCP config', async () => {
@@ -1841,7 +1869,7 @@ say({ type: 'result', total_cost_usd: 0.1, duration_ms: 1000, result: 'Done.' })
 
   it('waits for its runner when it’s restarting, and gets its answer from the next one', async () => {
     const set = await cliSetUp('patient', { held: true })
-    const first = set.newRunner()
+    const first = set.newRunner('first')
     const running = first.start(true)
     await set.ready()
     first.stop(true)
@@ -1849,10 +1877,15 @@ say({ type: 'result', total_cost_usd: 0.1, duration_ms: 1000, result: 'Done.' })
     await writeFile(set.log + '.go', '')
     await new Promise((done) => setTimeout(done, 300))
     assert.equal(set.stored().stage, 'working', 'it’s asking, with nobody to answer yet')
-    await set.newRunner().start(true)
-    for (let i = 0; i < 500 && set.stored().stage !== 'live'; i++) await new Promise((done) => setTimeout(done, 20))
-    // Said when it fails, as it has on a slow machine: why the card went where it did.
-    assert.equal(set.stored().stage, 'live', `last on the card: ${JSON.stringify(set.stored().activity.slice(-3).map((a) => [a.kind, a.text]))}`)
+    const next = set.newRunner('next')
+    // Waited for, with the card going live, for at most 40 seconds: on a slow machine this hung, and said nothing.
+    const done = next.start(true)
+    const end = Date.now() + 40_000
+    while (Date.now() < end && set.stored().stage !== 'live') await new Promise((ok) => setTimeout(ok, 20))
+    const why = `last on the card: ${JSON.stringify(set.stored().activity.slice(-3).map((a) => [a.kind, a.text]))}; the runners said: ${JSON.stringify(set.said.slice(-25))}`
+    if (set.stored().stage !== 'live') next.stop()
+    await Promise.race([done, new Promise((ok) => setTimeout(ok, 5000))])
+    assert.equal(set.stored().stage, 'live', why)
     await set.close()
   })
 
@@ -2020,8 +2053,9 @@ if (mode === 'permission-unanswered') {
     assert.match(notes[4].missing, /No terminal called nope/)
     assert.equal(notes[5].short.state, 'ended')
     assert.equal(set.stored().stage, 'live')
-    // They end a moment after the card does: waited for, as a slow machine takes longer over it than a fast one.
-    for (let waited = 0; inside(runner).sessions.size && waited < 8000; waited += 50) await new Promise((done) => setTimeout(done, 50))
+    // They end a moment after the card does: waited for, as a slow machine takes longer over it than a fast one (the
+    // hub's own, two processors running the whole suite, took more than eight seconds).
+    for (let waited = 0; inside(runner).sessions.size && waited < 30_000; waited += 50) await new Promise((done) => setTimeout(done, 50))
     assert.equal(inside(runner).sessions.size, 0, 'and they ended with it')
     await set.close()
   })

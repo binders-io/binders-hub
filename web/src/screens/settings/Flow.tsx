@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { space } from '../../data/space'
 import { AnimatePresence } from 'motion/react'
 import { ArrowUpRight, Archive, CalendarClock, CircleDot, FolderCog, GitPullRequest, NotebookPen } from 'lucide-react'
 import type { FolderRule } from '../../../../shared/work.ts'
@@ -74,6 +75,9 @@ export function Flow() {
             <CopiesRow binder={binder} status={copies} may={may} saved={shown(`${binder.id}-copies`)} onChange={(on) => change(binder, { copies: on }, 'copies')} onOpen={() => setOpen({ binder: binder.id, detail: 'copies' })} />
             <Row icon={<GitPullRequest size={16} />} title="Post a Challenge’s findings" meta="As review comments on its pull request, wherever that is."
               trailing={<FlowSwitch id={`binder-reviews-${binder.id}`} label="Post a Challenge’s findings as review comments on its pull request" checked={binder.reviewComments === true} disabled={!may} saved={shown(`${binder.id}-reviews`)} onChange={(on) => change(binder, { reviewComments: on }, 'reviews')} />} />
+            {/* A personal binder's are the hub's to open unless it says otherwise; a team's, the person's whose agent finished last. */}
+            <Row icon={<GitPullRequest size={16} />} title="The hub opens shared trees’ pull requests" meta={(binder.shipAs ?? (space.startsWith('~') ? 'hub' : 'owner')) === 'hub' ? 'As its GitHub App, one commit per part, when every part is done.' : 'Off: the runner of whoever’s agent finished last opens them, as that person, one commit per part.'}
+              trailing={<FlowSwitch id={`binder-ship-${binder.id}`} label="The hub opens a shared tree’s pull requests, as its GitHub App" checked={(binder.shipAs ?? (space.startsWith('~') ? 'hub' : 'owner')) === 'hub'} disabled={!may} saved={shown(`${binder.id}-ship`)} onChange={(on) => change(binder, { shipAs: on ? 'hub' : 'owner' }, 'ship')} />} />
           </Rows>
         </Section>
       ))}

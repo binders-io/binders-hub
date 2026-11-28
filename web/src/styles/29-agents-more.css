@@ -10,3 +10,11 @@
 .agent-more[open] > summary svg { transform: rotate(90deg); }
 .agent-more-fields { display: grid; gap: var(--space-16); padding-top: var(--space-12); }
 @media (prefers-reduced-motion: reduce) { .agent-more > summary svg { transition: none; } }
+
+/* An agent's variables: name, where it comes from, its value or where it's read, and remove. */
+.agent-env { display: grid; gap: 6px; }
+.agent-env-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.agent-env-add { justify-self: start; display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 560px) {
+  .agent-env-row { grid-template-columns: minmax(0, 1fr) auto; }
+}

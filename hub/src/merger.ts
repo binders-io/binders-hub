@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { compareVersions, parseGoMod, vendors, type GoPins, type PinAsk } from './goPins.ts'
 
 const run = promisify(execFile)
 
@@ -26,6 +27,15 @@ export interface MergerOptions {
   /** The repo's address and a token that can push to it. */
   access: (repo: string) => Promise<{ url: string; token: string } | undefined>
   author: { name: string; email: string }
+  /** Go, to pin modules and to make a go.mod and go.sum both sides changed again (goPins.ts). */
+  go?: GoPins
+}
+
+/** A file a commit is to have, for Go to pin in: its text, or deleted. */
+export interface FileAs {
+  path: string
+  content?: string
+  deleted?: boolean
 }
 
 export class Merger {
@@ -39,13 +49,89 @@ export class Merger {
 
   /** Merges `base` into `head` and pushes, settling additions on both sides; reports what it couldn't settle. */
   pullBaseInto(repo: string, base: string, head: string): Promise<Resolution> {
+    return this.inTurn(repo, () => this.merge(repo, base, head))
+  }
+
+  /** Whether the hub can pin Go modules: it has Go. */
+  async pinsGo() {
+    return !!this.options.go && (await this.options.go.available())
+  }
+
+  /**
+   * A repo's go.mod and go.sum as Go makes them with its modules pinned (PinAsk), for files at a commit with some
+   * changed: what a shared tree ships, before it has a commit of its own. With what it changed in vendor/ too, for a
+   * module that vendors (each file's text, or deleted). The working copy is left as the commit has it.
+   */
+  goPinsAt(repo: string, commit: string, files: FileAs[], ask: PinAsk): Promise<{ goMod: string; goSum: string | null; pinned: Record<string, string>; vendor: FileAs[] }> {
+    return this.inTurn(repo, async () => {
+      const go = this.options.go
+      if (!go) throw new Error('The hub has no Go.')
+      const { dir, git, auth } = await this.workingCopy(repo)
+      await git(['fetch', '-q', '--no-tags', 'origin', commit], true)
+      await git(['checkout', '-q', '-f', '--detach', commit])
+      await git(['clean', '-fdxq'])
+      try {
+        for (const file of files) {
+          const at = join(dir, file.path)
+          if (file.deleted) await rm(at, { force: true })
+          else {
+            await mkdir(dirname(at), { recursive: true })
+            await writeFile(at, file.content ?? '')
+          }
+        }
+        // What the tree has, staged, so what Go changes after is all that differs from it.
+        await git(['add', '-A'])
+        const pinned = await go.pin(dir, ask, auth)
+        const vendor: FileAs[] = []
+        const changed = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', 'vendor'])).stdout.split('\0').filter((l) => l.length > 3)
+        for (const line of changed) {
+          const path = line.slice(3)
+          if (line[0] === 'D' || line[1] === 'D') {
+            vendor.push({ path, deleted: true })
+            continue
+          }
+          const text = await readFile(join(dir, path), 'utf8')
+          if (text.includes('\u0000')) throw new Error(`go mod vendor wrote a file that isn’t text (${path}), which the hub can’t ship through GitHub’s API`)
+          vendor.push({ path, content: text })
+        }
+        return { goMod: await readFile(join(dir, 'go.mod'), 'utf8'), goSum: await readFile(join(dir, 'go.sum'), 'utf8').catch(() => null), pinned, vendor }
+      } finally {
+        await git(['checkout', '-q', '-f', '--detach', commit]).catch(() => undefined)
+        await git(['clean', '-fdxq']).catch(() => undefined)
+      }
+    })
+  }
+
+  /** A branch's modules pinned again (PinAsk) and pushed, when that changes its go.mod or go.sum. */
+  repin(repo: string, branch: string, ask: PinAsk, message: string): Promise<{ pushed: boolean; pinned: Record<string, string> }> {
+    return this.inTurn(repo, async () => {
+      const go = this.options.go
+      if (!go) throw new Error('The hub has no Go.')
+      const { dir, git, auth } = await this.workingCopy(repo)
+      await git(['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], true)
+      await git(['checkout', '-q', '-f', '-B', 'binders-pin', `origin/${branch}`])
+      await git(['clean', '-fdxq'])
+      const pinned = await go.pin(dir, ask, auth)
+      const vendored = await vendors(dir)
+      const changed = (await git(['status', '--porcelain', '--', 'go.mod', 'go.sum', ...(vendored ? ['vendor'] : [])])).stdout.trim()
+      if (!changed) return { pushed: false, pinned }
+      await git(['add', '-A', '--', 'go.mod', ...(await access(join(dir, 'go.sum')).then(() => ['go.sum'], () => [])), ...(vendored ? ['vendor'] : [])])
+      await git(['commit', '-q', '-m', message])
+      await git(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], true)
+      return { pushed: true, pinned }
+    })
+  }
+
+  /** One repo at a time: a working copy has one checkout. */
+  private inTurn<T>(repo: string, work: () => Promise<T>): Promise<T> {
     const before = this.queues.get(repo) ?? Promise.resolve()
-    const next = before.catch(() => undefined).then(() => this.merge(repo, base, head))
+    const next = before.catch(() => undefined).then(work)
     this.queues.set(repo, next.catch(() => undefined))
     return next
   }
 
-  private async merge(repo: string, base: string, head: string): Promise<Resolution> {
+  /** The hub's working copy of a repo, made the first time, and git to run in it. */
+  private async workingCopy(repo: string) {
     const target = await this.options.access(repo)
     if (!target) throw new Error(`The hub can’t reach ${repo}.`)
     const dir = join(this.options.dir, repo.replace('/', '__'))
@@ -63,6 +149,11 @@ export class Merger {
       await git(['init', '-q'])
       await git(['remote', 'add', 'origin', target.url])
     }
+    return { dir, git, auth }
+  }
+
+  private async merge(repo: string, base: string, head: string): Promise<Resolution> {
+    const { dir, git, auth } = await this.workingCopy(repo)
     await git(['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`, `+refs/heads/${head}:refs/remotes/origin/${head}`], true)
     await git(['checkout', '-q', '-f', '-B', 'binders-merge', `origin/${head}`])
     await git(['clean', '-fdq'])
@@ -74,7 +165,11 @@ export class Merger {
     const conflicted = (await git(['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean)
     const kept: string[] = []
     const left: string[] = []
+    // A go.mod or go.sum both sides changed (each pinned a module, or added one) is made again by Go once the rest is
+    // settled: the base's, with what the pull request required at a newer version kept, tidied.
+    const goFiles = (await this.pinsGo()) ? conflicted.filter((f) => /(^|\/)go\.(mod|sum)$/.test(f)) : []
     for (const file of conflicted) {
+      if (goFiles.includes(file)) continue
       const text = await readFile(join(dir, file), 'utf8').catch(() => undefined)
       const settled = text !== undefined && !text.includes('\u0000') ? keepBothAdditions(text) : undefined
       if (settled === undefined) {
@@ -89,7 +184,26 @@ export class Merger {
       await git(['merge', '--abort']).catch(() => undefined)
       return { pushed: false, kept: [], left }
     }
-    await git(['commit', '-q', '--no-edit', '-m', `Bring ${base} into ${head}\n\nBoth sides added lines in ${kept.join(', ')}; both are kept.`])
+    for (const moduleDir of [...new Set(goFiles.map((f) => dirname(f)))]) {
+      const at = (name: string) => (moduleDir === '.' ? name : `${moduleDir}/${name}`)
+      const ours = parseGoMod(await git(['show', `:2:${at('go.mod')}`]).then((r) => r.stdout, () => ''))
+      const theirs = parseGoMod(await git(['show', `:3:${at('go.mod')}`]).then((r) => r.stdout, async () => (await git(['show', `origin/${base}:${at('go.mod')}`])).stdout))
+      const keep = new Map([...ours.requires].filter(([path, version]) => !theirs.requires.has(path) || compareVersions(version, theirs.requires.get(path)!) > 0))
+      for (const name of ['go.mod', 'go.sum']) {
+        if (goFiles.includes(at(name))) await git(['checkout', '--theirs', '--', at(name)])
+      }
+      try {
+        await this.options.go!.pin(join(dir, moduleDir), { pins: [], keep }, auth)
+      } catch {
+        await git(['merge', '--abort']).catch(() => undefined)
+        return { pushed: false, kept: [], left: goFiles.filter((f) => dirname(f) === moduleDir) }
+      }
+      await git(['add', '-A', '--', at('go.mod'), ...(await access(join(dir, at('go.sum'))).then(() => [at('go.sum')], () => [])), ...((await vendors(join(dir, moduleDir))) ? [at('vendor')] : [])])
+      kept.push(...goFiles.filter((f) => dirname(f) === moduleDir))
+    }
+    const added = kept.filter((f) => !goFiles.includes(f))
+    const made = kept.filter((f) => goFiles.includes(f))
+    await git(['commit', '-q', '--no-edit', '-m', [`Bring ${base} into ${head}`, added.length ? `Both sides added lines in ${added.join(', ')}; both are kept.` : '', made.length ? `Both sides changed ${made.join(', ')}: made again from ${base}'s, keeping the newer version of what this branch required, then go mod tidy.` : ''].filter(Boolean).join('\n\n')])
     await git(['push', '-q', 'origin', `HEAD:refs/heads/${head}`], true)
     return { pushed: true, kept, left: [] }
   }

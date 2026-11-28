@@ -556,7 +556,7 @@ export class OpenAICompatibleModel implements BrainModel {
         await new Promise((go) => setTimeout(go, stepRetries[attempt]))
       }
     }
-    return stepFrom(answer)
+    return stepFrom(answer, tools.map((t) => t.name))
   }
 
   async talk(turns: Turn[], passages: Passage[], more?: string): Promise<string> {

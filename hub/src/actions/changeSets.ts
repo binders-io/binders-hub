@@ -3,12 +3,13 @@ import type { Change } from '../../../shared/state.ts'
 import { titleOf } from '../../../shared/notes.ts'
 import { cardChangeSet, cardsOfSet, setChangeSet, pullOf } from '../../../shared/changeSet.ts'
 import type { ChangeSet, FileDiff, PullRequest } from '../../../shared/work.ts'
-import { GitHubError } from '../github.ts'
+import { GitHubError, type GitHub } from '../github.ts'
+import { parseGoMod, pseudoCommit, type GoMod } from '../goPins.ts'
 import { Refused, type Actor } from '../hub.ts'
 import { noted } from '../history.ts'
 import { EnvironmentService } from './environments.ts'
 import { mergeableOf } from './base.ts'
-import { sameRepo } from '../../../shared/work.ts'
+import { allMergedWith, changeSetName, sameRepo, sameSetName, meantBase, setNameOf } from '../../../shared/work.ts'
 
 // Change sets: a card's work as one thing, pull requests in order, and approving and merging them. Delivery, what GitHub
 // then deploys, is the environments' (environments.ts).
@@ -166,19 +167,167 @@ export abstract class ChangeSetService extends EnvironmentService {
     return changes.length
   }
 
+  /**
+   * Change sets that can't end on their own any more end here:
+   * - a pull request whose card was deleted comes out of its set, as nothing will finish it;
+   * - a set in review or merging whose pull requests have all merged or closed (on GitHub, or by a train a restart cut
+   *   off) is merged, or goes when none of them merged;
+   * - a set left with no pull requests goes.
+   * A set still assembling keeps its merged pull requests: it's still taking more. Gives how many sets were changed.
+   */
+  async finishStuckSets(): Promise<number> {
+    const state = this.hub.state
+    const changes: Change[] = []
+    for (const set of state.changeSets) {
+      if (set.state !== 'assembling' && set.state !== 'review' && set.state !== 'merging') continue
+      const pulls = new Map(set.prIds.map((id) => [id, state.pulls.find((p) => p.id === id)]))
+      const kept = set.prIds.filter((id) => {
+        const pull = pulls.get(id)
+        if (!pull) return false
+        const over = pull.state === 'merged' || pull.state === 'closed'
+        return over || !pull.cardId || state.cards.some((c) => c.id === pull.cardId)
+      })
+      const left = kept.map((id) => pulls.get(id)!)
+      const over = left.length > 0 && left.every((p) => p.state === 'merged' || p.state === 'closed')
+      if (!left.length || (over && set.state !== 'assembling' && !left.some((p) => p.state === 'merged'))) {
+        clearTimeout(this.trainTimers.get(set.id))
+        this.trainTimers.delete(set.id)
+        changes.push({ type: 'set.delete', id: set.id })
+      } else if (over && set.state !== 'assembling') {
+        changes.push({ type: 'set.update', id: set.id, fields: { prIds: kept, state: 'merged', waiting: undefined } })
+      } else if (kept.length !== set.prIds.length) {
+        changes.push({ type: 'set.update', id: set.id, fields: { prIds: kept, waiting: set.waiting?.filter((w) => kept.includes(w.prId)) } })
+      }
+    }
+    if (!changes.length) return 0
+    await this.hub.recordAll({ kind: 'hub' }, changes)
+    await this.settleSets()
+    // An approved set that lost a pull request and still has some to merge: its train goes on without it.
+    for (const change of changes) {
+      const set = change.type === 'set.update' ? this.hub.state.changeSets.find((s) => s.id === change.id) : undefined
+      if (set?.state === 'merging') void this.runTrain(set.id).catch(() => undefined)
+    }
+    return changes.length
+  }
+
+  /**
+   * Approved sets whose train a restart cut off run it again, once what can't end on its own has: what merged meanwhile
+   * is seen, and the rest goes on.
+   */
+  async resumeTrains() {
+    await this.finishStuckSets().catch(() => 0)
+    for (const set of this.hub.state.changeSets) if (set.state === 'merging') void this.runTrain(set.id).catch(() => undefined)
+  }
+
+  /** Pull requests whose branch the hub couldn't delete (no GitHub, or not allowed): not asked again until it restarts. */
+  private branchesKept = new Set<string>()
+
+  /**
+   * An agent's branch (binders/…) is deleted on GitHub once its pull request merges, unless another open pull request is
+   * built on it. A repo that deletes merged branches itself has done it already, which GitHub says, and that's kept as
+   * done. A branch whose pull request closed without merging is kept: its card waits for a person, and the work with it.
+   * At most `batch` at a time. Gives how many were settled.
+   */
+  async deleteMergedBranches(batch = 5): Promise<number> {
+    let settled = 0
+    for (const pull of this.hub.state.pulls) {
+      if (settled >= batch) break
+      if (pull.state !== 'merged' || pull.branchDeleted || !pull.branch.startsWith('binders/') || this.branchesKept.has(pull.id)) continue
+      const github = await this.github.forRepo(pull.repo).catch(() => undefined)
+      if (!github) {
+        this.branchesKept.add(pull.id)
+        continue
+      }
+      try {
+        if (await github.builtOn(pull.repo, pull.branch)) {
+          this.branchesKept.add(pull.id)
+          continue
+        }
+        await github.deleteBranch(pull.repo, pull.branch)
+      } catch (error) {
+        const status = (error as GitHubError).status
+        // 422 and 404: there's no such branch (deleted with the merge, or by hand).
+        if (status !== 422 && status !== 404) {
+          this.branchesKept.add(pull.id)
+          continue
+        }
+      }
+      await this.hub.record({ kind: 'hub' }, { type: 'pr.update', id: pull.id, fields: { branchDeleted: true } })
+      settled++
+    }
+    return settled
+  }
+
   /** The binder's change set that's taking pull requests, made when there isn't one. */
   protected async addToSet(binderId: string, prId: string, noteId?: string) {
-    // A note whose work stays together has a set of its own, and the set that's open takes everything else.
-    const forNote = this.ownSetNote(noteId)
-    const open = this.hub.state.changeSets.find((s) => s.binderId === binderId && s.state === 'assembling' && s.forNote === forNote)
+    // A note named into a set (a release, say) goes to the open set of that name. A note whose work stays together has a
+    // set of its own. The set that's open, neither named nor a note's own, takes everything else.
+    const name = setNameOf(this.hub.state, noteId)
+    const forNote = name ? undefined : this.ownSetNote(noteId)
+    const open = this.hub.state.changeSets.find((s) => s.binderId === binderId && s.state === 'assembling' && (name ? sameSetName(s.name, name) : s.forNote === forNote && !s.name))
     if (open) {
       await this.hub.record({ kind: 'hub' }, { type: 'set.update', id: open.id, fields: { prIds: [...open.prIds, prId], noteIds: noteId && !open.noteIds.includes(noteId) ? [...open.noteIds, noteId] : open.noteIds } })
       return
     }
+    await this.hub.record({ kind: 'hub' }, { type: 'set.put', set: this.newSet(binderId, [prId], noteId, name, forNote) })
+  }
+
+  /** A change set, assembling, with its number: named when it's a named set's, else after its first note. */
+  private newSet(binderId: string, prIds: string[], noteId?: string, name?: string, forNote?: string): ChangeSet {
     const number = Math.max(this.hub.state.setsMade ?? 0, ...this.hub.state.changeSets.map((s) => s.number)) + 1
     const note = noteId ? this.hub.state.notes.find((n) => n.id === noteId) : undefined
-    const set: ChangeSet = { id: `set-${number}`, binderId, number, title: note ? titleOf(note.text) : `Change set ${number}`, summary: '', state: 'assembling', prIds: [prId], noteIds: noteId ? [noteId] : [], ...(forNote ? { forNote } : {}) }
-    await this.hub.record({ kind: 'hub' }, { type: 'set.put', set })
+    const title = name ?? (note ? titleOf(note.text) : `Change set ${number}`)
+    return { id: `set-${number}`, binderId, number, title, summary: '', state: 'assembling', prIds, noteIds: noteId ? [noteId] : [], ...(name ? { name } : {}), ...(forNote ? { forNote } : {}) }
+  }
+
+  /**
+   * The change set a note's work goes to, by name (a release, say), or none to go back to the open one or its own. Its
+   * open pull requests still waiting in a set that's assembling move with it, so a set that's been taking them lets
+   * them go; merged ones, and those in a set already in review or approved, stay where they are.
+   */
+  async setNoteSetName(login: string, noteId: string, given: string | null) {
+    const note = this.hub.state.notes.find((n) => n.id === noteId)
+    if (!note) throw new Refused('That note is gone.')
+    const name = given === null ? undefined : changeSetName(given)
+    if (given !== null && !name) throw new Refused('Give the change set a name, or none.')
+    const was = setNameOf(this.hub.state, noteId)
+    if ((was ?? '') === (name ?? '')) return { ok: true, name: name ?? null, moved: 0 }
+    // The same name written another way: kept as now written, its pull requests where they are.
+    if (sameSetName(was, name)) {
+      await this.hub.record({ kind: 'user', login }, { type: 'note.work', noteId, fields: { setName: name } })
+      return { ok: true, name: name ?? null, moved: 0 }
+    }
+    const state = this.hub.state
+    const cardIds = new Set(state.cards.filter((c) => c.noteId === noteId).map((c) => c.id))
+    const ours = (prId: string) => {
+      const pull = state.pulls.find((p) => p.id === prId)
+      return !!pull && pull.state === 'open' && !!pull.cardId && cardIds.has(pull.cardId)
+    }
+    // Where its pull requests go: the open set of the name, else a new one; with no name, the set they'd join anyway.
+    const forNote = name ? undefined : this.ownSetNote(noteId)
+    const target = state.changeSets.find((s) => s.binderId === note.binderId && s.state === 'assembling' && (name ? sameSetName(s.name, name) : s.forNote === forNote && !s.name))
+    const leaving = state.changeSets.filter((s) => s.binderId === note.binderId && s.state === 'assembling' && s.id !== target?.id && s.prIds.some(ours))
+    const moving = leaving.flatMap((s) => s.prIds.filter(ours))
+    const changes: Change[] = [{ type: 'note.work', noteId, fields: { setName: name } }]
+    for (const set of leaving) {
+      const prIds = set.prIds.filter((id) => !ours(id))
+      // The note stays one of the set's while another of its pull requests is still in it.
+      const noteIds = set.noteIds.filter((id) => id !== noteId || prIds.some((pr) => cardIds.has(state.pulls.find((p) => p.id === pr)?.cardId ?? '')))
+      if (prIds.length) changes.push({ type: 'set.update', id: set.id, fields: { prIds, noteIds } })
+      else {
+        // Emptied: gone, as a deleted set is, from the environments that had it too.
+        for (const env of state.environments.filter((e) => e.changeSetIds.includes(set.id))) changes.push({ type: 'env.update', id: env.id, fields: { changeSetIds: env.changeSetIds.filter((x) => x !== set.id) } })
+        changes.push({ type: 'set.delete', id: set.id })
+      }
+    }
+    if (moving.length) {
+      if (target) changes.push({ type: 'set.update', id: target.id, fields: { prIds: [...target.prIds, ...moving], noteIds: target.noteIds.includes(noteId) ? target.noteIds : [...target.noteIds, noteId] } })
+      else changes.push({ type: 'set.put', set: this.newSet(note.binderId, moving, noteId, name, forNote) })
+    }
+    await this.hub.recordAll({ kind: 'user', login }, changes)
+    const into = name ? `the change set “${name}”` : 'the change set that’s open'
+    await noted(this.hub, { kind: 'user', login }, `“${titleOf(note.text)}”’s work goes to ${into}${moving.length ? `, with its ${moving.length} open pull request${moving.length === 1 ? '' : 's'}` : ''}.`)
+    return { ok: true, name: name ?? null, moved: moving.length }
   }
 
   // Change sets -----------------------------------------------------------------------------------------------------
@@ -393,6 +542,11 @@ export abstract class ChangeSetService extends EnvironmentService {
       const pull = this.hub.state.pulls.find((p) => p.id === id)
       if (!pull || pull.state === 'merged' || pull.state === 'closed') continue
       const short = `${pull.repo.split('/')[1]}#${pull.number}`
+      // Its card was deleted: nobody's work any more, so it isn't merged, and it comes out of the set (finishStuckSets).
+      if (pull.cardId && !this.hub.state.cards.some((c) => c.id === pull.cardId)) {
+        waiting.push({ prId: id, why: `${short}: its card was deleted, so it comes out of the set` })
+        continue
+      }
       if (pull.checks.some((c) => c.state === 'failed')) {
         waiting.push({ prId: id, why: `${short}: a check failed` })
         continue
@@ -410,7 +564,8 @@ export abstract class ChangeSetService extends EnvironmentService {
       // one, then is pointed at the default branch, so nothing merges into a branch that's already gone in.
       const info = await github.pull(pull.repo, pull.number).catch(() => undefined)
       const main = await github.defaultBranch(pull.repo).catch(() => undefined)
-      if (info && main && info.base !== main) {
+      // The branch its note's work goes to (a release candidate) is where it was meant to land: it stays there.
+      if (info && main && info.base !== main && info.base !== meantBase(this.hub.state, pull.cardId)) {
         const parent = this.hub.state.pulls.find((p) => sameRepo(p.repo, pull.repo) && p.branch === info.base && p.state !== 'merged' && p.state !== 'closed')
         if (parent) {
           waiting.push({ prId: id, why: `${short}: built on ${pull.repo.split('/')[1]}#${parent.number}, merges after it` })
@@ -418,6 +573,13 @@ export abstract class ChangeSetService extends EnvironmentService {
         }
         await github.retarget(pull.repo, pull.number, main)
         if (pull.cardId) await this.hub.record({ kind: 'hub' }, { type: 'card.activity', id: pull.cardId, activity: { at: this.now(), by: 'hub', kind: 'said', text: `Pointed ${short} at ${main}: it was opened against ${info.base}.` } })
+      }
+      // Go modules across the set's repos: it merges after the repo whose module it requires, then is pinned at what that
+      // merged as (goPins.ts).
+      const pinWait = info ? await this.pinForTrain(set, pull, info.headSha, info.branch).catch((error: Error) => `couldn’t check its Go modules (${error.message.split('\n')[0]})`) : undefined
+      if (pinWait) {
+        waiting.push({ prId: id, why: `${short}: ${pinWait}` })
+        continue
       }
       // Its approving review goes before asking whether it merges: a repo whose rules want one says "blocked" until it
       // has it. The person's was sent when they approved; one a push since made stale is sent again, as them while
@@ -472,11 +634,76 @@ export abstract class ChangeSetService extends EnvironmentService {
     await this.settleSets()
   }
 
+  /** A repo's go.mod at a commit, read once (a commit doesn't change); null when it has none. */
+  private goMods = new Map<string, GoMod | null>()
+  private async goModAt(github: GitHub, repo: string, commit: string) {
+    const key = `${repo.toLowerCase()}@${commit}`
+    if (!this.goMods.has(key)) {
+      const text = await github.fileAt(repo, 'go.mod', commit)
+      if (text === undefined) return null
+      if (this.goMods.size > 500) this.goMods.clear()
+      this.goMods.set(key, text === null ? null : parseGoMod(text))
+    }
+    return this.goMods.get(key) ?? null
+  }
+
+  /**
+   * A pull request whose go.mod requires the Go module of another repo with a pull request in the same set: it merges
+   * after that one, then its pin (a pseudo-version, the commit a shared tree shipped) is moved to the commit the branch
+   * that one merged into is at (the default branch, or a release candidate's), unless that has the same files, so what lands builds against everything merged before it.
+   * A module pinned at a tagged version is left as it is. Says why it waits (pinned again: its checks run again), or
+   * undefined to go on. Only when the hub has Go.
+   */
+  protected async pinForTrain(set: ChangeSet, pull: PullRequest, headSha: string, branch: string): Promise<string | undefined> {
+    if (!this.merger || !(await this.merger.pinsGo())) return undefined
+    const github = await this.github.forRepo(pull.repo).catch(() => undefined)
+    if (!github) return undefined
+    const mine = await this.goModAt(github, pull.repo, headSha)
+    if (!mine?.requires.size) return undefined
+    const again: { module: string; rev: string; from: PullRequest; main: string }[] = []
+    for (const otherId of set.prIds) {
+      const other = this.hub.state.pulls.find((p) => p.id === otherId)
+      if (!other || sameRepo(other.repo, pull.repo) || other.state === 'closed') continue
+      const theirs = await this.github.forRepo(other.repo).catch(() => undefined)
+      if (!theirs) continue
+      const otherHead = other.head ?? (await theirs.pull(other.repo, other.number)).headSha
+      const module = (await this.goModAt(theirs, other.repo, otherHead))?.module
+      if (!module || module === mine.module || !mine.requires.has(module)) continue
+      const otherShort = `${other.repo.split('/')[1]}#${other.number}`
+      if (other.state !== 'merged') return `merges after ${otherShort}, whose Go module it requires`
+      // Where it merged: the default branch, or a release candidate's.
+      const main = (await theirs.pull(other.repo, other.number)).base
+      const pinned = pseudoCommit(mine.requires.get(module)!)
+      if (!pinned) continue
+      const now = await theirs.headOf(other.repo, main)
+      if (!now || now.startsWith(pinned)) continue
+      // The commit it's pinned at with the same files as what merged (nothing else came in): nothing to move.
+      const pinnedTree = await theirs.get<{ commit: { tree: { sha: string } } }>(`/repos/${other.repo}/commits/${pinned}`).then((c) => c.commit.tree.sha, () => undefined)
+      if (pinnedTree && pinnedTree === (await theirs.treeOf(other.repo, now))) continue
+      again.push({ module, rev: now, from: other, main })
+    }
+    if (!again.length) return undefined
+    const names = again.map((a) => a.module.split('/').pop()).join(', ')
+    const message = [
+      `Pin ${names} at what merged`,
+      again.map((a) => `${a.module} at ${a.from.repo}'s ${a.main} (${a.rev.slice(0, 12)}): ${a.from.repo.split('/')[1]}#${a.from.number} merged with change set #${set.number}.`).join('\n'),
+      'Binders pins a module of another repo in the same change set at what the branch it merged into has, so this repo lands built against everything merged before it.',
+    ].join('\n\n')
+    const result = await this.merger.repin(pull.repo, branch, { pins: again.map((a) => ({ module: a.module, rev: a.rev })) }, message)
+    if (!result.pushed) return undefined
+    const short = `${pull.repo.split('/')[1]}#${pull.number}`
+    await this.hub.record({ kind: 'hub' }, { type: 'pr.update', id: pull.id, fields: { mergeable: 'unknown', checks: pull.checks.map((c) => ({ ...c, state: 'queued' as const })) } })
+    if (pull.cardId) await this.hub.record({ kind: 'hub' }, { type: 'card.activity', id: pull.cardId, activity: { at: this.now(), by: 'hub', kind: 'said', text: `Pinned ${names} in ${short} at what ${again.map((a) => `${a.from.repo.split('/')[1]}#${a.from.number}`).join(', ')} merged as, so it lands built against everything merged before it. Its checks run again.` } })
+    return `pinned ${names} again at what merged; checks running again`
+  }
+
   /** A pull request merged: its card is live, and its merge commit is kept for what's deployed to be compared with. */
   protected async recordMerged(actor: Actor, set: ChangeSet, pull: PullRequest, by: string, mergeSha?: string) {
     await this.hub.recordAll(actor, [
       { type: 'pr.update', id: pull.id, fields: { state: 'merged', mergeable: undefined, ...(mergeSha ? { mergeSha } : {}) } },
-      ...(pull.cardId ? [{ type: 'card.update', id: pull.cardId, fields: { stage: 'live', worktree: undefined }, activity: { at: this.now(), by, kind: 'merged', text: `Merged with change set #${set.number}` } } satisfies Change] : []),
+      ...(!pull.cardId ? [] : allMergedWith(this.hub.state, pull.cardId, pull.id)
+        ? [{ type: 'card.update', id: pull.cardId, fields: { stage: 'live', worktree: undefined }, activity: { at: this.now(), by, kind: 'merged', text: `Merged with change set #${set.number}` } } satisfies Change]
+        : [{ type: 'card.activity', id: pull.cardId, activity: { at: this.now(), by, kind: 'merged', text: `Merged ${pull.repo.split('/')[1]}#${pull.number} with change set #${set.number}; its other pull requests are still open` } } satisfies Change]),
     ])
   }
 

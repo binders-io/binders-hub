@@ -10,6 +10,8 @@ export type Route =
   | { screen: 'agents' }
   /** An agent's tool in a terminal: one of its terminals open now, or a new one. */
   | { screen: 'terminal'; id: string; sid?: string }
+  /** Every terminal of yours, on every machine, in workspaces of panes side by side: the multiplexer. */
+  | { screen: 'terminals' }
   /** A section of Settings, each with an address of its own; none is the one this browser last had open. */
   | { screen: 'settings'; id?: string }
   /** The Brain: questions answered from the binders' notes and cards, and what needs you and the agents beside them. */
@@ -25,7 +27,7 @@ export function parse(hash: string): Route {
   if (screen === 'notes') return { screen, id: id ?? '' }
   if (screen === 'changes') return { screen, id: id ?? '' }
   if (screen === 'settings') return { screen, id: id ?? '' }
-  if (screen === 'agents' || screen === 'account') return { screen }
+  if (screen === 'agents' || screen === 'account' || screen === 'terminals') return { screen }
   // The page was called Ask before it was the Brain: an address that ends in /ask still opens it.
   if (screen === 'brain' || screen === 'ask') return { screen: 'brain' }
   if (screen === 'delivery' || screen === 'kit') return { screen }

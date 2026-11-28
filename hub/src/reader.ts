@@ -17,6 +17,8 @@ export const readerMay: [method: string, path: RegExp][] = [
   ['POST', /^\/api\/tokens$/],
   ['DELETE', /^\/api\/tokens\/[^/]+$/],
   ['DELETE', /^\/api\/me\/personal-github$/],
+  // Their own terminals' layout, which is theirs alone.
+  ['PUT', /^\/api\/me\/layouts$/],
   // Their personal Binder's setup, which is theirs alone, and where their own captures go.
   ['PUT', /^\/api\/personal\/oauth$/],
   ['DELETE', /^\/api\/personal\/oauth$/],

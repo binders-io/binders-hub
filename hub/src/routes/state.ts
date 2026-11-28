@@ -26,6 +26,7 @@ const whereItGoes = (binder?: Binder) => JSON.stringify([
   binder?.issues !== false,
   binder?.reviewComments === true,
   binder?.copies === true,
+  binder?.shipAs ?? undefined,
 ])
 
 // The state, its changes and its live feed, and the pictures in notes.

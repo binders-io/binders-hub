@@ -34,3 +34,6 @@
 .snippet header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .snippet h3 { margin: 0; font: 600 var(--font-13)/var(--leading-13) var(--body); color: var(--text); }
 .snippet pre { margin: 0; padding: var(--space-12) var(--space-16); border-radius: var(--r-sm); background: var(--terminal); color: #e8e6ef; font-size: var(--font-12); line-height: 1.55; overflow-x: auto; white-space: pre; }
+
+/* Which repos an agent works in: all of its binders', or some. */
+.agent-repos-choice { justify-self: start; margin-bottom: var(--space-8); }

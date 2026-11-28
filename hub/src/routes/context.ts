@@ -51,13 +51,11 @@ export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: Option
   // Binder's owners, not from here.
   const mayManageGitHub = (request: FastifyRequest) => !spaces.info(request.space?.id ?? '')?.personal && (request.role === 'owner' || request.role === 'admin')
 
-  /** The Binder to sign in through: the one named, when it has a GitHub App, else the first that has one. */
-  const signInSpace = (named?: string) => {
-    // A personal Binder signs in through its home's app, and keeps the grant there.
-    const asked = named && !spaces.info(named)?.personal ? named : undefined
-    if (asked && spaces.get(asked)?.github.signIn()) return asked
-    return spaces.list().find((s) => !s.personal && spaces.get(s.id)?.github.signIn())?.id
-  }
+  /**
+   * The Binder to sign in through: the one named, when it has a GitHub App, else the one chosen in Settings, else the
+   * first that has one. A personal Binder signs in through its home's app, and keeps the grant there.
+   */
+  const signInSpace = (named?: string) => spaces.signInThrough(named, hubOptions?.get().signInBinder)
 
   const fail = (reply: FastifyReply, error: unknown) => {
     if (error instanceof Refused || error instanceof Refusal) return reply.code(422).send({ error: error.message })

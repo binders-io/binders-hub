@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { emptyState, type Change, type HubState } from '../../../shared/state.ts'
 import { titleOf } from '../../../shared/notes.ts'
 import type { Activity, Agent, Card, Environment, Me, Note, Provider } from './model'
-import { handMove, isOld, type Presence, type RunnerSettings } from '../../../shared/work.ts'
+import { distillAsk, distillRoster, handMove, isOld, workModeOf, type Presence, type RunnerSettings } from '../../../shared/work.ts'
 import type { BlastRadius, BlastSymbol, TestOutcome } from '../../../shared/changeSet.ts'
 import { call } from './api'
 import { askedReasoning } from '../components/Reasoning'
@@ -144,7 +144,7 @@ export interface Actions {
   /** A card, whole, from the hub: one request at a time for each card, shared by whoever asks while it's out. */
   askForCard: (cardId: string) => Promise<Card>
   addBinder: (name: string, repo?: string) => string
-  updateBinder: (id: string, fields: { guideNoteId?: string; name?: string; repo?: string; repos?: string[]; issues?: boolean; notes?: boolean; notesBranch?: string; reviewComments?: boolean; copies?: boolean }) => void
+  updateBinder: (id: string, fields: { guideNoteId?: string; name?: string; repo?: string; repos?: string[]; issues?: boolean; notes?: boolean; notesBranch?: string; reviewComments?: boolean; copies?: boolean; shipAs?: 'hub' | 'owner' }) => void
   deleteBinder: (id: string) => Promise<void>
   // Cards
   createCard: (card: NewCard) => Promise<Card>
@@ -159,6 +159,13 @@ export interface Actions {
   moveCard: (id: string, stage: Card['stage']) => void
   /** Gives a card to an agent (or opens it to any): one held by another agent goes back on the board for it. */
   giveCard: (id: string, agentId: string) => void
+  /** Means a card for an MCP client that isn't an agent on the hub, by the name it goes by. */
+  giveCardName: (id: string, name: string) => Promise<unknown>
+  /** A shared tree's part dropped, or worked again from the start: its changes taken out of the tree first. */
+  dropPart: (id: string) => Promise<{ reverted: string[]; kept: string[] }>
+  rerunPart: (id: string) => Promise<{ reverted: string[]; kept: string[] }>
+  /** A shared tree whose parts are all done, shipped again. */
+  shipAgain: (id: string) => Promise<{ shipping: string }>
   comment: (cardId: string, text: string) => Promise<void>
   /** Ends an agent's work on a card and keeps it from being taken again: it waits in Proposed. */
   stopCard: (cardId: string) => Promise<void>
@@ -166,7 +173,7 @@ export interface Actions {
   sendBack: (cardId: string, text: string) => Promise<void>
   answerPermission: (cardId: string, request: string, allow: boolean) => Promise<void>
   /** Splits a card into parts for a swarm of agents; each part a card, the card waiting for them. */
-  splitCard: (id: string, parts: { title: string; brief?: string; agent?: string }[]) => Promise<void>
+  splitCard: (id: string, parts: { title: string; brief?: string; agent?: string }[], shared?: boolean) => Promise<void>
   /** Asks an agent for the card's debrief: the one named, or one the hub picks. */
   debrief: (cardId: string, agentId?: string) => Promise<void>
   /** Asks an agent that didn't write the card's work to challenge it: the one named, or one the hub picks. */
@@ -181,6 +188,8 @@ export interface Actions {
   finding: (cardId: string, findingId: string, action: 'send back' | 'dismiss' | 'card' | 'reopen') => Promise<void>
   /** Accepts a proposal: a card in Ready, which an agent can take at once. */
   acceptProposal: (id: string) => Promise<Card>
+  /** What Distill proposed from a note, as the note's one card with them as its parts (or the ones given): the card, then its parts. */
+  acceptReading: (noteId: string, ids?: string[]) => Promise<Card[]>
   /** Accepts a proposal as a card in Proposed instead, where nothing takes it, so a person can fix its words first. */
   editFirst: (id: string) => Promise<Card>
   dismissProposal: (id: string) => void
@@ -564,7 +573,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       updateBinder: (id, fields) => {
         const binder = now().binders.find((b) => b.id === id)
-        if (binder) change({ type: 'binder.put', binder: { ...binder, ...(fields.guideNoteId === undefined ? {} : { guideNoteId: fields.guideNoteId || undefined }), name: fields.name?.trim() || binder.name, repo: fields.repo === undefined ? binder.repo : fields.repo.trim() || undefined, repos: fields.repos === undefined ? binder.repos : fields.repos.length ? fields.repos : undefined, issues: fields.issues ?? binder.issues, notes: fields.notes ?? binder.notes, notesBranch: fields.notesBranch ?? binder.notesBranch, reviewComments: fields.reviewComments ?? binder.reviewComments, ...(fields.copies === undefined ? {} : { copies: fields.copies }) } })
+        if (binder) change({ type: 'binder.put', binder: { ...binder, ...(fields.guideNoteId === undefined ? {} : { guideNoteId: fields.guideNoteId || undefined }), name: fields.name?.trim() || binder.name, repo: fields.repo === undefined ? binder.repo : fields.repo.trim() || undefined, repos: fields.repos === undefined ? binder.repos : fields.repos.length ? fields.repos : undefined, issues: fields.issues ?? binder.issues, notes: fields.notes ?? binder.notes, notesBranch: fields.notesBranch ?? binder.notesBranch, reviewComments: fields.reviewComments ?? binder.reviewComments, ...(fields.copies === undefined ? {} : { copies: fields.copies }), ...(fields.shipAs === undefined ? {} : { shipAs: fields.shipAs }) } })
       },
       deleteBinder: async (id) => {
         // Sent at once, not queued, so a refusal (it isn't empty) shows here.
@@ -597,18 +606,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const by = login()
         const who = agentId ? (state.agents.find((a) => a.id === agentId)?.name ?? 'an agent') : 'any agent'
         const at = new Date().toISOString()
-        const held = (card.stage === 'working' || card.stage === 'blocked') && !!card.agentId
+        const held = (card.stage === 'working' || card.stage === 'blocked') && (!!card.agentId || !!card.heldBy)
+        // Meant for an MCP client by name, or held through someone's: that goes, as the hub's own route said it.
+        const unnamed = (card.meantForName || card.heldBy ? { meantForName: null, heldBy: null } : {}) as object
         if ((held && card.agentId !== agentId) || card.stage === 'live' || card.stage === 'proposed') {
-          change({ type: 'card.update', id, fields: { meantFor: agentId || undefined, stage: 'ready', agentId: undefined, needsYou: undefined, doing: undefined, progress: undefined }, activity: { at, by, kind: 'moved', text: `Gave it to ${who}` } })
+          change({ type: 'card.update', id, fields: { ...unnamed, meantFor: agentId || undefined, stage: 'ready', agentId: undefined, needsYou: undefined, doing: undefined, progress: undefined }, activity: { at, by, kind: 'moved', text: `Gave it to ${who}` } })
         } else {
-          change({ type: 'card.update', id, fields: { meantFor: agentId || undefined }, activity: { at, by, kind: 'moved', text: agentId ? `Meant it for ${who}` : 'Opened it to any agent' } })
+          change({ type: 'card.update', id, fields: { ...unnamed, meantFor: agentId || undefined }, activity: { at, by, kind: 'moved', text: agentId ? `Meant it for ${who}` : 'Opened it to any agent' } })
         }
       },
+      giveCardName: (id, name) => call('PUT', `/api/cards/${id}/meant-for-name`, { name }),
+      dropPart: (id) => call('POST', `/api/cards/${id}/drop-part`),
+      rerunPart: (id) => call('POST', `/api/cards/${id}/rerun-part`),
+      shipAgain: (id) => call('POST', `/api/cards/${id}/ship`),
       comment: (cardId, text) => call('POST', `/api/cards/${cardId}/comment`, { text }),
       stopCard: (cardId) => call('POST', `/api/cards/${cardId}/stop`),
       sendBack: (cardId, text) => call('POST', `/api/cards/${cardId}/send-back`, { text }),
       answerPermission: (cardId, request, allow) => call('POST', `/api/cards/${cardId}/permission`, { request, allow }),
-      splitCard: (id, parts) => call('POST', `/api/cards/${id}/split`, { parts }).then(() => undefined),
+      splitCard: (id, parts, shared) => call('POST', `/api/cards/${id}/split`, { parts, ...(shared ? { shared: true } : {}) }).then(() => undefined),
       debrief: (cardId, agentId) => call('POST', `/api/cards/${cardId}/debrief`, { ...(agentId ? { agentId } : {}), ...askedReasoning() }),
       challenge: (cardId, agentId) => call('POST', `/api/cards/${cardId}/challenge`, { ...(agentId ? { agentId } : {}), ...askedReasoning() }),
       replyToFindings: (cardId) => call('POST', `/api/cards/${cardId}/challenge/replies`),
@@ -617,6 +632,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setReplies: (setId) => call('POST', `/api/sets/${setId}/challenge/replies`),
       finding: (cardId, findingId, action) => call('POST', `/api/cards/${cardId}/findings/${findingId}`, { action }),
       acceptProposal: (id) => call<Card>('POST', `/api/proposals/${id}/accept`),
+      acceptReading: (noteId, ids) => call<Card[]>('POST', `/api/notes/${noteId}/accept`, ids ? { ids } : {}),
       editFirst: async (id) => {
         const proposal = now().proposals.find((p) => p.id === id)
         if (proposal?.state !== 'new') throw new Error('That proposal was already accepted or dismissed.')
@@ -635,7 +651,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       },
       dismissProposal: (id) => change({ type: 'proposal.update', id, fields: { state: 'dismissed' } }),
-      restoreProposal: (id) => change({ type: 'proposal.update', id, fields: { state: 'new' } }),
+      // Put back, it waits its whole week again.
+      restoreProposal: (id) => change({ type: 'proposal.update', id, fields: { state: 'new', since: new Date().toISOString() } }),
       saveNotes: () => call<NotesSaved>('POST', '/api/notes/save'),
       distill: (noteId, agentId) => {
         const note = now().notes.find((n) => n.id === noteId)
@@ -643,7 +660,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return call<Card>('POST', '/api/cards', {
           binderId: note?.binderId,
           title: `Distill “${title}” into work items`,
-          brief: `Read the note “${title}” (get_note with id ${noteId}) and propose its work items with propose_work_items: each with the note's exact words it came from, a brief, what done looks like, a size, and who it's meant for. Leave out what's already on the board. Then complete this card.`,
+          brief: `Read the note “${title}” (get_note with id ${noteId}) and propose its work items with propose_work_items: each with the note's exact words it came from, a brief, what done looks like, a size, and who it's meant for. ${note ? `${distillRoster(now().agents, note.binderId, now().binders)} ` : ''}Leave out what's already on the board. ${note ? `${distillAsk(workModeOf(now(), note))} ` : ''}Then complete this card.`,
           doneWhen: 'The note’s work items are proposed, each quoting its words.',
           size: 'S',
           meantFor: agentId,

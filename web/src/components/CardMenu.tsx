@@ -73,7 +73,7 @@ export function cardMenuItems(card: Card, store: Actions, open: (id: string) => 
     ...(card.meantFor ? [{ label: 'Any agent', onSelect: () => store.giveCard(card.id, '') }] : []),
     ...(held && !card.needsYou ? [{ label: `Nudge ${holder?.name ?? 'the agent'}`, icon: createElement(Send, { size: 13 }), onSelect: () => void attempt(() => store.comment(card.id, 'Carry on with this card.')) }] : []),
     ...(held ? [{ label: 'Stop', icon: createElement(Square, { size: 13 }), onSelect: () => void stopHolding(card, store) }] : []),
-    ...(split && !card.parent && card.stage === 'ready' && !card.agentId && !state.cards.some((c) => c.parent === card.id)
+    ...(split && !card.parent && (card.stage === 'ready' || card.stage === 'proposed') && !card.agentId && !state.cards.some((c) => c.parent === card.id)
       ? [{ label: 'Split for a swarm…', icon: createElement(GitFork, { size: 13 }), onSelect: () => split() }]
       : []),
     { separator: true },

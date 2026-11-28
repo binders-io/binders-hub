@@ -3,12 +3,13 @@ import { parseArgs } from 'node:util'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { Runner } from './runner.ts'
+import { Runner, workspaceChosen } from './runner.ts'
 import { daemonCommand, pidFileOf, stopFileOf, subcommands, usage } from './daemon.ts'
 import { brainCommand, machineIdentity } from './brain.ts'
 import { agentCommand } from './desk.ts'
 import { nodeNetwork, reasonOf, settleNetwork, workerCommand } from './network.ts'
 import { workCommand } from './harness.ts'
+import { isPersonCommand, personCommand, personUsage } from './personCli.ts'
 import { sandboxCommand } from './sandbox.ts'
 
 // binders-runner: keeps one agent working on what Binders gives it.
@@ -33,9 +34,20 @@ if (process.argv[2] === 'brain') process.exit(await brainCommand(process.argv.sl
 
 // binders add / join / list / logs / start / stop / restart / remove: agents in the background (daemon.ts).
 const sub = process.argv[2]
+
+// binders login, and a person's own commands (binders cards, notes, ask…): Binders as them, from this terminal
+// (personCli.ts). They talk to the hub from here, so with this shell's proxy and certificate settings, as add does.
+if (isPersonCommand(sub)) {
+  if (!process.env.BINDERS_RUNNER_WORKER) {
+    const network = nodeNetwork()
+    const again = spawnSync(process.execPath, [...network.args, process.argv[1], ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, ...network.env, BINDERS_RUNNER_WORKER: '1' } })
+    process.exit(again.status ?? 1)
+  }
+  process.exit(await personCommand(process.argv.slice(2)))
+}
 if (sub && (subcommands.has(sub) || sub === 'help')) {
   if (sub === 'help') {
-    console.log(usage)
+    console.log(`${usage}\n\n${personUsage}`)
     process.exit(0)
   }
   // binders add, join and remove talk to the hub from here, not from a worker: this process starts itself again to do it.
@@ -130,7 +142,7 @@ if (file && !process.env.BINDERS_RUNNER_WORKER) {
   }
 }
 
-const runner = new Runner({ hubUrl: values.hub!, token, workspace: values.workspace ?? process.cwd(), workspaceGiven: !!values.workspace, machine: values.machine, selfUpdate: file, idleMinutes: values['idle-minutes'] ? Math.max(1, Number(values['idle-minutes'])) || undefined : undefined })
+const runner = new Runner({ hubUrl: values.hub!, token, workspace: values.workspace ?? process.cwd(), workspaceGiven: workspaceChosen(values), machine: values.machine, selfUpdate: file, idleMinutes: values['idle-minutes'] ? Math.max(1, Number(values['idle-minutes'])) || undefined : undefined })
 // A person ending it (Ctrl-C, binders remove): its cards go back. Its service stopping or restarting: a card kept running
 // through restarts carries on, for the next runner to pick up.
 const stop = (leave: boolean) => () => {

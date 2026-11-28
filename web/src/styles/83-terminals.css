@@ -1,0 +1,147 @@
+/* Terminals: workspaces as tabs over a tiling of panes, each a terminal, a card or the board. The page is the panes. */
+.mux { display: flex; flex-direction: column; gap: var(--space-8); height: 100%; min-height: 0; padding: var(--space-8) var(--space-12) var(--space-12); }
+.mux-bar { display: flex; align-items: center; gap: var(--space-8); flex: none; min-width: 0; height: 36px; }
+.mux-tabs { display: flex; align-items: center; gap: var(--space-4); flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.mux-tab { display: flex; align-items: center; flex: none; max-width: 220px; height: 32px; border: 1px solid transparent; border-radius: var(--r-sm); color: var(--muted); }
+.mux-tab:hover { background: var(--hover); color: var(--text); }
+.mux-tab.on { background: var(--selected); border-color: var(--line); color: var(--text); box-shadow: var(--selected-shadow); }
+.mux-tab-name { min-width: 0; height: 100%; padding: 0 4px 0 var(--space-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--font-13)/1 var(--body); color: inherit; }
+.mux-tab-name:focus-visible { outline-offset: -2px; border-radius: var(--r-sm); }
+.mux-tab-close { display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-right: 5px; border-radius: var(--r-xs); color: inherit; opacity: 0.6; }
+.mux-tab-close:hover, .mux-tab-close:focus-visible { opacity: 1; background: var(--fill-3); }
+.mux-tab-add { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--r-sm); color: var(--muted); }
+.mux-tab-add:hover { background: var(--hover); color: var(--text); }
+.mux-tab-rename { display: flex; align-items: center; height: 100%; padding: 0 4px 0 var(--space-8); }
+.mux-tab-rename input, .mux-rename input { width: 140px; height: 24px; padding: 0 6px; border-radius: var(--r-xs); border: 1px solid var(--line-strong); background: var(--field-bg); color: var(--text); font: 600 var(--font-13)/1 var(--body); }
+.mux-switch { flex: 1 1 0; min-width: 0; height: 32px; }
+.mux-armed { flex: none; font-size: var(--font-12); font-weight: 700; color: var(--amber); white-space: nowrap; }
+.mux-hint { display: inline-flex; align-items: center; gap: var(--space-4); flex: none; margin-left: auto; padding: 4px 6px; border-radius: var(--r-sm); color: var(--faint); }
+.mux-hint:hover { background: var(--hover); }
+.mux-hint .kbd { min-width: 0; }
+.mux-tip { display: flex; align-items: center; gap: var(--space-8); flex: none; margin: 0; padding: 2px 2px 2px var(--space-12); border-radius: var(--r-sm); background: var(--fill-1); border: 1px solid var(--line); font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); }
+.mux-tip > span { flex: 1; min-width: 0; }
+.mux-tip .icon-button { width: 26px; height: 26px; }
+
+/* The workspaces, one shown; its panes placed where the tiling says, a few pixels apart. */
+.mux-spaces { position: relative; flex: 1; min-height: 0; }
+.mux-space { position: absolute; inset: -3px; }
+.mux-space[hidden], .mux-pane[hidden] { display: none; }
+.mux-pane { position: absolute; display: flex; min-width: 0; min-height: 0; padding: 3px; }
+.mux-frame { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.mux-frame:focus { outline: none; }
+.mux-pane.pane-terminal .mux-frame { background: #0e0f14; }
+.mux-pane.focused .mux-frame { border-color: var(--primary-line); box-shadow: 0 0 0 1px var(--primary-line); }
+.mux-head { display: flex; align-items: center; gap: 6px; flex: none; height: 34px; min-width: 0; padding: 0 2px 0 10px; border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: var(--font-13); }
+.mux-pane:not(.focused) .mux-head { color: var(--muted); }
+.mux-kind { flex: none; color: var(--faint); }
+.mux-title { display: flex; align-items: baseline; gap: var(--space-8); flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.mux-title b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 700; }
+.mux-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-12); color: var(--faint); }
+.mux-rename { flex: 1; min-width: 0; }
+.mux-rename input { width: 100%; max-width: 220px; }
+.mux-tools { display: flex; align-items: center; gap: 1px; flex: none; }
+.mux-tools .icon-button { width: 28px; height: 28px; }
+.mux-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.mux-pane.pane-terminal .mux-body { overflow: hidden; }
+
+/* A terminal in a pane: the dark screen, its note under it when it has one. */
+.mux-terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding-bottom: 6px; }
+.mux-term-box { flex: 1; min-height: 0; padding: 6px 2px 2px 8px; overflow: hidden; background: #0e0f14; }
+.mux-term-box .xterm { height: 100%; background: transparent; }
+.mux-term-box .xterm-viewport { background: transparent !important; }
+.mux-terminal .term-note, .mux-terminal .term-keys { margin: 0 6px; }
+.mux-terminal .term-note { flex-wrap: wrap; }
+.mux-terminal .term-note.ended { color: var(--text-2); }
+
+/* Choosing a terminal: your machines, each with New terminal and the terminals open on it. Rows, not cards. */
+.mux-picker { display: grid; align-content: start; gap: var(--space-8); padding: var(--space-12); }
+.mux-picker-lead { margin: 0; font-size: var(--font-13); color: var(--muted); }
+.mux-picker-wait { margin: 0; padding: var(--space-16); font-size: var(--font-13); color: var(--faint); }
+.mux-machines, .mux-sessions { margin: 0; padding: 0; list-style: none; }
+.mux-machines { display: grid; border-top: 1px solid var(--line); }
+.mux-machine { display: grid; gap: var(--space-4); padding: var(--space-8) 0; border-bottom: 1px solid var(--line); }
+.mux-machine-head { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
+.mux-machine-name { display: flex; align-items: baseline; gap: var(--space-8); flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--font-13); }
+.mux-machine-name b { overflow: hidden; text-overflow: ellipsis; }
+.mux-machine-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-12); color: var(--faint); }
+.mux-machine.offline .mux-machine-name b { color: var(--muted); }
+.mux-sessions { display: grid; gap: 1px; padding-left: var(--space-16); }
+.mux-session { display: flex; align-items: center; gap: var(--space-8); width: 100%; min-height: 30px; padding: 4px var(--space-8); border-radius: var(--r-sm); text-align: left; font-size: var(--font-13); color: var(--text-2); }
+.mux-session:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.mux-session:disabled { opacity: 0.5; cursor: not-allowed; }
+.mux-session > svg { flex: none; color: var(--faint); }
+.mux-session-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.mux-session-run { flex: none; padding: 1px 6px; border-radius: var(--r-pill); background: var(--blue-wash); color: var(--blue); font-size: var(--font-12); font-weight: 600; }
+.mux-session-card { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--font-12); }
+.mux-session-when { flex: none; margin-left: auto; color: var(--faint); font-size: var(--font-12); }
+
+/* A card in a pane: its title and stage, then a row for each part. */
+.mux-card { display: grid; align-content: start; gap: var(--space-8); padding: var(--space-12); }
+.mux-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-8); min-width: 0; }
+.mux-card-title { min-width: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.mux-card-title:hover { text-decoration: underline; }
+.mux-card-count { margin: 0; font-size: var(--font-12); color: var(--muted); }
+.mux-parts { margin: 0; padding: 0; list-style: none; display: grid; border-top: 1px solid var(--line); }
+.mux-part { display: grid; gap: 2px; padding: var(--space-8) 0; border-bottom: 1px solid var(--line); min-width: 0; font-size: var(--font-13); }
+.mux-part.alone { border: 0; padding: 0; }
+.mux-part-title { display: flex; align-items: center; gap: var(--space-8); min-width: 0; font-weight: 600; color: var(--text); text-decoration: none; }
+.mux-part-title > span:not(.sr-only) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mux-part-title:hover { text-decoration: underline; }
+.mux-part.live .mux-part-title { color: var(--muted); }
+.mux-part-who { display: inline-flex; align-items: center; gap: var(--space-4); min-width: 0; color: var(--text-2); font-size: var(--font-12); }
+.mux-part-now { min-width: 0; color: var(--muted); font-size: var(--font-12); overflow-wrap: anywhere; }
+.mux-part-now.asks { color: var(--amber); }
+.mux-choose { padding: var(--space-12); }
+.mux-choose select { width: 100%; }
+
+/* The board in a pane: the moving stages, a short list each. */
+.mux-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); align-content: start; gap: var(--space-12) var(--space-16); padding: var(--space-12); }
+.mux-board-stage { display: grid; align-content: start; gap: var(--space-4); min-width: 0; }
+.mux-board-stage h3 { display: flex; align-items: center; gap: 6px; margin: 0; font: 700 var(--font-12)/var(--leading-12) var(--body); color: var(--muted); }
+.mux-board-stage h3 .num { font-weight: 600; color: var(--faint); }
+.mux-board-stage ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.mux-board-stage li { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: var(--font-13); }
+.mux-board-stage li a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); text-decoration: none; }
+.mux-board-stage li a:hover { color: var(--text); text-decoration: underline; }
+.mux-board-stage .mux-part-now { flex: none; }
+.mux-board-none { margin: 0; font-size: var(--font-12); color: var(--faint); }
+
+/* The line between two tiles: thin until it's hovered, focused or dragged. */
+.mux-divider { position: absolute; z-index: var(--z-raised); touch-action: none; }
+.mux-divider.split-row { width: 10px; margin-left: -5px; cursor: col-resize; }
+.mux-divider.split-column { height: 10px; margin-top: -5px; cursor: row-resize; }
+.mux-divider::after { content: ""; position: absolute; border-radius: var(--r-pill); background: transparent; transition: background var(--dur-fast); }
+.mux-divider.split-row::after { top: 8px; bottom: 8px; left: 4px; width: 2px; }
+.mux-divider.split-column::after { left: 8px; right: 8px; top: 4px; height: 2px; }
+.mux-divider:hover::after, .mux-divider:focus-visible::after, .mux-divider.dragging::after { background: var(--primary-line); }
+.mux-divider:focus-visible { outline: none; }
+
+/* What Ctrl-Space then a key does. */
+.mux-keys p { margin: 0 0 var(--space-12); font-size: var(--font-13); line-height: var(--leading-13); color: var(--text-2); }
+.mux-keys dl { margin: 0; display: grid; }
+.mux-keys dl > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: var(--space-12); padding: 6px 0; border-top: 1px solid var(--line); }
+.mux-keys dt { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: var(--font-12); color: var(--faint); }
+.mux-keys dd { margin: 0; font-size: var(--font-13); color: var(--text); }
+
+/* A card's parts header: Open in Terminals at its right. */
+.parts-section { grid-template-columns: minmax(0, 1fr) auto; }
+.parts-section > * { grid-column: 1 / -1; }
+.parts-section > h2 { grid-column: 1; }
+.parts-section > .open-in-terminals { grid-column: 2; grid-row: 1; align-self: center; }
+
+/* A phone: one pane at a time, the whole screen, with the switcher in the bar. */
+@media (max-width: 700px) {
+  .mux { gap: 6px; padding: 6px var(--space-8) calc(var(--space-8) + env(safe-area-inset-bottom, 0px) + var(--keyboard, 0px)); }
+  .mux-bar { gap: var(--space-4); }
+  .mux-tabs { flex: 0 1 auto; max-width: 55%; }
+  .mux-tab { max-width: 40vw; }
+  .mux-head { padding-left: var(--space-8); }
+  .mux-where { display: none; }
+  .mux-terminal .term-note { font-size: var(--font-12); }
+}
+@media (hover: none) {
+  .mux-tab-close { width: 32px; height: 32px; margin-right: 0; }
+  .mux-tab-add, .mux-tools .icon-button { width: 40px; height: 40px; }
+  .mux-head { height: 44px; }
+  .mux-session { min-height: 44px; }
+}

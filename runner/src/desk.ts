@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
+import { cliArgs, cliHelpMore, cliVerb } from '../../shared/agentCli.ts'
 
 /**
  * How an agent talks to Binders without MCP: a `binders` command on its PATH, which asks its runner over a socket on
@@ -151,7 +152,7 @@ async function askPatiently(path: string, secret: string, verb: string, args: Re
 
 export const agentHelp = `binders: your line to Binders, for the card you're working on.
 
-  binders card                 the card: its brief, what done means, the conversation, its note
+  binders card [CARD]          the card: its brief, what done means, the conversation, its note (another, by its id)
   binders progress TEXT        say what you're doing now, in one line (--of 0.5 for how far along)
   binders inbox                what people wrote on the card since you last looked
   binders comment TEXT         leave a comment on the card
@@ -166,6 +167,8 @@ export const agentHelp = `binders: your line to Binders, for the card you're wor
   binders note-propose ID TEXT --why REASON  for a locked note: the whole note as it should read, for a person to review
   binders context              this binder's guide and where to look
   binders lesson TEXT          one line the team should know about this repo
+  binders lease NAME           in a shared tree: take what only one agent should use at a time (a port, a test database)
+  binders free NAME            in a shared tree: give it back
 
 Terminals of your own, which last beyond a command and which your team can open and watch on the card:
 
@@ -177,6 +180,11 @@ Terminals of your own, which last beyond a command and which your team can open 
   binders term kill NAME       stop it
 
 They end when your card does. Use them for what keeps running: a dev server, a watcher, a long test.
+
+Everything else Binders' tools do, one command each:
+
+${cliHelpMore()}
+  binders call TOOL JSON        any of Binders' tools by name, with its fields as a JSON object
 
 What you do is seen without reporting it: your tool steps reach the card by themselves. People can write to you while
 you work. When a command says someone wrote to you, read it with binders inbox and take it into account.
@@ -192,7 +200,7 @@ function flags(argv: string[]) {
   return { words, named }
 }
 
-const hookEvents: Record<string, string> = { 'session-start': 'SessionStart', 'post-tool': 'PostToolUse', stop: 'Stop', notification: 'Notification', permission: 'PermissionRequest' }
+const hookEvents: Record<string, string> = { 'session-start': 'SessionStart', 'pre-tool': 'PreToolUse', 'post-tool': 'PostToolUse', stop: 'Stop', notification: 'Notification', permission: 'PermissionRequest' }
 
 /** What a tool's hook hands over: its JSON on stdin, when there is any, without waiting long for it. */
 function hookInput(stdin: NodeJS.ReadStream) {
@@ -228,6 +236,8 @@ export interface HookReply {
   block?: string
   /** A person's answer to a permission. None: it asks in its own terminal, as it would have. */
   decision?: { behavior: 'allow' } | { behavior: 'deny'; message: string }
+  /** Before a tool call: why it mustn't run, for the agent to read. */
+  deny?: string
 }
 
 /**
@@ -240,7 +250,8 @@ async function hook(path: string, secret: string, which: string) {
   const payload = await hookInput(process.stdin)
   const answer = await ask(path, secret, 'hook', { which, payload }).catch(() => undefined)
   const reply = (answer?.ok ? answer.result : undefined) as HookReply | undefined
-  if (reply?.decision) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, decision: reply.decision } }))
+  if (reply?.deny) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reply.deny } }))
+  else if (reply?.decision) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, decision: reply.decision } }))
   else if (reply?.block) console.log(JSON.stringify({ decision: 'block', reason: reply.block }))
   else if (reply?.context) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: reply.context } }))
   return 0
@@ -275,10 +286,19 @@ export async function agentCommand(argv: string[], env: NodeJS.ProcessEnv = proc
   }
   const { words, named } = flags(rest)
   const text = words.join(' ').trim()
-  const args: Record<string, unknown> = verb === 'note' || verb === 'note-append' || verb === 'note-propose' || verb === 'propose'
-    ? { id: words[0], text: words.slice(1).join(' '), ...named }
-    : verb === 'message' ? { to: words[0], text: words.slice(1).join(' ') }
-    : { text, ...named }
+  const entry = cliVerb(verb)
+  let args: Record<string, unknown>
+  try {
+    args = verb === 'call'
+      ? { tool: rest[0] ?? '', fields: rest[1] === undefined ? {} : JSON.parse(rest[1]) }
+      : entry && !entry.own ? cliArgs(entry, rest)
+      : verb === 'propose' ? { id: words[0], text: words.slice(1).join(' '), ...named }
+      : verb === 'message' ? { to: words[0], text: words.slice(1).join(' ') }
+      : { text, ...named }
+  } catch (error) {
+    complain(error instanceof SyntaxError ? 'binders call TOOL JSON: give the tool’s fields as a JSON object, in one argument.' : (error as Error).message)
+    return 1
+  }
   const answer = await askPatiently(path, secret, verb, args, Number(env.BINDERS_DESK_PATIENCE) || 120_000).catch((error: Error) => ({ ok: false as const, error: `Its runner didn’t answer: ${error.message}` }))
   if (!answer.ok) {
     complain(answer.error)

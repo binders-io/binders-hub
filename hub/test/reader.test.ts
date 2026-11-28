@@ -298,6 +298,8 @@ function routesOf(tree: string) {
 const theirOwnOrOnlyAsks = [
   'POST /api/brain/ask', 'POST /api/notes/:id/ask', 'POST /api/brain/search', 'POST /api/brain/speak', 'DELETE /api/brain/conversation',
   'POST /api/tokens', 'DELETE /api/tokens/:id', 'DELETE /api/me/personal-github',
+  // Their own terminals' layout.
+  'PUT /api/me/layouts',
   'PUT /api/personal/oauth', 'DELETE /api/personal/oauth', 'PUT /api/personal/captures', 'POST /api/personal/repo',
   'POST /api/spaces',
   // Naming a Binder's owner is the hub's, and the route asks for a hub admin.

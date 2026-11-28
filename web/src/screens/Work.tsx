@@ -3,7 +3,7 @@ import { motion } from 'motion/react'
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, CornerUpLeft, FilePen, FileSearch, FileText, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Globe, Link2, ListChecks, MessageCircleQuestion, OctagonAlert, Quote, ShieldQuestionMark, Rocket, Send, ShieldCheck, Sparkles, Square, SquareDashed, SquareTerminal, Trash2, Workflow } from 'lucide-react'
 import { stages, type Card, type Environment, type HubState, type PullRequest } from '../data/model'
 import { nameFor, useCardHistory, useCardWhole, useHub, useStore } from '../data/store'
-import { CheckGlyph, Progress, RepoTag, Who, ago, askedWords, checksSummary, foldRepeats, leaveCard, onTouch, stageTone, stoppedBlock, stoppedWords, usePhone } from '../components/bits'
+import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, ago, askedWords, checksSummary, foldRepeats, leaveCard, onTouch, stageTone, stoppedBlock, stoppedWords, usePhone } from '../components/bits'
 import { PullDiffs } from '../components/Diffs'
 import { Terminal } from '../components/Terminal'
 import { DebriefButton, DebriefView } from '../components/Debrief'
@@ -15,10 +15,11 @@ import { ConfirmButton } from '../components/ConfirmButton'
 import { copyCardLink, moveAsk, movesOf, stopHolding } from '../components/CardMenu'
 import { EditableText } from '../components/EditableText'
 import { CardLoading } from '../components/CardLoading'
+import { OpenInTerminals } from '../components/OpenInTerminals'
 import { briefOf, doneWhenOf } from '../data/cardDetail'
 import { go, href } from '../route'
 import { useUI } from '../ui'
-import { mayTake, meantForNow, repoEnvironments } from '../../../shared/work.ts'
+import { asksOf, mayTake, meantForNow, repoEnvironments, shownStage } from '../../../shared/work.ts'
 import { useMayChangeBinder } from './settings/access'
 import { EmptyState, Status, type Tone } from '../kit'
 
@@ -45,11 +46,19 @@ function lifecycle(card: Card, state: HubState): Step[] {
   const note = state.notes.find((n) => n.id === card.noteId)
   const checks = pull ? checksSummary(pull.checks) : undefined
   const rank = stages.findIndex((s) => s.id === card.stage)
+  // A card with parts is taken and built by them: its steps say how far they are.
+  const parts = state.cards.filter((c) => c.parent === card.id)
+  const taken = parts.filter((p) => !!p.agentId || p.stage === 'review' || p.stage === 'live').length
+  const built = parts.filter((p) => p.stage === 'review' || p.stage === 'live').length
   const raw: [string, string, string, boolean, typeof Check][] = [
     ['note', 'Written', note ? `In “${note.title}”` : 'Put on the board by hand', true, FileText],
     ['board', 'On the board', card.jira ? `Jira ${card.jira.key}` : card.issue ? `Issue #${card.issue.number}` : 'Ready for an agent', card.stage !== 'proposed', ListChecks],
-    ['claim', 'Claimed', agent ? agent.name : meantForNow(state, card) ? `Meant for ${nameFor(state, card.meantFor!)}` : card.stage === 'ready' && !state.agents.some((a) => !a.revoked && mayTake(state, a, card)) ? 'No agent works in this binder and repo: set one’s binders and repos on the Agents page' : 'Any agent that can', !!agent || rank >= 3, Workflow],
-    ['build', 'Built', card.stage === 'working' ? (card.doing ?? 'Working') : rank > 2 ? 'Finished' : 'Not started', rank > 2, SquareTerminal],
+    parts.length
+      ? ['claim', 'Taken', `${taken} of ${parts.length} parts taken`, taken === parts.length || rank >= 3, Workflow]
+      : ['claim', 'Claimed', agent ? agent.name : meantForNow(state, card) ? `Meant for ${nameFor(state, card.meantFor!)}` : card.stage === 'ready' && !state.agents.some((a) => !a.revoked && mayTake(state, a, card)) ? 'No agent works in this binder and repo: set one’s binders and repos on the Agents page' : 'Any agent that can', !!agent || rank >= 3, Workflow],
+    parts.length
+      ? ['build', 'Built', built === parts.length ? (card.sharedTree && rank < 4 ? 'Every part is done: shipping its tree' : 'Every part is done') : `${built} of ${parts.length} parts done`, built === parts.length, SquareTerminal]
+      : ['build', 'Built', card.stage === 'working' ? (card.doing ?? 'Working') : rank > 2 ? 'Finished' : 'Not started', rank > 2, SquareTerminal],
     ['pr', 'Pull request', pull ? `${pull.repo.split('/')[1]}#${pull.number}` : card.stage === 'live' && !pull ? 'None needed' : 'Not opened', !!pull || (card.stage === 'live' && !pull), GitPullRequest],
     ['checks', 'Checks', checks ? checks.text : 'Not yet', checks?.state === 'passed' || (!!pull && !pull.checks.length && pull.state !== 'open') || (card.stage === 'live' && !pull), ShieldCheck],
     ['approve', 'Approved', set ? `In change set #${set.number}` : 'Not yet', (!!pull && pull.state !== 'open') || (card.stage === 'live' && !pull), ShieldCheck],
@@ -115,7 +124,7 @@ export function Work({ id }: { id: string }) {
   const phone = usePhone()
   const [showChanges, setShowChanges] = useState<boolean>()
   // Worked out from a good part of the state: only when one of those parts changes, not on each of an agent's reports.
-  const steps = useMemo(() => (card ? lifecycle(card, state) : []), [card, state.pulls, state.changeSets, state.environments, state.agents, state.notes]) // eslint-disable-line react-hooks/exhaustive-deps
+  const steps = useMemo(() => (card ? lifecycle(card, state) : []), [card, state.pulls, state.changeSets, state.environments, state.agents, state.notes, state.cards]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!card) {
     return (
       <div className="work-missing">
@@ -130,23 +139,26 @@ export function Work({ id }: { id: string }) {
   const siblings = set ? set.prIds.map((p) => state.pulls.find((x) => x.id === p)).filter((p): p is PullRequest => !!p) : []
   const note = state.notes.find((n) => n.id === card.noteId)
   const binder = state.binders.find((b) => b.id === card.binderId)
-  const stageTitle = stages.find((s) => s.id === card.stage)?.title
   const parts = state.cards.filter((c) => c.parent === card.id)
   const parent = card.parent ? state.cards.find((c) => c.id === card.parent) : undefined
+  // A card with parts stands where they are (shownStage): working while one is, blocked when one asks.
+  const shown = shownStage(card, parts)
+  const stageTitle = stages.find((s) => s.id === shown)?.title
   // What the card is, in one quiet line over its title: where it stands first, then where it lives.
   const tags = (
     <div className="work-tags">
-      <span className="stage-pill"><Status tone={stageStatus[card.stage]}>{stageTitle}</Status></span>
+      <span className="stage-pill"><Status tone={stageStatus[shown]}>{stageTitle}</Status></span>
       {card.jira && (/^https:\/\//.test(card.jira.url) ? <a className="mono" href={card.jira.url} target="_blank" rel="noreferrer" title="Its Jira issue">{card.jira.key} <ArrowUpRight size={11} aria-hidden="true" /></a> : <span className="mono">{card.jira.key}</span>)}
       {card.issue && (card.issue.url ? <a className="mono" href={card.issue.url} target="_blank" rel="noreferrer" title={`Its issue, in ${card.issue.repo}`}>#{card.issue.number} {card.issue.repo.split('/')[1]} <ArrowUpRight size={11} aria-hidden="true" /></a> : <span className="mono">#{card.issue.number} {card.issue.repo.split('/')[1]}</span>)}
       {binder && inBinder === 'all' && <span>{binder.name}</span>}
       {pull ? <RepoTag repo={pull.repo} title={`Its pull request is in ${pull.repo}`} /> : !card.issue && binder?.repo && <RepoTag repo={binder.repo} />}
       <span className="size-tag" title={`Size: ${sizeNames[card.size].toLowerCase()}`}>{sizeNames[card.size]}</span>
+      {card.base && <span className="mono" title="Its work starts from this branch, and its pull request goes to it, where a repo has it">→ {card.base}</span>}
       {card.agentId && (state.terminals?.[card.agentId]?.sessions ?? []).filter((s) => s.card === card.id).map((s) => (
         <a key={s.sid} href={href({ screen: 'terminal', id: card.agentId!, sid: s.sid })} title={s.dir}>{s.run ? 'Watch or take over its terminal' : `Its terminal: ${s.name ?? s.tool}`}</a>
       ))}
-      {parts.length > 0 && <span title={parts.map((p) => `${p.title}: ${p.stage}`).join('\n')}>Swarm of {parts.length} part{parts.length === 1 ? '' : 's'}</span>}
-      {parent && <span>Part of <a href={href({ screen: 'work', id: parent.id })}>{parent.title}</a></span>}
+      {parts.length > 0 && <button type="button" className="text-button" onClick={() => document.getElementById('parts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{parts.length} part{parts.length === 1 ? '' : 's'}{card.sharedTree ? ', in one shared tree' : ''}</button>}
+      {parent && <span>Part of <a href={href({ screen: 'work', id: parent.id })}>{parent.title}</a>{parent.sharedTree ? ', in its shared tree' : ''}</span>}
     </div>
   )
   const back = <button type="button" className="icon-button work-back" onClick={leaveCard} aria-label="Back"><ArrowLeft size={18} /></button>
@@ -196,7 +208,8 @@ export function Work({ id }: { id: string }) {
   // The one box for words to the card: with what it asks when it asks, under the conversation otherwise.
   const boxUp = !!card.needsYou
   const plan = card.plan ?? []
-  const waits = card.waitsFor.map((w) => state.cards.find((c) => c.id === w)).filter((c): c is Card => !!c)
+  // Its parts are in their own section, not among what it waits for.
+  const waits = card.waitsFor.map((w) => state.cards.find((c) => c.id === w)).filter((c): c is Card => !!c && c.parent !== card.id)
   const blocks = state.cards.filter((c) => c.waitsFor.includes(card.id))
   const envs: Environment[] = set ? state.environments.filter((e) => e.changeSetIds.includes(set.id)) : []
   const edits = tasks.filter((t) => /Edit|Write|Update/.test(t.tool ?? ''))
@@ -306,6 +319,49 @@ export function Work({ id }: { id: string }) {
                 <p className="now-step"><b>{current.title}</b><span>{current.detail}</span></p>
                 {working && card.progress !== undefined && <span className="now-progress"><Progress value={card.progress} /> <span className="num">{Math.round(card.progress * 100)}%</span></span>}
               </div>
+            </section>
+          )}
+
+          {parts.length > 0 && (
+            <section className="work-section parts-section" id="parts" aria-label="Its parts">
+              <h2>Parts <span className="num faint">{parts.filter((p) => p.stage === 'review' || p.stage === 'live').length} of {parts.length} done</span></h2>
+              <OpenInTerminals cardId={card.id} />
+              {card.sharedTree && <p className="faint small">They work at the same time in one shared tree of files, and ship together as one pull request per repo.</p>}
+              <ol className="work-parts">
+                {parts.map((p) => {
+                  const who = state.agents.find((a) => a.id === (p.agentId ?? meantForNow(state, p)))
+                  const asks = asksOf(p)
+                  const terms = p.agentId ? (state.terminals?.[p.agentId]?.sessions ?? []).filter((t) => t.card === p.id) : []
+                  return (
+                    <li key={p.id} className={`work-part ${p.stage}`}>
+                      <a className="work-part-title" href={href({ screen: 'work', id: p.id })}><i className={`dot ${stageTone[p.stage]}`} aria-hidden="true" />{p.title}</a>
+                      <Status tone={stageStatus[p.stage]}>{stages.find((st) => st.id === p.stage)?.title}</Status>
+                      <span className="work-part-who">{who ? <><AgentAvatar agent={who} size={18} live={p.stage === 'working'} /> {who.name}</> : 'Any agent'}</span>
+                      {(asks || (p.stage === 'working' && (p.doing || p.progress !== undefined))) && (
+                        <p className={`work-part-now${asks ? ' asks' : ''}`}>
+                          <span>{asks ? `Asks: ${asks}` : p.doing ?? 'Working'}</span>
+                          {!asks && p.progress !== undefined && <Progress value={p.progress} />}
+                        </p>
+                      )}
+                      {terms.map((t) => <a key={t.sid} className="work-part-term" href={href({ screen: 'terminal', id: p.agentId!, sid: t.sid })}>{t.run ? 'Watch or take over its terminal' : `Its terminal: ${t.name ?? t.tool}`}</a>)}
+                      {/* A shared tree's part not being worked: worked again from the start, or dropped, its changes taken out of the tree. */}
+                      {may && card.sharedTree && card.stage !== 'review' && card.stage !== 'live' && !((p.stage === 'working' || p.stage === 'blocked') && p.agentId) && (
+                        <span className="work-part-actions">
+                          <ConfirmButton className="button quiet small" question="Take its changes out and work it again? Press again" onConfirm={() => void attempt(() => store.rerunPart(p.id)).then((said) => { if (said) toast('Its changes are out of the tree, and it’s in Ready.') })}>Work it again</ConfirmButton>
+                          <ConfirmButton className="button quiet small danger" question="Take its changes out and drop it? Press again" onConfirm={() => void attempt(() => store.dropPart(p.id)).then((said) => { if (said) toast('Dropped: its changes are out of the tree.') })}>Drop</ConfirmButton>
+                        </span>
+                      )}
+                    </li>
+                  )
+                })}
+              </ol>
+              {/* Every part done and the tree not yet in review: it can be shipped again, after it couldn't be. */}
+              {may && card.sharedTree && card.stage !== 'review' && card.stage !== 'live' && parts.every((p) => p.stage === 'live') && (
+                <p className="work-parts-ship">
+                  <span>{card.shipWanted ? 'Waiting for a runner of one of its parts to ship it.' : 'Every part is done.'}</span>
+                  <button type="button" className="button small" onClick={() => void attempt(() => store.shipAgain(card.id)).then((said) => { if (said) toast(`Shipping it: ${said.shipping}.`) })}>Ship it again</button>
+                </p>
+              )}
             </section>
           )}
 

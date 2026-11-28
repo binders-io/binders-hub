@@ -1,4 +1,5 @@
 import { tools } from '../../../shared/agents.ts'
+import { cleanEnv, endpointTools, envProblem } from '../../../shared/agentEnv.ts'
 import { barredBecause, type AgentReach } from '../reach.ts'
 import type { Change } from '../../../shared/state.ts'
 import { cardChangeSet, type AskedEffort, type BlastRadius, type BlastSymbol, cardsOfSet, setChangeSet, setOfCard, type Challenge, type Debrief } from '../../../shared/changeSet.ts'
@@ -82,9 +83,10 @@ export function checkedRunner(runner: Partial<RunnerSettings>): RunnerSettings {
   if (allow.length > 60) throw new Refused('Up to 60 commands it may run.')
   const odd = allow.find((r) => !allowRule.test(r))
   if (odd) throw new Refused(`“${odd.slice(0, 80)}” isn’t a Claude Code permission rule: a tool, and what it covers in brackets, like Bash(git:*).`)
-  // Where Binders' own agent finds its model on its own machine: any address the machine can reach, http included, as
-  // it's the runner that calls it there and never the hub. It's the agent's owner who sets it, as with what it runs.
-  const modelUrl = tool === 'binders' ? runner.modelUrl?.trim() || undefined : undefined
+  // Where the agent finds its model on its own machine (Binders' own agent, Claude Code, OpenCode): any address the
+  // machine can reach, http included, as it's the runner that calls it there and never the hub. It's the agent's owner
+  // who sets it, as with what it runs.
+  const modelUrl = tool in endpointTools ? runner.modelUrl?.trim() || undefined : undefined
   if (modelUrl) {
     let url: URL | undefined
     try { url = new URL(modelUrl) } catch { url = undefined }
@@ -92,7 +94,11 @@ export function checkedRunner(runner: Partial<RunnerSettings>): RunnerSettings {
     if (url.username || url.password) throw new Refused('The model’s address can’t have a name or password in it. A key goes in BINDERS_MODEL_KEY on the machine.')
     if (!runner.model?.trim()) throw new Refused('Say which model, or which deployment, is at that address.')
   }
-  return { tool, access, timeoutMinutes, ...(modelUrl ? { modelUrl } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
+  // Variables its runs get on its machine: checked here and again by the runner, a secret only ever read there.
+  const env = cleanEnv(runner.env)
+  const envWrong = envProblem(env)
+  if (envWrong) throw new Refused(envWrong)
+  return { tool, access, timeoutMinutes, ...(modelUrl ? { modelUrl } : {}), ...(env.length ? { env } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
 }
 
 /** What every part of the hub's actions stands on: the hub, GitHub, and finding what an action is about. */
@@ -168,7 +174,12 @@ export abstract class ActionsBase {
     // Its binder's repos, when the agent isn't limited to some of them; its own, when it is.
     const binder = this.hub.state.binders.find((b) => b.id === card.binderId)
     const open = agent.repos.length ? agent.repos : binderRepos(binder)
-    if (named && !same(named, project) && !open.some((r) => same(r, named))) throw new Refused(`${named} isn’t one of this card’s binder’s repos or ${agent.name}’s: add it to the binder’s repos in Settings, or the agent’s, to work there.`)
+    // Said as it is: an agent limited to repos of its own works in those alone, whatever its binder's are.
+    if (named && !same(named, project) && !open.some((r) => same(r, named))) {
+      throw new Refused(agent.repos.length
+        ? `${named} isn’t one of ${agent.name}’s ${agent.repos.length} repo${agent.repos.length === 1 ? '' : 's'}, and an agent limited to repos of its own works in those alone, whatever its binder’s are: add it to the agent’s repos (Agents → Edit), or choose All repos there for every one of its binder’s.`
+        : `${named} isn’t one of this card’s binder’s repos: add it in Settings → GitHub → Repos to work there.`)
+    }
     const repo = named ?? project
     if (!repo) throw new Refused('That card’s binder has no repo, and no repo was named.')
     if (!this.reach) throw new Refused('This hub doesn’t hand out repo tokens: use this machine’s own GitHub login.')

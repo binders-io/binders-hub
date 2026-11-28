@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { sharedFileMost } from '../../../shared/sharedTree.ts'
 import { mcpServer } from '../mcp.ts'
 import { personServer } from '../mcpPerson.ts'
 import { verify } from '../webhooks.ts'
@@ -101,9 +102,11 @@ export async function machineRoutes(app: FastifyInstance, context: Context) {
     if (!places.length) return unauthorized(reply, request)
     return serve(request, reply, personServer(places, { login: person.user.login, name: person.user.name }, context.brainSettings ? { settings: context.brainSettings, url: context.webUrl } : undefined))
   }
-  // The hub's own, for an agent's token and a person's; and a binder's, for a person connecting to one binder.
-  app.post('/mcp', mcp)
-  app.post('/:space/mcp', mcp)
+  // The hub's own, for an agent's token and a person's; and a binder's, for a person connecting to one binder. A runner's
+  // sync of a shared tree can carry one file of up to sharedFileMost characters, which JSON and UTF-8 can make longer.
+  const mcpBody = { bodyLimit: 4 * sharedFileMost }
+  app.post('/mcp', mcpBody, mcp)
+  app.post('/:space/mcp', mcpBody, mcp)
   const notHere = async (_request: FastifyRequest, reply: FastifyReply) => reply.code(405).header('allow', 'POST').send({ error: 'This MCP server answers POST.' })
   app.get('/mcp', notHere)
   app.delete('/mcp', notHere)

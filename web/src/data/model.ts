@@ -81,5 +81,7 @@ export interface HubOptions {
   allowedUsers: string[]
   allowedOrgs: string[]
   admins: string[]
+  /** The Binder people sign in through at the hub's own address: none, the first with a GitHub App. */
+  signInBinder: string
   agentCommits: 'agent' | 'owner' | 'app'
 }

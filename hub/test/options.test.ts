@@ -10,6 +10,7 @@ import { MemoryLog } from '../src/log.ts'
 import { OptionsStore, optionsFromEnv } from '../src/options.ts'
 import { Sealer } from '../src/secrets.ts'
 import { buildServer } from '../src/server.ts'
+import { Spaces } from '../src/spaces.ts'
 import { Webhooks } from '../src/webhooks.ts'
 import { oneSpace, seed } from './helpers.ts'
 
@@ -84,5 +85,66 @@ describe('the hub’s options', () => {
     // Saving anything leaves the old ones behind.
     await options.set({ allowedUsers: ['sam'] })
     assert.doesNotMatch((await kv.get('options'))!, /devLogin|pollMode|notesQuiet/)
+  })
+
+  it('sign people in at the hub’s own address through the binder chosen, as a private app lets in only its organization', async () => {
+    const kv = new MemoryKV()
+    const sealer = new Sealer('x')
+    const make = async (id: string, clientId?: string, personal?: string) => {
+      const hub = new Hub(new MemoryLog())
+      await hub.start(seed())
+      const github = new GitHubConnection(new MemoryKV(), sealer, { webUrl: 'https://github.test', apiUrl: 'https://api.github.test' }, clientId ? { clientId, clientSecret: `${clientId}-secret` } : {}, id)
+      const actions = new Actions(hub, github)
+      return { info: { id, name: id.toUpperCase(), members: [], ...(personal ? { personal } : {}) }, space: { id, hub, actions, webhooks: new Webhooks(hub, actions), github } }
+    }
+    // The first binder's app is its organization's alone; Acme's people sign in through Acme's.
+    const spaces = Spaces.of(kv, [await make('binders-io', 'Iv1.binders'), await make('acme', 'Iv1.acme'), await make('notes'), await make('~ana', 'Iv1.ana', 'ana')])
+    const start = async (env: Record<string, string> = {}) => {
+      const options = await new OptionsStore(new MemoryKV(), optionsFromEnv(env)).load()
+      const auth = new Auth(kv, sealer, { github: (named) => spaces.get(named ?? spaces.signInThrough(options.get().signInBinder) ?? '')?.github.signIn(), allowed: () => ({ users: [], orgs: [] }), devLogin: () => false })
+      const app = await buildServer(spaces, { auth, options }, { publicUrl: 'https://hub.test' })
+      await app.listen({ port: 0, host: '127.0.0.1' })
+      const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
+      const { id } = await auth.startSession({ login: 'sam', name: 'Sam' })
+      const cookie = `binders_session=${id}`
+      const clientAt = async (path: string) => new URL((await fetch(`${url}${path}`, { redirect: 'manual' })).headers.get('location')!).searchParams.get('client_id')
+      const patch = async (body: unknown) => {
+        const response = await fetch(`${url}/api/options`, { method: 'PATCH', headers: { cookie, 'x-binders': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        return { status: response.status, body: await response.json() as { error?: string; signIn?: { through?: string; binders: { id: string }[] } } }
+      }
+      const read = async () => (await (await fetch(`${url}/api/options`, { headers: { cookie } })).json()) as { signIn: { through?: string; binders: { id: string }[] }; locked: Record<string, string> }
+      return { options, clientAt, patch, read, close: () => app.close() }
+    }
+
+    const hub = await start()
+    assert.equal(await hub.clientAt('/auth/github'), 'Iv1.binders', 'the first binder with an app, until one is chosen')
+    const before = await hub.read()
+    assert.equal(before.signIn.through, 'binders-io')
+    assert.deepEqual(before.signIn.binders.map((b) => b.id), ['binders-io', 'acme'], 'only binders with an app of their own, and no personal one')
+
+    const chosen = await hub.patch({ signInBinder: 'acme' })
+    assert.equal(chosen.status, 200)
+    assert.equal(chosen.body.signIn?.through, 'acme')
+    assert.equal(await hub.clientAt('/auth/github'), 'Iv1.acme', 'the hub’s own address signs in through the binder chosen')
+    assert.equal(await hub.clientAt('/auth/github?space=binders-io'), 'Iv1.binders', 'a binder’s own address still signs in through its app')
+    assert.equal(await hub.clientAt('/auth/github?space=notes'), 'Iv1.acme', 'one with no app, through the binder chosen')
+
+    assert.match((await hub.patch({ signInBinder: 'notes' })).body.error!, /can’t sign in through NOTES: it has no GitHub App/)
+    assert.match((await hub.patch({ signInBinder: '~ana' })).body.error!, /can’t sign in through ~ANA/, 'a personal binder signs in through its home’s')
+    assert.match((await hub.patch({ signInBinder: 'gone' })).body.error!, /can’t sign in through gone/)
+    assert.equal(hub.options.get().signInBinder, 'acme', 'refused, it stays as it was')
+    assert.equal((await hub.patch({ signInBinder: '' })).status, 200)
+    assert.equal(await hub.clientAt('/auth/github'), 'Iv1.binders', 'back to the first')
+    await hub.close()
+
+    // Fixed by the environment; one that names a binder with no app (or none) falls back to the first.
+    const fixed = await start({ HUB_SIGN_IN_BINDER: 'acme' })
+    assert.equal(await fixed.clientAt('/auth/github'), 'Iv1.acme')
+    assert.equal((await fixed.read()).locked.signInBinder, 'HUB_SIGN_IN_BINDER')
+    assert.match((await fixed.patch({ signInBinder: '' })).body.error!, /set on the hub by HUB_SIGN_IN_BINDER/)
+    await fixed.close()
+    const stale = await start({ HUB_SIGN_IN_BINDER: 'notes' })
+    assert.equal(await stale.clientAt('/auth/github'), 'Iv1.binders')
+    await stale.close()
   })
 })

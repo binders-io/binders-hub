@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { Bot, Check, ChevronRight, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert } from 'lucide-react'
+import { Bot, Check, ChevronRight, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import type { Agent, Provider } from '../data/model'
 import { isListening, isOnline, useStore, runnerPlaces, runnersOf } from '../data/store'
 import { agentRepos, asksOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
+import { endpointTools, type AgentEnv } from '../../../shared/agentEnv.ts'
 import { accessLines, accessNames, atLeast, restartSince, toolInfo, tools, type Access, type AgentTool } from '../../../shared/agents.ts'
 import { call } from '../data/api'
 import { ToolIcon } from '../components/ToolIcon'
@@ -30,12 +31,26 @@ import { useMayChangeBinder, useMayManageBinder } from './settings/access'
 const providerFor = (tool: AgentTool): Provider => (tool === 'codex' ? 'openai' : tool === 'custom' || tool === 'binders' ? 'other' : tool)
 const shortAccess: Record<Access, string> = { full: 'Full access', auto: 'Auto', edits: 'Edits only' }
 
+/** Where a tool's model is when it isn't on the machine: the hub's for Binders' own agent, else the tool's own. */
+const modelHomeWords = (tool: AgentTool): [string, string] => (tool === 'binders'
+  ? ['On the hub', 'The hub reaches the model and keeps its key. Give it one from its card.']
+  : [`${toolInfo(tool).name}’s own`, tool === 'claude' ? 'Claude Code signs in and picks its model as it does on its own.' : 'The models in OpenCode’s own config on the machine.'])
+
+/** What a model server on the machine has to speak, for each tool that can use one. */
+const machineModelHelp = (tool: AgentTool) => (tool === 'claude'
+  ? 'A server on the machine, or on a network only it reaches, that speaks Anthropic’s Messages API (/v1/messages), such as a local DeepSeek. The runner points Claude Code at it.'
+  : 'A model server or a proxy on the machine itself, or on a network only it reaches, that speaks OpenAI’s chat API. The runner calls it directly.')
+
+/** Where one of an agent's variables comes from on its machine. */
+type EnvSource = 'value' | 'file' | 'keychain'
+const envSourceOf = (e: AgentEnv): EnvSource => (e.file !== undefined ? 'file' : e.keychain !== undefined ? 'keychain' : 'value')
+
 /** Whether an agent's settings are anything but what a new one starts with, so its "More" opens when editing it. */
 const setBeyondDefaults = (agent: Agent) => {
   const run = runnerShown(agent)
   return agent.repos.length > 0 || agent.skills.length > 0 || agent.binders.length > 0 || !!run.workspace || !!run.model
     || run.access !== toolInfo(run.tool).access[0] || run.timeoutMinutes !== defaultRunner.timeoutMinutes || (run.parallel ?? 3) !== 3
-    || !!run.modelUrl || !!run.held || !!run.live || !!run.cli || run.commitAs === 'app' || (run.allow ?? []).length > 0
+    || !!run.modelUrl || !!run.held || !!run.live || !!run.cli || run.commitAs === 'app' || (run.allow ?? []).length > 0 || (run.env ?? []).length > 0
 }
 
 const list = (text: string) => text.split(/[,\n]/).map((t) => t.trim()).filter(Boolean)
@@ -207,7 +222,8 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { age
   const restart = () => void attempt(() => call('POST', `/api/agents/${agent.id}/restart`))
   const restartQuestion = `Restart and stop ${holding.length === 1 ? 'a card' : `${holding.length} cards`}? Press again`
   const old = runnerState(agent)
-  const terminal = !hosted && !agent.sandbox && mine && run.tool !== 'custom' && !toolInfo(run.tool).noTerminal
+  // Windows has no pseudo-terminal for the runner to keep one in.
+  const terminal = !hosted && !agent.sandbox && mine && run.tool !== 'custom' && !toolInfo(run.tool).noTerminal && agent.runnerSeen?.platform !== 'win32'
   // Its repos, the first two by name and the rest counted; all of them under Details when there are more.
   const repos = agent.repos.length > 2 ? `${agent.repos.slice(0, 2).join(', ')} and ${agent.repos.length - 2} more` : inWords(agent.repos)
   const takes = hosted ? takesNames(agent.endpoint.takes) : []
@@ -354,6 +370,8 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
   const scope = useMemo(() => agentRepos({ repos: [], binders }, state.binders), [binders, state.binders])
   const [runner, setRunner] = useState<RunnerSettings>(runnerShown(agent))
   const setRun = (fields: Partial<RunnerSettings>) => setRunner((r) => ({ ...r, ...fields }))
+  // One of its variables changed, by its place in the list.
+  const setEnv = (at: number, entry: AgentEnv) => setRunner((r) => ({ ...r, env: (r.env ?? []).map((e, i) => (i === at ? entry : e)) }))
   // Who its commits are by: the hub's admins' choice when they fixed one for every agent, else this agent's.
   const commitsFixed = state.me?.agentCommits && state.me.agentCommits !== 'agent' ? state.me.agentCommits : undefined
   const commitsBy = commitsFixed ?? runner.commitAs ?? 'owner'
@@ -419,11 +437,11 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
         {runner.tool === 'binders' && <span className="field-hint">Binders’ own agent works in the repo on this machine. Nothing else is installed there. Its model is on the hub, or on the machine itself: choose below.</span>}
         {!tool.mcp && runner.tool !== 'custom' && <span className="field-hint">{tool.name} doesn’t get Binders’ tools for a run, so the runner hands it each card and note, and reports back what it prints.</span>}
       </fieldset>
-      {runner.tool === 'binders' && (
+      {runner.tool in endpointTools && (
         <div className="field" role="radiogroup" aria-label="Its model">
           <span className="field-label" aria-hidden="true">Its model</span>
           <div className="model-agent-kinds">
-            {([[false, 'On the hub', 'The hub reaches the model and keeps its key. Give it one from its card.'], [true, 'On this machine', 'A model server or a proxy on the machine itself, or on a network only it reaches. The runner calls it directly.']] as const).map(([machine, name, help]) => (
+            {([[false, ...modelHomeWords(runner.tool)], [true, 'On this machine', machineModelHelp(runner.tool)]] as const).map(([machine, name, help]) => (
               <button key={name} type="button" role="radio" aria-checked={onMachine === machine} className={`model-agent-kind${onMachine === machine ? ' on' : ''}`} onClick={() => chooseWhere(machine)}>
                 <i className="model-agent-radio" aria-hidden="true" />
                 <span>
@@ -441,7 +459,7 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
               <Field label="Model or deployment">
                 <input id="runner-own-model" className="mono" required value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
               </Field>
-              <p className="field-hint">If the server wants a key, put it in BINDERS_MODEL_KEY in the runner’s environment on that machine. It never leaves the machine.</p>
+              <p className="field-hint">If the server wants a key, put it in BINDERS_MODEL_KEY in the runner’s environment on that machine. It never leaves the machine.{runner.tool === 'claude' ? ' Every model Claude Code asks for is this one, and it calls nothing else. Each run first checks the server answers.' : runner.tool === 'opencode' ? ' Each run first checks the server answers.' : ''}</p>
             </div>
           )}
         </div>
@@ -457,6 +475,11 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
         <summary><ChevronRight size={13} aria-hidden /> More</summary>
         <div className="agent-more-fields">
           <Field label="Repos it works in" hint={scope.length ? <>Among its binder’s {scope.length} repo{scope.length === 1 ? '' : 's'} (<SettingsLink section="github" />), by name, topic or custom property. None: all of them.</> : 'Search by name, topic or custom property, as many as it works in. None: any repo.'} group htmlFor="agent-repos">
+            {/* All repos is an empty list: every one of its binders' (or any, when they name none). Some: the ones picked below. */}
+            <div className="segmented agent-repos-choice" role="radiogroup" aria-label="Which repos it works in">
+              <button type="button" role="radio" aria-checked={!repos.length} onClick={() => setRepos([])}>All repos{scope.length ? ` (${scope.length})` : ''}</button>
+              <button type="button" role="radio" aria-checked={repos.length > 0} onClick={() => document.getElementById('agent-repos')?.focus()}>Some</button>
+            </div>
             <RepoInput id="agent-repos" value={repos} within={scope} binders={binders} onChange={setRepos} />
           </Field>
           <Field label="What it can do" hint="Comma separated. The agent can add to this itself.">
@@ -487,7 +510,7 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
             </Field>
             <div className="form-row">
               {/* Binders' own agent's model is the one the hub holds for it, given from its card, not a name on the machine. */}
-              {runner.tool !== 'binders' && (
+              {runner.tool !== 'binders' && !onMachine && (
                 <Field label="Model" hint={runner.tool === 'dsh' ? 'As provider/name, from its settings on that machine: azure/my-deployment, my-gateway/my-model. Empty is DeepSeek Harness’s own default.' : runner.tool === 'codex' ? 'Pick one, or type a provider’s deployment as provider/name (foundry/my-deployment). A name alone goes to your ChatGPT or OpenAI sign-in.' : models.length ? undefined : `Start a runner on a machine with ${tool.name} installed, and the models it finds are suggested here.`}>
                   {/* Any name, with the models the runner found as suggestions: a provider's own (foundry/…) may not be listed. */}
                   <input id="runner-model" list="runner-models" value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} placeholder={`${tool.name}’s default`} autoComplete="off" />
@@ -516,6 +539,26 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
                 <button type="button" className="button" onClick={() => setRun({ allow: [...new Set([...(runner.allow ?? []), ...usualRules])] })}>Add the usual for coding</button>
               </Field>
             )}
+            <Field label="Variables" group hint="What its runs get in their environment on its machine. A secret is read there, from a file or the Keychain, so the hub never holds it. Names that change what runs (PATH, NODE_OPTIONS and the like) can’t be set. Only its owner changes these.">
+              <div className="agent-env" id="runner-env">
+                {(runner.env ?? []).map((e, i) => {
+                  const from = envSourceOf(e)
+                  return (
+                    <div className="agent-env-row" key={i}>
+                      <input className="mono" aria-label="Name" value={e.name} placeholder="HTTPS_PROXY" onChange={(ev) => setEnv(i, { ...e, name: ev.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                      <select aria-label={`Where ${e.name || 'it'} comes from`} value={from} onChange={(ev) => setEnv(i, { name: e.name, [ev.target.value]: '' })}>
+                        <option value="value">Value</option>
+                        <option value="file">File on the machine</option>
+                        <option value="keychain">Keychain item</option>
+                      </select>
+                      <input className="mono" aria-label={from === 'file' ? 'Path on the machine' : from === 'keychain' ? 'Keychain service' : 'Value'} value={e[from] ?? ''} placeholder={from === 'file' ? '~/.config/my-key' : from === 'keychain' ? 'my-model-key' : 'http://proxy.local:3128'} onChange={(ev) => setEnv(i, { name: e.name, [from]: ev.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                      <button type="button" className="mini-button" aria-label={`Remove ${e.name || 'this variable'}`} onClick={() => setRun({ env: (runner.env ?? []).filter((_, j) => j !== i) })}><X size={12} strokeWidth={3} aria-hidden="true" /></button>
+                    </div>
+                  )
+                })}
+                <button type="button" className="text-button agent-env-add" onClick={() => setRun({ env: [...(runner.env ?? []), { name: '', value: '' }] })}><Plus size={12} aria-hidden="true" /> Add a variable</button>
+              </div>
+            </Field>
           </fieldset>
           <fieldset className="field runner-fields">
             <span className="field-label">Experiments</span>

@@ -33,7 +33,7 @@ afterEach(() => {
 describe('the sidebar', () => {
   it('follows the work: the board is called Board, and the Brain has its place', async () => {
     await open('#/home')
-    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Settings'])
+    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Terminals', 'Settings'])
     expect(sidebar().getByRole('link', { name: /^Board/ }).getAttribute('href')).toBe('#/flow')
     expect(sidebar().getByRole('link', { name: /^Brain/ }).getAttribute('href')).toBe('#/brain')
     expect(sidebar().queryByRole('link', { name: /^Work/ })).toBeNull()
@@ -42,11 +42,11 @@ describe('the sidebar', () => {
   it('has the number keys in that order', async () => {
     await open('#/home')
     const hashes: string[] = []
-    for (const key of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+    for (const key of ['1', '2', '3', '4', '5', '6', '7', '8', '9']) {
       fireEvent.keyDown(window, { key })
       hashes.push(window.location.hash)
     }
-    expect(hashes).toEqual(['#/home', '#/brain', '#/notes', '#/flow', '#/changes', '#/delivery', '#/agents', '#/settings'])
+    expect(hashes).toEqual(['#/home', '#/brain', '#/notes', '#/flow', '#/changes', '#/delivery', '#/agents', '#/terminals', '#/settings'])
   })
 
   it('shows each screen’s key beside its name, and marks the one you’re on', async () => {
@@ -173,7 +173,7 @@ describe('⌘K', () => {
   it('goes to the screens in the sidebar’s order, Board and the Brain among them', async () => {
     await mount(<UIContext.Provider value={ui('b1')}><Palette onClose={() => {}} /></UIContext.Provider>)
     const go = within(screen.getByRole('group', { name: 'Go to' }))
-    expect(go.getAllByRole('option').map((o) => o.querySelector('span')!.textContent)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Settings', 'Your account'])
+    expect(go.getAllByRole('option').map((o) => o.querySelector('span')!.textContent)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Terminals', 'Settings', 'Your account'])
     fireEvent.click(go.getByRole('option', { name: /^Board/ }))
     expect(window.location.hash).toBe('#/flow')
   })

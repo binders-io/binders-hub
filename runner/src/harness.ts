@@ -299,7 +299,7 @@ export function machineModel(baseUrl: string, model: string, key?: string, send:
         }
         if (response.ok) {
           try {
-            return stepFrom(await response.json() as ChatAnswer)
+            return stepFrom(await response.json() as ChatAnswer, input.tools.map((t) => t.name))
           } catch {
             throw new Error(`The model at ${where} answered with something other than JSON.`)
           }

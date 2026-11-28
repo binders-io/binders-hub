@@ -108,12 +108,16 @@ describe('notes in Git', () => {
     await hub.start(seed())
     const saver = new GitNotesSaver(hub, { dir, author: { name: 'Test', email: 'test@binders.invalid' }, quietMs: 200, longestMs: 300 })
     await saver.start()
-    // An edit every 80 ms never pauses for 200 ms, but the longest wait is 300 ms.
-    for (let index = 0; index < 8; index++) {
+    // An edit every 80 ms never pauses for 200 ms, but the longest wait is 300 ms: a commit comes while it goes on. A
+    // busy machine (a server building and testing itself) takes longer to make it, so the typing goes on until it has,
+    // for a few seconds at most, looking every fourth edit.
+    let committed = false
+    for (let index = 0; index < 40 && !committed; index++) {
       await hub.submit('you', 'tab-1', [{ id: `t${index}`, change: edit('First note', [`word ${index}`]) }])
       await new Promise((done) => setTimeout(done, 80))
+      if (index % 4 === 3) committed = Number(await git(dir, 'rev-list', '--count', 'HEAD')) >= 2
     }
-    assert.ok(Number(await git(dir, 'rev-list', '--count', 'HEAD')) >= 2, 'a commit came before the typing stopped')
+    assert.ok(committed, 'a commit came before the typing stopped')
     await saver.stop()
   })
 

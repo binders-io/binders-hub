@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig } from 'motion/react'
-import { AlertTriangle, Bot, Brain, FileText, LayoutDashboard, GitPullRequestArrow, Menu, Monitor, Moon, Rocket, Search, Settings as SettingsIcon, Sun, Workflow, X } from 'lucide-react'
+import { AlertTriangle, Bot, Brain, FileText, LayoutDashboard, GitPullRequestArrow, Menu, Monitor, Moon, Rocket, Search, Settings as SettingsIcon, SquareTerminal, Sun, Workflow, X } from 'lucide-react'
 import { isOnline, sameValues, useActions, useClock, useHub, type State } from './data/store'
 import { Kbd, PersonAvatar, leaveCard, usePhone } from './components/bits'
 import { Github } from './components/Github'
@@ -13,7 +13,7 @@ import { useMayChangeBinder } from './screens/settings/access'
 import { Toast } from './components/Toast'
 import { SideAgents } from './components/SideAgents'
 import { openRow, useNotifications, useWaiting, waitingFor } from './data/notify'
-import { Account, AgentTerminal, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Notes, prefetchScreens, Settings, Work } from './lazyScreens'
+import { Account, AgentTerminal, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Notes, prefetchScreens, Settings, Terminals, Work } from './lazyScreens'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { UIContext, type UI } from './ui'
 import { SignIn } from './screens/SignIn'
@@ -46,7 +46,8 @@ const nav: { route: Route; label: string; icon: typeof Workflow; key: string }[]
   { route: { screen: 'changes', id: '' }, label: 'Change sets', icon: GitPullRequestArrow, key: '5' },
   { route: { screen: 'delivery' }, label: 'Delivery', icon: Rocket, key: '6' },
   { route: { screen: 'agents' }, label: 'Agents', icon: Bot, key: '7' },
-  { route: { screen: 'settings' }, label: 'Settings', icon: SettingsIcon, key: '8' },
+  { route: { screen: 'terminals' }, label: 'Terminals', icon: SquareTerminal, key: '8' },
+  { route: { screen: 'settings' }, label: 'Settings', icon: SettingsIcon, key: '9' },
 ]
 
 /**
@@ -55,7 +56,7 @@ const nav: { route: Route; label: string; icon: typeof Workflow; key: string }[]
  */
 const tabs: { screen: Route['screen']; label: string }[] = [{ screen: 'home', label: 'Home' }, { screen: 'brain', label: 'Brain' }, { screen: 'flow', label: 'Board' }, { screen: 'notes', label: 'Notes' }, { screen: 'agents', label: 'Agents' }]
 
-const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Notes', changes: 'Change sets', delivery: 'Delivery', work: 'Card', agents: 'Agents', terminal: 'Terminal', settings: 'Settings', account: 'Your account', brain: 'Brain', kit: 'Style guide' }
+const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Notes', changes: 'Change sets', delivery: 'Delivery', work: 'Card', agents: 'Agents', terminal: 'Terminal', terminals: 'Terminals', settings: 'Settings', account: 'Your account', brain: 'Brain', kit: 'Style guide' }
 
 type Theme = 'system' | 'light' | 'dark'
 
@@ -248,7 +249,7 @@ export default function App() {
     <UIContext.Provider value={ui}>
       {/* Whoever asked for less motion gets fades, with nothing sliding or growing. */}
       <MotionConfig reducedMotion="user">
-      <div className={`app${menuOpen ? ' menu-open' : ''}${route.screen === 'terminal' ? ' terminal-open' : ''}`}>
+      <div className={`app${menuOpen ? ' menu-open' : ''}${route.screen === 'terminal' || route.screen === 'terminals' ? ' terminal-open' : ''}`}>
         {/* A button, as a link to #main would be a route. */}
         <button type="button" className="skip-link" onClick={() => content.current?.focus()}>Skip to the content</button>
         {menuOpen && <button type="button" className="menu-scrim" aria-label="Close the menu" onClick={() => setMenu(false)} />}
@@ -323,6 +324,7 @@ export default function App() {
                 {route.screen === 'work' && <Work id={route.id} />}
                 {route.screen === 'agents' && <Agents />}
                 {route.screen === 'terminal' && <AgentTerminal key={route.id} id={route.id} sid={route.sid} />}
+                {route.screen === 'terminals' && <Terminals />}
                 {route.screen === 'settings' && <Settings />}
                 {route.screen === 'account' && <Account />}
                 {route.screen === 'brain' && <BrainScreen asked={asked} />}

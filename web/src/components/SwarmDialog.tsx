@@ -20,6 +20,7 @@ export function SwarmDialog({ cardId, onClose }: { cardId: string; onClose: () =
     { title: '', brief: '', agent: '' },
   ])
   const [busy, setBusy] = useState(false)
+  const [shared, setShared] = useState(false)
   const formId = useId()
 
   if (!card) return null
@@ -34,7 +35,7 @@ export function SwarmDialog({ cardId, onClose }: { cardId: string; onClose: () =
     if (clean.length < 2) return
     setBusy(true)
     const split = await attempt(async () => {
-      await store.splitCard(card.id, clean.map((p) => ({ title: p.title, ...(p.brief.trim() ? { brief: p.brief } : {}), ...(p.agent.trim() ? { agent: p.agent } : {}) })))
+      await store.splitCard(card.id, clean.map((p) => ({ title: p.title, ...(p.brief.trim() ? { brief: p.brief } : {}), ...(p.agent.trim() ? { agent: p.agent } : {}) })), shared)
       return true
     })
     setBusy(false)
@@ -78,6 +79,7 @@ export function SwarmDialog({ cardId, onClose }: { cardId: string; onClose: () =
           </div>
         ))}
         <button type="button" className="button small swarm-add" onClick={add}><Plus size={14} aria-hidden="true" />Another part</button>
+        <label className="rule-check"><input id={`${formId}-shared`} type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> <span><b>Work in one shared tree</b><span className="faint">The parts see each other’s changes as they make them, in place of a branch each, and ship as one pull request per repo when every part is done. Each part’s changes run on the machines of the others before anyone reviews them. Needs agents on Claude Code.</span></span></label>
       </form>
     </Dialog>
   )

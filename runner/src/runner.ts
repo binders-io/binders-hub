@@ -1,6 +1,6 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Desk, framed, notAPerson, writeShim, type HookReply } from './desk.ts'
 import { canHold, Held, heldIn, type HeldMeta } from './held.ts'
+import { claudeSettingsFile, trustForClaude } from './claudeTrust.ts'
 import { reasonOf } from './network.ts'
 import { splitCommand, startable, stopTreeArgs, whereOnWindows } from './windows.ts'
 import { mcpServer, StreamReader } from './stream.ts'
@@ -18,7 +19,11 @@ import { behindBy, briefCheckout, briefDue, briefPrompt, briefSection, changesSi
 import type { BlastRadius, Effort } from '../../shared/changeSet.ts'
 import { runnerVersion, toolInfo, tools, type AgentTool } from '../../shared/agents.ts'
 import { plainText, Terminals, type Started } from './terminal.ts'
-import { briefMost, defaultRunner, type RunnerSettings } from '../../shared/work.ts'
+import { briefMost, defaultRunner, sameRepo, type RunnerSettings } from '../../shared/work.ts'
+import { claudeEndpointEnv, cleanEnv, endpointBase, envProblem, opencodeEndpoint, opencodeProvider } from '../../shared/agentEnv.ts'
+import { keptLocal, refusedInSharedTree } from '../../shared/sharedTree.ts'
+import { TreeCopy, type JoinAnswer, type TreeRepo } from './sharedTree.ts'
+import { cliVerb, runnerOnlyTools } from '../../shared/agentCli.ts'
 
 // The Binders runner: stays connected to the hub as one agent, so work reaches it within a second, and for each card
 // starts the agent's command line headless in the workspace, with Binders' MCP tools attached. It relays what the agent
@@ -36,10 +41,14 @@ const run = ((command: string, args: string[], options?: object) => {
   return exec(start.command, start.args, options)
 }) as typeof exec
 
-/** Claude Code's hooks for a run: what people write reaches it after each tool call, and at the end of its turn. */
-function hearingHooks(binders: string, live = false) {
+/**
+ * Claude Code's hooks for a run: what people write reaches it after each tool call, and at the end of its turn. In a
+ * part of a shared tree, the tree is kept before and after each tool call too.
+ */
+function hearingHooks(binders: string, live = false, shared = false) {
   const command = (which: string) => ({ type: 'command', command: `'${binders.replace(/'/g, `'\\''`)}' hook ${which}` })
   return JSON.stringify({ hooks: {
+    ...(shared ? { PreToolUse: [{ matcher: '*', hooks: [command('pre-tool')] }] } : {}),
     PostToolUse: [{ matcher: '*', hooks: [command('post-tool')] }],
     Stop: [{ hooks: [command('stop')] }],
     // With no stream to read, these are how a live run says who it is and what it's waiting on.
@@ -51,6 +60,9 @@ function hearingHooks(binders: string, live = false) {
     } : {}),
   } })
 }
+
+/** Claude Code's tools that write a file, by the file they name. */
+const writingTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 
 // The runner's files are never in the system's temp folder, which hardened machines lock down and agents' own sandboxes
 // may not reach. What the runner alone (or the agent's tool) reads goes in ~/.binders (BINDERS_HOME); what the agent
@@ -188,6 +200,18 @@ async function repoOf(dir: string) {
   return /^(?:https?:\/\/[^/]+\/|[\w.-]+@[^:]+:|ssh:\/\/[\w.-]+@[^/]+\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(origin)?.[1]
 }
 
+/**
+ * A repo's name in a shared tree: owner/name on GitHub, else the last two parts of its origin's address (another git
+ * host, or a folder), which every part's clone of it shares.
+ */
+async function treeRepoName(dir: string) {
+  const github = await repoOf(dir)
+  if (github) return github.toLowerCase()
+  const origin = await run('git', ['-C', dir, 'remote', 'get-url', 'origin']).then((r) => r.stdout.trim(), () => '')
+  const parts = origin.replace(/\.git\/?$/, '').split(/[/:\\]/).filter(Boolean)
+  return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}`.toLowerCase() : undefined
+}
+
 export type { RunnerSettings }
 
 /** The hub's token for a card's repo, for its run. */
@@ -205,6 +229,8 @@ interface CardJSON {
   id: string
   title: string
   stage: string
+  /** The branch its work starts from and its pull request goes to, where a repo has it (a release candidate, say). */
+  base?: string
   brief?: string
   done_when?: string
   holder?: string
@@ -222,6 +248,29 @@ interface CardJSON {
   conversation?: { at?: string; by: string; from_agent?: boolean; kind: string; text: string; to_me?: boolean }[]
   /** Cards it waits for, and how far each has got (review: its pull request is open, not merged yet). */
   waits_for?: { id: string; title?: string; stage?: string }[]
+  /** A part of a shared tree: the card it's a part of, and the parts working in the tree. */
+  shared_tree?: { id: string; title: string; parts: { id: string; title: string; stage: string; holder?: string }[] }
+}
+
+/** What the hub says when a part of a shared tree is done: whether this runner ships the tree, and what to ship it as. */
+/** A shared tree a person asked to ship again, for this runner to ship from the hub's plan. */
+interface ShipJobJSON {
+  kind: 'ship'
+  id: string
+  title: string
+}
+
+/** The most repos of a folder of them a card's worktree, or a shared tree, lays out. */
+export const reposMost = 64
+
+interface FinishJSON {
+  ship: boolean
+  waiting_for?: string[]
+  shipping?: string
+  parent?: { id: string; title: string; brief?: string; done_when?: string; base?: string }
+  parts?: { id: string; title: string; by?: string; summary?: string }[]
+  /** The hub's plan of one commit per part, for each repo on its base commit (a hub of 0.21.0 or newer sends it). */
+  plan?: Record<string, { base: string; commits: { part: string; title: string; message: string; files: { path: string; v: number; content?: string; deleted?: boolean; exec?: boolean }[] }[] }>
 }
 
 interface ChatJSON {
@@ -360,6 +409,20 @@ const diffMost = 4_000_000
  * What a card's worktree changes: everything against the commit its branch left the workspace at, committed or not,
  * new files too. Undefined when the folder isn't a git worktree.
  */
+/** Those of an object's keys it has. */
+function pick(from: Record<string, string>, keys: string[]) {
+  return Object.fromEntries(keys.filter((k) => k in from).map((k) => [k, from[k]]))
+}
+
+/**
+ * Whether the workspace on its command line was chosen for this run. A service's (it has --token-file) is only the folder
+ * it was set up from, so the agent's own “Where the code is” goes over it, as that setting says; one typed for a run is
+ * kept.
+ */
+export function workspaceChosen(values: { workspace?: string; 'token-file'?: string }) {
+  return !!values.workspace && !values['token-file']
+}
+
 export async function worktreeDiff(dir: string, workspace: string): Promise<{ branch: string; base: string; diff: string } | undefined> {
   const git = (args: string[], cwd = dir) => run('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 }).then((r) => r.stdout)
   const branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
@@ -629,7 +692,7 @@ export class Runner {
     const waiting = () => this.inboxes.get(card)?.length || undefined
     const result = await (async (): Promise<unknown> => {
       switch (verb) {
-        case 'card': return this.call('get_task', { id: card })
+        case 'card': return this.call('get_task', { id: args.id ? String(args.id) : card })
         case 'inbox': return this.takeInbox(card)
         case 'progress': {
           const of = Number(args.of)
@@ -656,13 +719,30 @@ export class Runner {
         case 'note-append': return this.call('append_to_note', { id: String(args.id ?? ''), text: words('should it add') }).then(() => 'Added.')
         case 'lesson': return this.call<CardJSON>('get_task', { id: card }).then((now) => this.call('add_repo_lesson', { repo: now.repo ?? '', lesson: words('is the lesson') })).then(() => 'Kept.')
         case 'hook': return this.heardHook(card, String(args.which ?? ''), args.payload as Record<string, unknown> | undefined, gone)
+        case 'lease': return this.call('lease', { id: card, name: words('do you want to take') })
+        case 'free': return this.call('lease', { id: card, name: words('do you want to free'), free: true })
         case 'term-new': return this.newAgentTerminal(card, args)
         case 'term-ls': return (await this.agentTerminals()).forCard(card).map((t) => ({ name: t.name, dir: t.dir, startedAt: t.startedAt }))
         case 'term-read': return (await this.agentTerminals()).readFor(card, String(args.name ?? ''), Number(args.lines) || 100)
         case 'term-send': await (await this.agentTerminals()).typeFor(card, String(args.name ?? ''), words('should it type')); return 'Typed.'
         case 'term-kill': await (await this.agentTerminals()).killFor(card, String(args.name ?? '')); return 'Stopped.'
         case 'term-wait': return (await this.agentTerminals()).waitFor(card, String(args.name ?? ''), args.output ? String(args.output) : undefined, Math.min(600, Number(args.seconds) || 180))
-        default: throw new Error(`binders has no ${verb.replace(/^term-/, 'term ')}: see binders help.`)
+        // Any other of Binders' tools: by its verb (shared/agentCli.ts), the run's card filled in where the verb
+        // takes one, or by name with `binders call`. The tools that keep the runner's own work aren't an agent's.
+        case 'call': {
+          const tool = String(args.tool ?? '')
+          if (!/^[a-z_]+$/.test(tool)) throw new Error('binders call TOOL JSON: name one of Binders’ tools (binders help lists what each command calls).')
+          if (runnerOnlyTools.includes(tool)) throw new Error(`${tool} is the runner’s own: it keeps your runs, its shared trees and its tokens.`)
+          const fields = args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields) ? args.fields as Record<string, unknown> : {}
+          return this.call(tool, fields)
+        }
+        default: {
+          const entry = cliVerb(verb)
+          if (!entry || entry.own) throw new Error(`binders has no ${verb.replace(/^term-/, 'term ')}: see binders help.`)
+          const fields = { ...args }
+          if (entry.card && fields[entry.card] === undefined) fields[entry.card] = card
+          return this.call(entry.tool, fields)
+        }
       }
     })()
     return { result, waiting: verb === 'inbox' || verb === 'hook' ? undefined : waiting() }
@@ -723,6 +803,10 @@ export class Runner {
   private async heardHook(card: string, which: string, payload?: Record<string, unknown>, gone?: AbortSignal): Promise<HookReply> {
     const live = this.liveRuns.get(card)
     live?.heard()
+    // A shared tree's step, before and after each tool call: kept, with what the agent should know of it.
+    const tree = this.trees.get(card)
+    const step = tree && (which === 'pre-tool' || which === 'post-tool') ? await this.treeStep(tree, which, payload) : undefined
+    if (which === 'pre-tool') return step ?? {}
     if (live && which === 'session-start' && typeof payload?.session_id === 'string') live.reader.line(JSON.stringify({ type: 'system', subtype: 'init', session_id: payload.session_id }))
     if (live && which === 'permission') return this.permissionFromCard(card, live, payload, gone)
     if (live && which === 'stop') live.turns = (live.turns ?? 0) + 1
@@ -741,7 +825,10 @@ export class Runner {
     const fromAgent = this.inboxes.get(card)?.some((m) => m.by.endsWith(notAPerson))
     const asking = fromAgent && (which === 'post-tool' || which === 'stop') ? await this.call<CardJSON>('get_task', { id: card }).then((now) => now.stage === 'blocked' || !!now.needs_you, () => true) : false
     const messages = which === 'post-tool' || which === 'stop' ? this.takeInbox(card, asking) : []
-    if (which === 'post-tool') return messages.length ? { context: framed(messages) } : {}
+    if (which === 'post-tool') {
+      const said = [step?.context, messages.length ? framed(messages) : ''].filter(Boolean).join('\n\n')
+      return said ? { context: said } : {}
+    }
     if (which !== 'stop') return {}
     if (messages.length) return { block: framed(messages) }
     if (!live) return {}
@@ -755,6 +842,35 @@ export class Runner {
     live.nudged = true
     return { block: 'Your Binders card isn’t finished. If it’s done, say so with `binders done` (or complete_task); if you need a person, `binders ask` (or ask); if you can’t do it, `binders release` (or release_task).' }
   }
+  /**
+   * Before and after each tool call in a shared tree: slips refused (git that would undo or send the tree, a file another
+   * part changes for all), the tree synced, and what came of it for the agent. A hub that's slow or away doesn't hold
+   * the agent up: the tree catches up at its next step.
+   */
+  private async treeStep(tree: TreeCopy, which: string, payload?: Record<string, unknown>): Promise<HookReply> {
+    const tool = typeof payload?.tool_name === 'string' ? payload.tool_name : ''
+    const input = (payload?.tool_input ?? {}) as Record<string, unknown>
+    const file = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : undefined
+    if (which === 'pre-tool') {
+      const refused = tool === 'Bash' && typeof input.command === 'string' ? refusedInSharedTree(input.command) : undefined
+      if (refused) return { deny: refused }
+      // Finishing ships the tree once every part is: not while a change here hasn't reached it.
+      const finishing = tool.endsWith('complete_task') || (tool === 'Bash' && typeof input.command === 'string' && /(^|[;&|]\s*)binders\s+done\b/.test(input.command))
+      if (finishing) {
+        const unfinished = await tree.unfinished()
+        if (unfinished) return { deny: unfinished }
+      }
+      const owner = file && writingTools.has(tool) ? tree.ownerOf(file) : undefined
+      if (owner) return { deny: `${basename(file!)} is changed for the whole tree by part “${owner}”: ask its agent for what you need in it (binders message, or message_agent).` }
+    }
+    await Promise.race([
+      tree.sync().catch((error: Error) => this.log(`Couldn’t sync a shared tree: ${error.message}`)),
+      new Promise((done) => setTimeout(done, 8000).unref()),
+    ])
+    const context = tree.context(which === 'pre-tool' ? file : undefined)
+    return context ? { context } : {}
+  }
+
   /** Terminals, for an agent's own: there in any runner, linked to the hub only in one that's staying. */
   private async agentTerminals() {
     if (!this.terminals) {
@@ -912,7 +1028,7 @@ export class Runner {
   /** What the runner tells the hub of itself: its version, how many cards it takes, and an enterprise MCP config. */
   private profile(parallel: number) {
     this.parallel = parallel
-    return { version: runnerVersion, parallel, id: this.id, ...(this.enterpriseMcp ? { enterprise_mcp: true } : {}), ...(this.bypassOff ? { bypass_off: true } : {}) }
+    return { version: runnerVersion, parallel, id: this.id, platform: process.platform, ...(this.enterpriseMcp ? { enterprise_mcp: true } : {}), ...(this.bypassOff ? { bypass_off: true } : {}) }
   }
 
   /** An enterprise MCP config found (its file, or Claude Code refusing Binders' server): said once, here and to the hub. */
@@ -1064,12 +1180,12 @@ export class Runner {
         await Promise.race(all.flatMap((m) => [...m.values()]))
         continue
       }
-      let found: CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | string
+      let found: CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string
       try {
-        found = await this.call<CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | string>('wait_for_work', {
+        found = await this.call<CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string>('wait_for_work', {
           runner_id: this.id,
           timeout_seconds: this.options.waitSeconds ?? (all.some((m) => m.size) ? 20 : 50),
-          chats: takeChats, debriefs: takeDebriefs, challenges: takeChallenges, replies: takeReplies, briefs: takeBriefs, cards: takeCards,
+          chats: takeChats, debriefs: takeDebriefs, challenges: takeChallenges, replies: takeReplies, briefs: takeBriefs, cards: takeCards, ships: takeBriefs,
           busy: [...all.flatMap((m) => [...m.keys()]), ...[...replying.keys()].map((key) => key.slice('replies:'.length))],
         })
       } catch (error) {
@@ -1080,11 +1196,12 @@ export class Runner {
       }
       if (typeof found === 'string') continue
       const kind = 'kind' in found ? found.kind : 'card'
-      const key = kind === 'debrief' || kind === 'challenge' || kind === 'replies' || kind === 'brief' ? `${kind}:${found.id}` : found.id
-      const into = kind === 'chat' ? chats : kind === 'debrief' ? debriefs : kind === 'challenge' ? challenges : kind === 'replies' ? replying : kind === 'brief' ? briefing : cards
+      const key = kind === 'debrief' || kind === 'challenge' || kind === 'replies' || kind === 'brief' || kind === 'ship' ? `${kind}:${found.id}` : found.id
+      // A shared tree shipped again goes beside the briefs: one at a time, and quick.
+      const into = kind === 'chat' ? chats : kind === 'debrief' ? debriefs : kind === 'challenge' ? challenges : kind === 'replies' ? replying : kind === 'brief' || kind === 'ship' ? briefing : cards
       const task = (kind === 'chat' ? this.chat(found as ChatJSON) : kind === 'debrief' ? this.debrief(found as DebriefJSON)
         : kind === 'challenge' ? this.challenge(found as ChallengeJSON) : kind === 'replies' ? this.replies(found as RepliesJSON)
-          : kind === 'brief' ? this.brief(found as BriefJSON) : this.work(found as CardJSON))
+          : kind === 'brief' ? this.brief(found as BriefJSON) : kind === 'ship' ? this.shipAgain(found as ShipJobJSON) : this.work(found as CardJSON))
         .catch((error) => this.log(`Something went wrong with ${key}: ${(error as Error).message}`))
         .finally(() => { into.delete(key) })
       into.set(key, task)
@@ -1256,6 +1373,11 @@ export class Runner {
     const settings = await this.settings()
     this.running++
     let left = false
+    // A part of a shared tree: the runner before this one had its tree in memory, so this one lays it out again from the
+    // worktrees and the state its copy kept (the work in them stays), or the part would be given back as if it had none.
+    if (card.shared_tree && !this.trees.has(card.id)) {
+      await this.sharedTreeFor(card).catch((error: Error) => this.log(`“${card.title}”: couldn’t lay out its shared tree again: ${error.message}`))
+    }
     const github = await this.repoAccess(card.id, card.title, holder.meta.dir, holder.meta.github)
     try {
       if (github.refused) {
@@ -1327,7 +1449,7 @@ export class Runner {
   private async workTaken(card: CardJSON, settings: RunnerSettings, tool: ReturnType<typeof toolInfo>) {
     let dir: string
     try {
-      dir = await this.directoryFor(card, settings)
+      dir = card.shared_tree ? await this.sharedTreeFor(card) : await this.directoryFor(card, settings)
     } catch (error) {
       // What git said (fatal: …), not just the command that failed.
       const lines = String((error as Error).message).split('\n').map((l) => l.trim()).filter(Boolean)
@@ -1362,8 +1484,17 @@ export class Runner {
     // and the same session carries on with what they wrote.
     let next = prompt
     let resume = !!card.resume
-    // In a worktree of its own, what the card changes so far goes to the hub now and then, for its Change Set.
-    const own = dir !== this.options.workspace
+    // A part of a shared tree: Claude Code's hooks keep the tree between its steps, and the runner ships it at the end.
+    const shared = !!card.shared_tree && this.trees.has(card.id)
+    if (card.shared_tree && (!shared || settings.tool !== 'claude')) {
+      const why = settings.tool !== 'claude' ? `A part of a shared tree needs Claude Code, whose hooks keep the tree, and this agent runs ${tool.name}.` : 'Its shared tree couldn’t be laid out on this machine.'
+      await this.giveBack(card.id, why, true)
+      this.log(`Put “${card.title}” back: ${why}`)
+      return
+    }
+    // In a worktree of its own, what the card changes so far goes to the hub now and then, for its Change Set. A shared
+    // tree's copy is everyone's work, not this card's: its pull requests are the tree's Change Set.
+    const own = dir !== this.options.workspace && !shared
     let diffSent = Date.now()
     let adopt = how.adopt
     // Started again once after its machine restarted under it, not for ever.
@@ -1382,7 +1513,7 @@ export class Runner {
       let passedOn = 0
       let waitingSince: number | undefined
       // Hears people while it works: with the binders command, or Claude Code's hooks, in a run that has them.
-      const hears = !!settings.cli || (!!settings.held && (settings.tool === 'claude' || !!settings.live) && canHold())
+      const hears = shared || !!settings.cli || (!!settings.held && (settings.tool === 'claude' || !!settings.live) && canHold())
       let ran: Awaited<ReturnType<Runner['run']>>
       try {
         ran = await this.run(settings, card.id, next, dir, { ...githubEnv, BINDERS_CARD: card.id, BINDERS_RESUME: resume ? '1' : '' }, settings.timeoutMinutes,
@@ -1426,7 +1557,7 @@ export class Runner {
               }
             }
           }).catch(() => {})
-        }, { held: !!settings.held, adopt, before, github: how.github, card: card.id, cli: !!settings.cli, hooks: hears && settings.tool === 'claude', live: !!settings.live && !!settings.held && reports && canHold() && (settings.tool === 'claude' || settings.tool === 'custom') })
+        }, { held: !!settings.held, adopt, before, github: how.github, card: card.id, cli: !!settings.cli, hooks: hears && settings.tool === 'claude', shared, live: !!settings.live && !!settings.held && reports && canHold() && (settings.tool === 'claude' || settings.tool === 'custom') })
       } catch (error) {
         // It couldn't start (the tool isn't there, say): the card goes back on the board with why.
         await this.giveBack(card.id, (error as Error).message, true)
@@ -1463,6 +1594,7 @@ export class Runner {
       }
       if (!steer || this.stopped) {
         await this.settle(card, ran, settings, dir, githubEnv)
+        if (shared && !this.stopped) await this.afterPart(card, githubEnv)
         return
       }
       resume = true
@@ -1913,9 +2045,10 @@ export class Runner {
     return again
   }
 
-  private async run(settings: RunnerSettings, key: string, prompt: string, dir: string, env: Record<string, string>, minutes: number, tick: (reader: StreamReader, stop: (why: string) => void) => void, how: { held?: boolean; adopt?: Held; before?: number; github?: string; card?: string; cli?: boolean; hooks?: boolean; live?: boolean } = {}) {
+  private async run(settings: RunnerSettings, key: string, prompt: string, dir: string, env: Record<string, string>, minutes: number, tick: (reader: StreamReader, stop: (why: string) => void) => void, how: { held?: boolean; adopt?: Held; before?: number; github?: string; card?: string; cli?: boolean; hooks?: boolean; live?: boolean; shared?: boolean } = {}) {
     const reader = new StreamReader()
     const config = how.adopt || how.cli ? { path: how.adopt?.meta.config, env: {} as Record<string, string>, quiet: undefined } : await this.mcpConfig(settings)
+    if (settings.tool === 'opencode') await this.learnOpencode()
     // The agent's binders command, in a run that has it, and its secret for the card it's on.
     const live = how.live || !!how.adopt?.meta.live
     const wantsDesk = !!how.card && (!!how.cli || !!how.hooks || live || !!how.adopt?.meta.desk)
@@ -1951,8 +2084,8 @@ export class Runner {
     try {
       const hooks = how.hooks || live ? join(this.agentBin, 'binders') : undefined
       const built = how.adopt ? undefined : live && settings.tool === 'claude'
-        ? this.liveCommand(settings, key, dir, config.path, prompt, config.quiet, hooks!, how.cli)
-        : this.commandFor(settings, key, dir, config.path, prompt, config.quiet, { hooks, cli: how.cli })
+        ? this.liveCommand(settings, key, dir, config.path, prompt, config.quiet, hooks!, how.cli, how.shared)
+        : this.commandFor(settings, key, dir, config.path, prompt, config.quiet, { hooks, cli: how.cli, shared: how.shared })
       const { args, shell, env: extra } = built ?? { args: [] as string[], shell: false, env: {} as Record<string, string> }
       let command = built?.command ?? ''
       if (built && !shell) {
@@ -1964,7 +2097,11 @@ export class Runner {
           if (dshTooOld(version)) throw new Error(`DeepSeek Harness ${version} on this machine is too old: Binders needs ${dshOldest} or newer. Update it with: npm install -g @deepseek-ai/dsh@latest`)
         }
       }
-      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...extra, ...config.env, ...env, ...deskEnv, BINDERS_URL: this.options.hubUrl, BINDERS_TOKEN: this.options.token }
+      await this.checkEndpoint(settings)
+      const own = await this.settingsEnv(settings)
+      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...own, ...extra, ...config.env, ...env, ...deskEnv, BINDERS_URL: this.options.hubUrl, BINDERS_TOKEN: this.options.token }
+      // On a model server of the machine's, the person's own Anthropic key isn't sent there.
+      if (own.ANTHROPIC_BASE_URL) delete childEnv.ANTHROPIC_API_KEY
       // Speaking through its runner, it has no need of the token, and nothing it runs can read it.
       if (how.cli) delete childEnv.BINDERS_TOKEN
       if (how.card) {
@@ -1975,6 +2112,10 @@ export class Runner {
       }
       let holder = how.adopt
       if (!holder && how.held && canHold()) {
+        // Claude Code on a screen no one watches would wait at its "Do you trust this folder?" question until stopped as stuck.
+        if (live && settings.tool === 'claude') {
+          await trustForClaude(claudeSettingsFile(childEnv), this.worktreesRoot(), dir).catch((error: Error) => this.log(`Couldn’t mark ${dir} trusted for Claude Code, so it may ask whether to trust it: ${error.message}`))
+        }
         const meta: HeldMeta = { kind: 'card', key, dir, tool: settings.tool, startedAt: new Date().toISOString(), config: config.path, github: how.github, before: how.before, ...(deskSecret ? { desk: deskSecret } : {}), ...(live ? { live: true } : {}) }
         holder = await Held.start(this.heldRoot(), randomBytes(4).toString('hex'), { argv: shell ? ['/bin/sh', '-c', [command, ...args].join(' ')] : [command, ...args], cwd: dir, env: live ? { ...childEnv, TERM: 'xterm-256color', COLORTERM: 'truecolor' } : childEnv, mode: live ? 'pty' : 'pipe', cols: 120, rows: 40, meta })
           .catch((error) => {
@@ -2267,11 +2408,24 @@ export class Runner {
       await git(['add', '-A'])
       await git(['commit', '-q', '-m', `${card.title}\n\n${short(summary, 1500)}\n\nbinders-card: ${card.id}`])
     }
-    const base = (await git(['rev-parse', '--abbrev-ref', 'origin/HEAD']).catch(() => 'origin/main')).replace(/^origin\//, '') || 'main'
+    const main = (await git(['rev-parse', '--abbrev-ref', 'origin/HEAD']).catch(() => 'origin/main')).replace(/^origin\//, '') || 'main'
+    const base = card.base && await git(['rev-parse', '--verify', '-q', `refs/remotes/origin/${card.base}`]).then(() => true, () => false) ? card.base : main
     const ahead = Number(await git(['rev-list', '--count', `origin/${base}..HEAD`]).catch(() => '0')) || 0
     if (!ahead) return {}
+    return this.sendBranch(dir, repo, branch, card.title, `${summary.trim()}\n\nbinders-card: ${card.id}`, env, false, card.base)
+  }
+
+  /**
+   * A branch pushed with the card's own token, and its pull request opened against the default branch, or the open one
+   * for that branch found. `force`: the branch is the runner's own to replace (a shared tree shipped again).
+   */
+  private async sendBranch(dir: string, repo: string | undefined, branch: string, title: string, body: string, env: Record<string, string>, force = false, target?: string): Promise<{ url?: string; failed?: string }> {
+    const git = (args: string[]) => run('git', ['-C', dir, ...args], { env: { ...process.env, ...env } }).then((r) => r.stdout.trim())
+    // To the branch the card's work goes to (a release candidate) when the repo has it, else its default branch.
+    const main = (await git(['rev-parse', '--abbrev-ref', 'origin/HEAD']).catch(() => 'origin/main')).replace(/^origin\//, '') || 'main'
+    const base = target && await git(['rev-parse', '--verify', '-q', `refs/remotes/origin/${target}`]).then(() => true, () => false) ? target : main
     try {
-      await git(['push', '-q', '-u', 'origin', `HEAD:refs/heads/${branch}`])
+      await git(['push', '-q', ...(force ? ['-f'] : []), '-u', 'origin', `HEAD:refs/heads/${branch}`])
     } catch (error) {
       return { failed: `git push said: ${short((error as { stderr?: string }).stderr || (error as Error).message, 400)}` }
     }
@@ -2284,10 +2438,10 @@ export class Runner {
     const owner = repo.split('/')[0]
     const open = await fetch(`${api}/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`, { headers }).then((r) => r.ok ? r.json() as Promise<{ html_url: string }[]> : []).catch(() => [] as { html_url: string }[])
     if (open[0]?.html_url) return { url: open[0].html_url }
-    const made = await fetch(`${api}/repos/${repo}/pulls`, { method: 'POST', headers, body: JSON.stringify({ title: card.title, head: branch, base, body: `${summary.trim()}\n\nbinders-card: ${card.id}` }) })
-    const body = await made.json().catch(() => ({})) as { html_url?: string; message?: string; errors?: { message?: string }[] }
-    if (!made.ok || !body.html_url) return { failed: `GitHub didn’t open the pull request: ${body.errors?.[0]?.message ?? body.message ?? made.status}.` }
-    return { url: body.html_url }
+    const made = await fetch(`${api}/repos/${repo}/pulls`, { method: 'POST', headers, body: JSON.stringify({ title, head: branch, base, body }) })
+    const said = await made.json().catch(() => ({})) as { html_url?: string; message?: string; errors?: { message?: string }[] }
+    if (!made.ok || !said.html_url) return { failed: `GitHub didn’t open the pull request: ${said.errors?.[0]?.message ?? said.message ?? made.status}.` }
+    return { url: said.html_url }
   }
 
   private async settle(card: CardJSON, ran: { exit: { code: number | null }; errors: string; output: string; timedOut: boolean; idle: boolean; idleMinutes: number; reader: StreamReader }, settings: RunnerSettings, dir = this.options.workspace, githubEnv: Record<string, string> = {}) {
@@ -2335,7 +2489,8 @@ export class Runner {
       const summary = [reply ?? ran.reader.summary.reply ?? lastWords(ran.output) ?? 'Done.', ...(done.length ? ['', 'Binders actions taken for it:', ...done.map((d) => `- ${d}`)] : [])].join('\n')
       // Its changes, shipped as an agent with Binders' tools would: committed on the card's branch, pushed, and its
       // pull request opened, so the card goes to review and the pull request into its change set, never straight to done.
-      const shipped = await this.ship(card, dir, githubEnv, reply ?? ran.reader.summary.reply ?? '').catch((error) => ({ url: undefined, failed: (error as Error).message }))
+      // A part of a shared tree ships with the others, when they're all done (afterPart).
+      const shipped: { url?: string; failed?: string } = this.trees.has(card.id) ? {} : await this.ship(card, dir, githubEnv, reply ?? ran.reader.summary.reply ?? '').catch((error) => ({ url: undefined, failed: (error as Error).message }))
       if (shipped.failed) {
         await this.call('ask', { id: card.id, question: short(`The work is done in its worktree (${dir}), but the runner couldn’t send it: ${shipped.failed} Fix that, or push it and open its pull request by hand, then answer here.`, 3000) }).catch(() => {})
         this.log(`“${card.title}” waits for a person: couldn’t send its work: ${shipped.failed}`)
@@ -2394,7 +2549,10 @@ export class Runner {
     return folder
   }
 
-  /** The repos directly inside a folder that isn't one itself, by folder name (at most a dozen). */
+  /**
+   * The repos directly inside a folder that isn't one itself, by folder name: all of them, up to `reposMost`. A dozen
+   * left the rest of a larger workspace out of every card's worktree, and its agent couldn't work in them.
+   */
   private async reposIn(folder: string) {
     const entries = await readdir(folder, { withFileTypes: true }).catch(() => [])
     const repos: string[] = []
@@ -2402,13 +2560,13 @@ export class Runner {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       const isRepo = await run('git', ['-C', join(folder, entry.name), 'rev-parse', '--show-toplevel']).then((r) => r.stdout.trim(), () => '')
       if (isRepo && (await realpath(isRepo)) === (await realpath(join(folder, entry.name)))) repos.push(entry.name)
-      if (repos.length >= 12) break
+      if (repos.length >= reposMost) break
     }
     return repos
   }
 
   /** The card's worktree of one repo, at `dir` unless its branch is already checked out elsewhere. */
-  private async makeWorktree(card: CardJSON, repo: string, wanted: string) {
+  private async makeWorktree(card: CardJSON, repo: string, wanted: string, from?: string) {
     let dir = wanted
     const branch = `binders/${card.id}`
     const made = this.worktreeQueue.then(async () => {
@@ -2421,11 +2579,19 @@ export class Runner {
         dir = held
         return
       }
+      // Something already where its worktree goes, which git won't add a worktree over: carried on in when it's the
+      // card's own work, else set aside.
+      if (await this.takeOverFolder(card, repo, wanted)) return
       await mkdir(join(wanted, '..'), { recursive: true })
       const exists = await run('git', ['-C', repo, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`]).then(() => true, () => false)
       if (exists) {
         // Its branch, with what was done on it so far, in a fresh folder.
         await run('git', ['-C', repo, 'worktree', 'add', dir, branch])
+        return
+      }
+      // A part of a shared tree starts from the tree's commit, whatever its default branch has had since.
+      if (from) {
+        await run('git', ['-C', repo, 'worktree', 'add', '-b', branch, dir, from])
         return
       }
       // From the default branch as the remote has it, so each card's branch (and its pull request) starts from main,
@@ -2434,6 +2600,8 @@ export class Runner {
       // first merges).
       await run('git', ['-C', repo, 'fetch', '-q', 'origin']).catch(() => undefined)
       let start = await run('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'origin/HEAD']).then((r) => r.stdout.trim(), () => '')
+      // The card's branch to start from (a release candidate), when this repo has it.
+      if (card.base && await run('git', ['-C', repo, 'rev-parse', '--verify', '-q', `refs/remotes/origin/${card.base}`]).then(() => true, () => false)) start = `origin/${card.base}`
       for (const before of (card.waits_for ?? []).filter((w) => w.stage === 'review').reverse()) {
         const theirs = `binders/${before.id}`
         if (await run('git', ['-C', repo, 'rev-parse', '--verify', '-q', `refs/heads/${theirs}`]).then(() => true, () => false)) {
@@ -2448,6 +2616,47 @@ export class Runner {
     await made
     await carryClaudeSettings([repo, this.options.workspace], dir).catch(() => false)
     return dir
+  }
+
+  /**
+   * What's already in the folder a card's worktree of a repo goes in, which is the card's alone. A checkout of that repo
+   * on a branch of its own is the card's work, as its agent left it: its worktree switched to a branch it named (its pull
+   * request's), or a clone it made itself when the runner's folder left that repo out. True: it carries on there.
+   * Anything else (a checkout on the default branch or the card's target, which its work must never be pushed to as
+   * though it were its own; another repo; files git no longer knows) is set aside next to it, kept, so a fresh worktree
+   * can be made. Nothing there, or an empty folder, which git fills: false.
+   */
+  private async takeOverFolder(card: CardJSON, repo: string, wanted: string) {
+    if (!(await readdir(wanted).catch(() => [])).length) return false
+    const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]).then((r) => r.stdout.trim(), () => '')
+    const real = (path: string) => realpath(path).catch(() => path)
+    const [top, branch] = (await git(wanted, ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'])).split('\n')
+    let why = 'isn’t a checkout git knows'
+    let worktree = false
+    if (top && (await real(top)) === (await real(wanted))) {
+      const common = async (dir: string) => real(resolve(dir, await git(dir, ['rev-parse', '--git-common-dir'])))
+      const [mine, theirs] = await Promise.all([git(wanted, ['remote', 'get-url', 'origin']), git(repo, ['remote', 'get-url', 'origin'])])
+      const github = await repoOf(wanted)
+      worktree = (await common(wanted)) === (await common(repo))
+      const same = worktree || (!!mine && (mine === theirs || (await real(mine)) === (await real(repo)) || (!!github && github === (await repoOf(repo)))))
+      const main = (await git(repo, ['rev-parse', '--abbrev-ref', 'origin/HEAD'])).replace(/^origin\//, '') || 'main'
+      if (!same) why = `is a checkout of another repo (${mine || 'no origin'})`
+      else if (!branch || branch === 'HEAD') why = 'is a checkout on no branch'
+      else if (branch === main || branch === card.base) why = `is a checkout on ${branch}, which isn’t the card’s own`
+      else {
+        if (branch !== `binders/${card.id}`) this.log(`“${card.title}” carries on in ${wanted}, on ${branch} as its agent left it.`)
+        return true
+      }
+    }
+    const aside = `${wanted}.set-aside-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}`
+    // A worktree of the repo is moved as git does it, so it's still one, with anything committed on no branch; anything
+    // else is moved as it is.
+    if (!worktree || !(await run('git', ['-C', repo, 'worktree', 'move', wanted, aside]).then(() => true, () => false))) {
+      await rename(wanted, aside)
+      await run('git', ['-C', repo, 'worktree', 'prune']).catch(() => undefined)
+    }
+    this.log(`“${card.title}”: ${wanted} ${why}, so it was set aside as ${aside} for a fresh worktree.`)
+    return false
   }
 
   /** The folder of the worktree that has a branch checked out, if one does. */
@@ -2468,6 +2677,261 @@ export class Runner {
 
   private worktreeQueue: Promise<void> = Promise.resolve()
 
+  /** Each part's copy of its shared tree, while its card is worked on here. */
+  private trees = new Map<string, TreeCopy>()
+
+  /**
+   * A part of a shared tree's folder: a worktree of each repo at the tree's commit, laid out as the workspace is, with the
+   * tree's files laid over it. The first part to start says each repo's commit: its default branch as it is then.
+   */
+  private async sharedTreeFor(card: CardJSON) {
+    const workspace = this.options.workspace
+    const root = this.worktreesRoot()
+    const top = await run('git', ['rev-parse', '--show-toplevel'], { cwd: workspace }).then((r) => r.stdout.trim(), () => '')
+    const layout: { repo: string; source: string; rel: string }[] = []
+    let folder: string
+    let inside = ''
+    if (top) {
+      const [realTop, realWorkspace] = await Promise.all([realpath(top), realpath(workspace)])
+      inside = realWorkspace.slice(realTop.length).replace(/^\//, '')
+      const name = await treeRepoName(realTop)
+      if (name) layout.push({ repo: name, source: realTop, rel: '' })
+      folder = join(root, `${basename(realTop)}-${card.id}`)
+    } else {
+      folder = join(root, `${basename(workspace)}-${card.id}`)
+      for (const name of await this.reposIn(workspace)) {
+        const repo = await treeRepoName(join(workspace, name))
+        if (repo) layout.push({ repo, source: join(workspace, name), rel: name })
+      }
+    }
+    if (!layout.length) throw new Error('A shared tree needs a repo with an origin to work in, and this machine’s workspace has none.')
+    const offered: Record<string, string> = {}
+    for (const place of layout) {
+      await run('git', ['-C', place.source, 'fetch', '-q', 'origin']).catch(() => undefined)
+      // The tree starts from the card's branch (a release candidate) where the repo has it, else its default branch.
+      const head = (card.base ? await run('git', ['-C', place.source, 'rev-parse', '--verify', '-q', `refs/remotes/origin/${card.base}`]).then((r) => r.stdout.trim(), () => '') : '')
+        || await run('git', ['-C', place.source, 'rev-parse', 'origin/HEAD']).then((r) => r.stdout.trim(), () => '')
+      if (head) offered[place.repo] = head
+    }
+    const joined = await this.call<JoinAnswer>('join_shared_tree', { id: card.id, bases: offered })
+    const repos: TreeRepo[] = []
+    for (const place of layout) {
+      const base = joined.bases[place.repo]
+      if (!base) continue
+      // A commit this clone hasn't fetched: a part elsewhere started before a push here.
+      if (!(await run('git', ['-C', place.source, 'cat-file', '-e', `${base}^{commit}`]).then(() => true, () => false))) await run('git', ['-C', place.source, 'fetch', '-q', 'origin', base]).catch(() => undefined)
+      const dir = await this.makeWorktree(card, place.source, place.rel ? join(folder, place.rel) : folder, base)
+      repos.push({ repo: place.repo, dir, base })
+    }
+    if (!repos.length) throw new Error('None of its shared tree’s repos is on this machine.')
+    // One repo: its worktree is the copy (where it is, if it was made before).
+    if (!top) await mkdir(folder, { recursive: true })
+    else folder = repos[0].dir
+    const missing = Object.keys(joined.bases).filter((r) => !repos.some((x) => x.repo === r))
+    if (missing.length) this.log(`“${card.title}”: its shared tree has ${missing.join(', ')} too, which this machine hasn’t: their files stay with the parts that have them.`)
+    const tree = new TreeCopy(<T,>(name: string, args: Record<string, unknown>) => this.call<T>(name, args), card.id, folder, repos, (line) => this.log(`“${card.title}”: ${line}`))
+    await tree.start(joined)
+    this.trees.set(card.id, tree)
+    this.log(`“${card.title}”: its shared tree of ${repos.map((r) => r.repo).join(', ')}, in ${folder}`)
+    return inside ? join(folder, inside) : folder
+  }
+
+  /** A part of a shared tree after its run: its last changes in and, when it was the last part, the tree shipped. */
+  private async afterPart(card: CardJSON, githubEnv: Record<string, string>) {
+    const tree = this.trees.get(card.id)
+    if (!tree) return
+    const unfinished = await tree.unfinished()
+    const now = await this.call<CardJSON>('get_task', { id: card.id }).catch(() => undefined)
+    // Not done: waiting on a person, or given back. Its copy stays for when it carries on here.
+    if (now?.stage !== 'done') return
+    // Done, but its last changes didn't reach the hub: finishing would ship the tree without them. Said on the card, and
+    // its copy kept here, for a person to see why and start the part again.
+    if (unfinished) {
+      this.log(`“${card.title}”: not finishing its part of the shared tree: ${unfinished}`)
+      await this.call('comment_task', { id: card.id, text: `Its runner didn’t finish this part in the shared tree, so the tree won’t ship yet. ${unfinished.replace(/^Not yet: /, '')} Once that’s fixed, move the part back to Ready and its runner sends them.` }).catch(() => undefined)
+      return
+    }
+    this.trees.delete(card.id)
+    const plan = await this.call<FinishJSON>('finish_shared_part', { id: card.id }).catch((error: Error) => {
+      this.log(`“${card.title}”: couldn’t finish its part of the shared tree: ${error.message}`)
+      return undefined
+    })
+    if (!plan?.ship || !plan.parent) {
+      if (plan?.waiting_for?.length) this.log(`“${card.title}” is done; its shared tree waits for ${plan.waiting_for.map((t) => `“${t}”`).join(', ')}.`)
+      return
+    }
+    const shipped = await this.shipTree(tree, plan, githubEnv, { id: card.id, title: card.title }).catch((error: Error) => ({ pulls: [] as string[], pushed: [] as string[], failed: error.message }))
+    const failed = shipped.failed ?? (shipped.pulls.length ? undefined : shipped.pushed.length
+      ? `its branch binders/${plan.parent.id} is pushed to ${shipped.pushed.join(', ')}, which isn’t on GitHub, so its pull request is for a person to open.`
+      : 'no part changed any file, so there was nothing to ship.')
+    await this.call('ship_shared_tree', { id: card.id, ...(failed ? { failed } : { pull_requests: shipped.pulls }) }).catch((error: Error) => this.log(`Couldn’t tell the hub how the shared tree shipped: ${error.message}`))
+    this.log(failed ? `“${plan.parent.title}”: couldn’t ship its shared tree: ${failed}` : `Shipped “${plan.parent.title}”: ${shipped.pulls.join(', ')}`)
+  }
+
+  /**
+   * A whole shared tree committed and sent, from this part's copy (the last part's, with everyone's work in it): in each
+   * repo the tree changed, a branch for the card the parts came from, pushed, and its pull request opened.
+   */
+  private async shipTree(tree: TreeCopy | undefined, plan: FinishJSON, env: Record<string, string>, part?: { id: string; title: string }): Promise<{ pulls: string[]; pushed: string[]; failed?: string }> {
+    const parent = plan.parent!
+    const branch = `binders/${parent.id}`
+    const parts = (plan.parts ?? []).map((p) => `- ${p.title}${p.by ? ` (${p.by})` : ''}: ${short(p.summary ?? 'done', 600)}`)
+    const body = [`Worked in one shared tree, in ${plan.parts?.length ?? 0} parts:`, ...parts, '', `binders-card: ${parent.id}`].join('\n')
+    const pulls: string[] = []
+    const pushed: string[] = []
+    // The hub's plan: one commit per part, made in a worktree of its own at each repo's base commit.
+    if (plan.plan) return this.shipPlan(plan, branch, body, env, tree, part)
+    if (!tree) return { pulls, pushed, failed: 'the hub sent no plan, and this machine has no copy of the tree' }
+    for (const repo of tree.repos) {
+      const git = (args: string[]) => run('git', ['-C', repo.dir, ...args], { env: { ...process.env, ...env } }).then((r) => r.stdout)
+      const changed = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])).split('\0').filter((l) => l.length > 3).map((l) => l.slice(3)).filter((p) => !keptLocal(p))
+      if (!changed.length) continue
+      await git(['checkout', '-q', '-B', branch])
+      for (let i = 0; i < changed.length; i += 200) await git(['add', '-A', '--', ...changed.slice(i, i + 200)])
+      await git(['commit', '-q', '-m', `${parent.title}\n\n${short(body, 3000)}`])
+      const access = await this.shipAccess(part, repo.dir, env)
+      try {
+        if (access.refused) return { pulls, pushed, failed: `${repo.repo}: ${access.refused}` }
+        const sent = await this.sendBranch(repo.dir, await repoOf(repo.dir), branch, parent.title, body, access.env, true, parent.base)
+        if (sent.failed) return { pulls, pushed, failed: `${repo.repo}: ${sent.failed}` }
+        if (sent.url) pulls.push(sent.url)
+        else pushed.push(repo.repo)
+      } finally {
+        await access.done()
+      }
+    }
+    return { pulls, pushed }
+  }
+
+
+  /**
+   * GitHub for shipping one repo of a shared tree: the hub's token for that repo (as for a card's run), asked for by the
+   * part this agent holds, from the repo's own clone. The run's own access was for its folder's repo, so it covers one
+   * repo at most and none in a folder of repos, while a tree can change several. A hub with no GitHub to hand out, or no
+   * part to ask for, leaves the run's. A hub refusing it for this repo stops the ship, in its own words.
+   */
+  private async shipAccess(part: { id: string; title: string } | undefined, dir: string, runEnv: Record<string, string>): Promise<{ env: Record<string, string>; done: () => Promise<void>; refused?: string }> {
+    const kept = { env: runEnv, done: async () => {} }
+    if (!part || !(await repoOf(dir))) return kept
+    const access = await this.repoAccess(part.id, part.title, dir)
+    if (access.refused) return { ...kept, done: access.done, refused: access.refused.why }
+    if (!(access.env.GH_TOKEN ?? access.env.GH_ENTERPRISE_TOKEN ?? access.env.GITHUB_TOKEN)) return { ...kept, done: access.done }
+    // The run's author (its owner, or the app's bot) as well, should the hub's answer not name one.
+    return { env: { ...pick(runEnv, ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']), ...access.env }, done: access.done }
+  }
+
+  /**
+   * A shared tree shipped from the hub's plan (ShipPlan in hub/src/sharedTrees.ts): for each repo, a worktree of its own
+   * at the base commit, the plan's commits made in it one per part, in order, as this machine's git user (the person
+   * whose agent this is), then pushed and its pull request opened. Files the shipping part made that stayed on this
+   * machine (not text, or too big to share) go in a last commit of their own from its copy, when it has one.
+   */
+  private async shipPlan(plan: FinishJSON, branch: string, body: string, runEnv: Record<string, string>, tree?: TreeCopy, part?: { id: string; title: string }): Promise<{ pulls: string[]; pushed: string[]; failed?: string }> {
+    const pulls: string[] = []
+    const pushed: string[] = []
+    for (const [repoName, { base, commits }] of Object.entries(plan.plan ?? {})) {
+      if (!commits.length) continue
+      // The shipping part's own copy, when it has one (any worktree of the repo makes another), else its clone here.
+      const source = tree?.repos.find((r) => sameRepo(r.repo, repoName))?.dir ?? await this.treeClone(repoName)
+      if (!source) return { pulls, pushed, failed: `${repoName} isn’t on this machine` }
+      // GitHub for this repo: the run's own covers one repo at most, and none in a folder of repos.
+      const access = await this.shipAccess(part, source, runEnv)
+      if (access.refused) {
+        await access.done()
+        return { pulls, pushed, failed: `${repoName}: ${access.refused}` }
+      }
+      const env = access.env
+      const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args], { env: { ...process.env, ...env } }).then((r) => r.stdout)
+      if (!(await git(source, ['cat-file', '-e', `${base}^{commit}`]).then(() => true, () => false))) await git(source, ['fetch', '-q', 'origin', base]).catch(() => '')
+      // The worktrees' folder may not be there yet, on a machine that hasn't worked a card.
+      await mkdir(this.worktreesRoot(), { recursive: true })
+      const dir = await mkdtemp(join(this.worktreesRoot(), 'ship-'))
+      await rm(dir, { recursive: true, force: true })
+      await git(source, ['worktree', 'add', '-q', '-B', branch, dir, base])
+      try {
+        for (const commit of commits) {
+          for (const file of commit.files) {
+            const at = join(dir, file.path)
+            if (file.deleted) await rm(at, { force: true })
+            else {
+              await mkdir(dirname(at), { recursive: true })
+              await writeFile(at, file.content ?? '')
+              await chmod(at, file.exec ? 0o755 : 0o644).catch(() => undefined)
+            }
+          }
+          const paths = commit.files.map((f) => f.path)
+          for (let i = 0; i < paths.length; i += 200) await git(dir, ['add', '-A', '--', ...paths.slice(i, i + 200)])
+          await git(dir, ['commit', '-q', '--allow-empty', '-m', commit.message])
+        }
+        // What stayed on this machine: in the shipping part's copy and not in the tree.
+        const copy = tree?.repos.find((r) => sameRepo(r.repo, repoName))
+        if (copy) {
+          const local = (await git(copy.dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])).split('\0').filter((l) => l.length > 3).map((l) => l.slice(3)).filter((p) => !keptLocal(p) && !commits.some((c) => c.files.some((f) => f.path === p)))
+          for (const path of local) {
+            await mkdir(dirname(join(dir, path)), { recursive: true })
+            await copyFile(join(copy.dir, path), join(dir, path)).catch(() => rm(join(dir, path), { force: true }))
+          }
+          if (local.length) {
+            for (let i = 0; i < local.length; i += 200) await git(dir, ['add', '-A', '--', ...local.slice(i, i + 200)])
+            await git(dir, ['commit', '-q', '-m', 'Files that stayed on the machine that shipped it (not text, or too big to share)']).catch(() => '')
+          }
+        }
+        const sent = await this.sendBranch(dir, await repoOf(source), branch, plan.parent!.title, body, env, true, plan.parent!.base)
+        if (sent.failed) return { pulls, pushed, failed: `${repoName}: ${sent.failed}` }
+        if (sent.url) pulls.push(sent.url)
+        else pushed.push(repoName)
+      } finally {
+        await git(source, ['worktree', 'remove', '--force', dir]).catch(() => rm(dir, { recursive: true, force: true }))
+        await access.done()
+      }
+    }
+    return { pulls, pushed }
+  }
+
+  /** The clone of a shared tree's repo on this machine, by the name the tree knows it by (as sharedTreeFor lays it out). */
+  private async treeClone(repoName: string) {
+    const workspace = this.options.workspace
+    const top = await run('git', ['rev-parse', '--show-toplevel'], { cwd: workspace }).then((r) => r.stdout.trim(), () => '')
+    const places = top ? [await realpath(top)] : (await this.reposIn(workspace)).map((name) => join(workspace, name))
+    for (const place of places) if (((await treeRepoName(place)) ?? '').toLowerCase() === repoName.toLowerCase()) return place
+    return undefined
+  }
+
+  /** A shared tree a person asked to ship again (wait_for_work's ship), shipped from the hub's plan. */
+  private async shipAgain(job: ShipJobJSON) {
+    const plan = await this.call<FinishJSON & { part?: string }>('get_ship_plan', { id: job.id })
+    if (!plan.part) return
+    const github = await this.repoAccess(plan.part, job.title, this.options.workspace)
+    try {
+      const shipped = await this.shipTree(undefined, plan, github.env, { id: plan.part, title: job.title }).catch((error: Error) => ({ pulls: [] as string[], pushed: [] as string[], failed: error.message }))
+      const failed = shipped.failed ?? (shipped.pulls.length ? undefined : 'no pull request was opened')
+      await this.call('ship_shared_tree', { id: plan.part, ...(failed ? { failed } : { pull_requests: shipped.pulls }) })
+      this.log(failed ? `“${job.title}”: couldn’t ship its shared tree again: ${failed}` : `Shipped “${job.title}” again: ${shipped.pulls.join(', ')}`)
+    } finally {
+      await github.done()
+    }
+  }
+
+  /**
+   * What the agent's settings add to a run's environment on this machine: its owner's variables, read here from a file or
+   * the Keychain where they say so, and Claude Code's model server when it has one. Checked again here, whatever the hub
+   * said, so a variable that changes what runs never gets in.
+   */
+  private settingsEnv(settings: RunnerSettings) {
+    return runEnv(settings)
+  }
+
+  /** A model server on this machine that doesn't answer fails the run at once, saying so, rather than after a long silence. */
+  private async checkEndpoint(settings: RunnerSettings) {
+    if (!settings.modelUrl || (settings.tool !== 'claude' && settings.tool !== 'opencode')) return
+    try {
+      // Any answer, even a 404, is a server there.
+      await fetch(`${endpointBase(settings.modelUrl)}/v1/models`, { signal: AbortSignal.timeout(10_000) })
+    } catch (error) {
+      const why = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message
+      throw new Error(`The model at ${settings.modelUrl} doesn’t answer (${why}). Start its server, check this machine reaches it, or change the address in the agent’s settings.`)
+    }
+  }
 
   /**
    * Binders' MCP server for one run, in the form the tool reads, in a file only this user can read, gone when the run
@@ -2490,8 +2954,11 @@ export class Runner {
     if (settings.tool === 'codex' && settings.model && /^[A-Za-z][\w-]*\//.test(settings.model)) return { env: {}, quiet: (await codexServers()).filter((n) => n !== mcpServer) }
     const url = `${this.options.hubUrl}/mcp`
     const headers = { Authorization: `Bearer ${this.options.token}` }
+    // OpenCode's model goes in its config too: OpenCode 2's own interface has no -m.
+    // On a model server on this machine, it gets that server as a provider of its own, and its model from there.
+    const endpoint = settings.tool === 'opencode' && settings.modelUrl && settings.model ? opencodeEndpoint(settings.modelUrl, settings.model, process.env.BINDERS_MODEL_KEY?.trim() || undefined) : undefined
     const config = settings.tool === 'opencode'
-      ? { $schema: 'https://opencode.ai/config.json', mcp: { [mcpServer]: { type: 'remote', url, headers, enabled: true } } }
+      ? { $schema: 'https://opencode.ai/config.json', ...(endpoint ?? (settings.model ? { model: settings.model } : {})), mcp: { [mcpServer]: { type: 'remote', url, headers, enabled: true } } }
       : settings.tool === 'claude' || settings.tool === 'copilot' || settings.tool === 'custom'
         ? { mcpServers: { [mcpServer]: { type: 'http', url, headers, ...(settings.tool === 'copilot' ? { tools: ['*'] } : {}) } } }
         : undefined
@@ -2499,6 +2966,21 @@ export class Runner {
     const path = await ownFile(`mcp-${randomBytes(6).toString('hex')}.json`)
     await writeFile(path, JSON.stringify(config), { mode: 0o600 })
     return { path, env: settings.tool === 'opencode' ? { OPENCODE_CONFIG: path } : {} }
+  }
+
+  /** For a part of a shared tree: who else is in it, and what's different from a card of its own. */
+  sharedLines(card: CardJSON, cli: boolean) {
+    // The branch its work goes to: said whether or not it's a part, after what a part is told first.
+    const base = card.base ? [`Its work goes to ${card.base}: its branch starts from ${card.base}, and its pull request goes to ${card.base}, in each repo that has it (another repo's goes to its default branch).`, ''] : []
+    const tree = card.shared_tree
+    if (!tree) return base
+    const others = tree.parts.filter((p) => p.id !== card.id).map((p) => `“${p.title}”${p.holder ? ` (${p.holder})` : ''}`)
+    return [
+      `This card is one part of “${tree.title}”, and its parts work in one shared tree of files${others.length ? `: the others are ${others.join(', ')}` : ''}. What they change reaches your folder between your steps, and what you change reaches theirs; you're told what came in. Keep to your part. When another part's code gets in your way, tell its agent (${cli ? '`binders message <agent> <words>`' : 'message_agent'}) rather than rewriting it.`,
+      `Don't commit, push, reset or open a pull request: when every part is done, the runner commits the whole tree and opens one pull request per repo. To use something only one agent should at a time, such as a port or a test database, take it first with ${cli ? '`binders lease <name>`, and free it with `binders free <name>`' : 'lease, and free it with lease and free: true'}.`,
+      '',
+      ...base,
+    ]
   }
 
   prompt(card: CardJSON, dir: string, brief = '') {
@@ -2509,19 +2991,22 @@ export class Runner {
         : `You're ${this.name}, one of this team's agents, and you've taken Binders card ${card.id}: “${card.title}”.`,
       '',
       ...(brief ? [brief] : []),
+      ...this.sharedLines(card, false),
       `1. Read it with get_task (id ${card.id})${card.note ? `, and its note with get_note (id ${card.note.id})` : ''}.`,
       `2. Do what it asks, in ${dir}.`,
       '3. Say what you are doing and your plan with report_progress (your tool steps are reported for you).',
       '4. If you need a person, use ask, then stop: you will be started again with their answer.',
-      `5. When it's done, complete_task with a summary, and the pull request if you opened one: against the default branch (main), never another card's branch, with "binders-card: ${card.id}" in its description. If you can't do it, release_task with why.`,
+      card.shared_tree
+        ? '5. When your part is done, complete_task with a summary and no pull request. If you can\'t do it, release_task with why.'
+        : `5. When it's done, complete_task with a summary, and the pull request if you opened one: against the default branch (main), never another card's branch, with "binders-card: ${card.id}" in its description. If you can't do it, release_task with why.`,
     ].join('\n')
   }
 
   /** Claude Code in its own interface, for a live run: what it does comes back through its hooks. */
-  private liveCommand(settings: RunnerSettings, key: string, dir: string, mcp: string | undefined, prompt: string, quiet: string[] | undefined, binders: string, cli?: boolean) {
+  private liveCommand(settings: RunnerSettings, key: string, dir: string, mcp: string | undefined, prompt: string, quiet: string[] | undefined, binders: string, cli?: boolean, shared?: boolean) {
     const built = this.interactiveFor(settings, dir, mcp, quiet)
     const session = this.sessions.get(key)
-    return { command: built.command, args: [...built.args, ...(cli ? ['--allowedTools=Bash(binders:*)'] : []), '--settings', hearingHooks(binders, true), ...(session ? ['--resume', session] : []), prompt], shell: false, env: {} as Record<string, string> }
+    return { command: built.command, args: [...built.args, ...(cli ? ['--allowedTools=Bash(binders:*)'] : []), '--settings', hearingHooks(binders, true, shared), ...(session ? ['--resume', session] : []), prompt], shell: false, env: {} as Record<string, string> }
   }
 
   /** For an agent working through the binders command. */
@@ -2533,13 +3018,16 @@ export class Runner {
         : `You're ${this.name}, one of this team's agents, and you've taken Binders card ${card.id}: “${card.title}”.`,
       '',
       ...(brief ? [brief] : []),
+      ...this.sharedLines(card, true),
       'Binders is a command on your PATH: `binders help` lists what it does.',
       `1. Read the card with \`binders card\`${card.note ? `, and its note with \`binders note ${card.note.id}\`` : ''}.`,
       `2. Do what it asks, in ${dir}.`,
       '3. Say what you are doing with `binders progress`. Your tool steps reach the card by themselves.',
       '4. If you need a person, use `binders ask`, then stop: you will be started again with their answer.',
       '5. People may write to you while you work. If a command says so, read it with `binders inbox` and take it into account.',
-      `6. When it's done, \`binders done\` with a summary, and --pr with the pull request if you opened one: against the default branch (main), never another card's branch.`,
+      card.shared_tree
+        ? '6. When your part is done, `binders done` with a summary, and no pull request.'
+        : `6. When it's done, \`binders done\` with a summary, and --pr with the pull request if you opened one: against the default branch (main), never another card's branch.`,
     ].join('\n')
   }
 
@@ -2557,7 +3045,9 @@ export class Runner {
       note?.text ? `\nThe note it came from:\n\n${note.text.slice(0, 20_000)}` : '',
       answer ? `\nA person just wrote on it: “${answer.text}”` : '',
       `\nDo it in ${dir}. When you're done, end with a short summary of what you did: it goes on the card.`,
-      `\nLeave what you change in that folder: don't commit, push or open a pull request yourself, in a browser or otherwise. The runner commits your changes on the card's branch, pushes them and opens the card's pull request for you, so it's linked to the card and joins its change set.`,
+      card.shared_tree
+        ? `\n${this.sharedLines(card, false).slice(0, 1).join('')} Leave what you change in that folder: don't commit, push or open a pull request yourself. When every part is done, the runner commits the whole tree and opens its pull requests.`
+        : `\nLeave what you change in that folder: don't commit, push or open a pull request yourself, in a browser or otherwise. The runner commits your changes on the card's branch, pushes them and opens the card's pull request for you, so it's linked to the card and joins its change set.`,
       `\nBinders' own tools aren't available here. Where the card asks for a Binders action (proposing work items, making a card, adding to a note), don't call it: end your reply with the actions as JSON between <binders-actions> and </binders-actions>, a list of {"tool": …, "args": …}, and the runner takes them for you. When the card needs a person to decide or answer something, ask them (the ask action) rather than deciding it yourself or finishing: the card waits for them. The ones it takes:\n${Object.entries(proxied).map(([tool, args]) => `- ${tool}: ${args}`).join('\n')}${full.note ? `\nThe note's id is ${full.note.id}.` : ''}`,
     ].filter(Boolean).join('\n')
   }
@@ -2681,14 +3171,16 @@ export class Runner {
     // doesn't list it is here: Claude Code would refuse it and end, and a terminal with no way to run it again is no use.
     const refused = settings.tool === 'claude' && !this.managedAllowed && existsSync(this.options.managedMcp ?? managedMcpPath())
     const config: Awaited<ReturnType<Runner['mcpConfig']>> = settings.cli || refused ? { env: {} } : await this.mcpConfig(settings)
+    if (settings.tool === 'opencode') await this.learnOpencode()
     const opened = this.interactiveFor(settings, dir, config.path, config.quiet)
+    const own = await this.settingsEnv(settings)
     // Nobody's card, so no prompt to put it in: it goes in as what the tool is told from the start, where the tool can be.
     const built = { ...opened, args: withBinderContext(settings.tool, opened.args, await this.contextFor()) }
     const command = await whereIs(built.command)
     if (!command) throw new Error(`${tool.name} isn’t installed on this machine (no “${built.command}” on the PATH or in the usual places).`)
     return {
       command, args: built.args, cwd: dir, tool: tool.name,
-      env: { ...config.env, BINDERS_URL: this.options.hubUrl, BINDERS_TOKEN: this.options.token },
+      env: { ...own, ...(own.ANTHROPIC_BASE_URL ? { ANTHROPIC_API_KEY: '' } : {}), ...config.env, BINDERS_URL: this.options.hubUrl, BINDERS_TOKEN: this.options.token },
       held: !!settings.held,
       config: config.path,
       done: async () => {
@@ -2730,9 +3222,22 @@ export class Runner {
     return [...(settings.allow?.length ? ['--allowedTools', ...settings.allow] : []), ...(resolve(dir) !== this.options.workspace ? ['--add-dir', this.options.workspace] : [])]
   }
 
+  /**
+   * What this machine's OpenCode takes, from its help, once: OpenCode 2 runs every command through one background
+   * service unless given --standalone, and its own interface has no -m. Not known (it isn't installed, or said nothing):
+   * the commands are as for OpenCode 1.
+   */
+  opencodeSeen?: { standalone: boolean; tuiModel: boolean }
+  private async learnOpencode() {
+    if (this.opencodeSeen) return
+    const found = await whereIs('opencode')
+    const help = found ? await run(found, ['--help'], { timeout: 30_000 }).then((r) => `${r.stdout}\n${r.stderr}`, () => '') : ''
+    this.opencodeSeen = { standalone: /--standalone\b/.test(help), tuiModel: !help.trim() || /(^|[\s,])(-m|--model)\b/m.test(help) }
+  }
+
   interactiveFor(settings: RunnerSettings, dir: string, mcp: string | undefined, quiet: string[] = []): { command: string; args: string[] } {
     const full = settings.access === 'full'
-    const model = settings.model
+    const model = toolModel(settings)
     const plain = (command: string, args: string[]) => ({ command, args })
     switch (settings.tool) {
       case 'claude': {
@@ -2747,8 +3252,10 @@ export class Runner {
         return plain('codex', ['-C', dir, ...(full ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--sandbox', 'workspace-write']), ...codexModel,
           '-c', `mcp_servers.${mcpServer}.url=${JSON.stringify(`${this.options.hubUrl}/mcp`)}`, '-c', `mcp_servers.${mcpServer}.bearer_token_env_var="BINDERS_TOKEN"`])
       }
-      case 'opencode':
-        return plain('opencode', [...(model ? ['-m', model] : [])])
+      case 'opencode': {
+        const seen = this.opencodeSeen
+        return plain('opencode', [...(seen?.standalone ? ['--standalone'] : []), ...(model && (seen?.tuiModel ?? true) ? ['-m', model] : [])])
+      }
       case 'copilot':
         return plain('copilot', [full ? '--allow-all' : '--allow-all-tools', ...(mcp ? ['--additional-mcp-config', `@${mcp}`] : []), ...(model ? ['--model', model] : [])])
       case 'pi':
@@ -2773,9 +3280,9 @@ export class Runner {
   }
 
   /** The command line for the agent's tool, with its access, model and session, or the custom one filled in. */
-  commandFor(settings: RunnerSettings, key: string, dir: string, mcp: string | undefined, prompt: string, quiet: string[] = [], live: { hooks?: string; cli?: boolean } = {}): { command: string; args: string[]; shell: boolean; env: Record<string, string> } {
+  commandFor(settings: RunnerSettings, key: string, dir: string, mcp: string | undefined, prompt: string, quiet: string[] = [], live: { hooks?: string; cli?: boolean; shared?: boolean } = {}): { command: string; args: string[]; shell: boolean; env: Record<string, string> } {
     const full = settings.access === 'full'
-    const model = settings.model
+    const model = toolModel(settings)
     const session = this.sessions.get(key)
     const effort = (settings as RunnerSettings & { effort?: Effort }).effort
     const plain = (command: string, args: string[], env: Record<string, string> = {}) => ({ command, args, shell: false, env })
@@ -2784,7 +3291,7 @@ export class Runner {
         const access = full && !this.bypassOff ? 'bypassPermissions' : settings.access === 'auto' ? 'auto' : 'acceptEdits'
         // Binders' tools allowed up front: run headless, a tool that needs asking is refused, and with Edits or Auto
         // access an MCP tool does.
-        return plain('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(mcp ? ['--mcp-config', mcp] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? mcpServer : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.length ? [`--disallowedTools=${this.otherBinders.map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), ...(live.cli ? ['--allowedTools=Bash(binders:*)'] : []), ...(live.hooks ? ['--settings', hearingHooks(live.hooks)] : []), '--permission-mode', access, ...(model ? ['--model', model] : []), ...(session ? ['--resume', session] : [])],
+        return plain('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(mcp ? ['--mcp-config', mcp] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? mcpServer : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.length ? [`--disallowedTools=${this.otherBinders.map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), ...(live.cli ? ['--allowedTools=Bash(binders:*)'] : []), ...(live.hooks ? ['--settings', hearingHooks(live.hooks, false, live.shared)] : []), '--permission-mode', access, ...(model ? ['--model', model] : []), ...(session ? ['--resume', session] : [])],
           // The reasoning asked for, as how much it may think before each answer.
           effort ? { MAX_THINKING_TOKENS: String(thinkingTokens[effort]) } : {})
       }
@@ -2803,7 +3310,10 @@ export class Runner {
       }
       case 'opencode':
         // Its config (with Binders' MCP server) comes from OPENCODE_CONFIG.
-        return plain('opencode', ['run', ...(full ? ['--auto'] : []), ...(model ? ['-m', model] : []), ...(session ? ['--session', session] : []), prompt])
+        // OpenCode 2 runs every command through one background service unless told otherwise: each run gets a private
+        // server instead, so its config (Binders' server, as this agent), its folder and its life are its own, and one
+        // run ending or the service restarting doesn't reset the others.
+        return plain('opencode', ['run', ...(this.opencodeSeen?.standalone ? ['--standalone'] : []), ...(full ? ['--auto'] : []), ...(model ? ['-m', model] : []), ...(session ? ['--session', session] : []), prompt])
       case 'dsh':
         // Full access, by DSH_PERMISSION_MODE: its released versions have no flag for it, and can't grant a worktree the
         // shared git folder its commits go in, so less wouldn't let it commit. Nobody's there to approve a step either.
@@ -3058,4 +3568,42 @@ async function claudeServers(dir: string) {
 /** Binders' server among Claude Code's own, when it lists one. */
 async function claudeBinders(dir: string, hubUrl: string) {
   return bindersAmong(await claudeServers(dir), hubUrl)
+}
+
+/** The model a tool is told to use: OpenCode on a model server on its machine names it through the provider it's given. */
+export const toolModel = (settings: RunnerSettings) => (settings.tool === 'opencode' && settings.modelUrl && settings.model ? `${opencodeProvider}/${settings.model}` : settings.model)
+
+/** A variable read from a file on this machine: its first line, as a key file has it. */
+async function envFromFile(name: string, path: string) {
+  const full = path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+  try {
+    return (await readFile(full, 'utf8')).split(/\r?\n/)[0]
+  } catch (error) {
+    throw new Error(`${name} is read from ${path} on this machine, which can’t be read: ${(error as Error).message}`)
+  }
+}
+
+/** A variable read from the macOS Keychain, by the item's service name. */
+async function envFromKeychain(name: string, service: string) {
+  if (process.platform !== 'darwin') throw new Error(`${name} is read from the Keychain, which is macOS’s: on this machine, read it from a file instead.`)
+  try {
+    const { stdout } = await exec('security', ['find-generic-password', '-s', service, '-w'], { timeout: 10_000 })
+    return stdout.replace(/\r?\n$/, '')
+  } catch {
+    throw new Error(`${name} is read from the Keychain item “${service}”, which isn’t on this machine or can’t be read by the runner.`)
+  }
+}
+
+/**
+ * What an agent's settings add to a run's environment on this machine (see Runner.settingsEnv): its owner's variables,
+ * each read from a file or the Keychain where it says so, then Claude Code's model server when it has one.
+ */
+export async function runEnv(settings: RunnerSettings, machineKey = process.env.BINDERS_MODEL_KEY?.trim() || undefined): Promise<Record<string, string>> {
+  const env = cleanEnv(settings.env)
+  const wrong = envProblem(env)
+  if (wrong) throw new Error(`The agent’s variables can’t be used: ${wrong}`)
+  const out: Record<string, string> = {}
+  for (const e of env) out[e.name] = e.value ?? (e.file ? await envFromFile(e.name, e.file) : await envFromKeychain(e.name, e.keychain!))
+  if (settings.tool === 'claude' && settings.modelUrl && settings.model) Object.assign(out, claudeEndpointEnv(settings.modelUrl, settings.model, machineKey))
+  return out
 }

@@ -39,6 +39,30 @@ const json = async (response: Response): Promise<any> => response.json()
 const cookieOf = (response: Response, name: string) => new RegExp(`${name}=[^;]+`).exec(response.headers.get('set-cookie') ?? '')?.[0] ?? ''
 
 describe('setting GitHub up from Settings', () => {
+  it('gives a run’s token workflow files to change and runs to read once the installation has accepted them, and only then', async () => {
+    const accepted: Record<number, Record<string, string>> = {}
+    const github = await fakeGitHub({ installationPermissions: accepted })
+    const connection = new GitHubConnection(new MemoryKV(), new Sealer('test-secret'), { webUrl: github.url, apiUrl: github.url })
+    const { action } = await connection.startCreating('octo', true, 'https://hub.test', {})
+    await connection.finishCreating('made', new URL(action).searchParams.get('state')!)
+    await connection.installed(7)
+    const asked = async () => {
+      assert.equal((await connection.runToken('acme/web'))?.token, 'ghs_installation')
+      return github.calls.filter((c) => c.path === '/app/installations/7/access_tokens').at(-1)!.body
+    }
+    const plain = { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' }
+    // An installation made before the app asked for them: a token asking for more would be refused, so it doesn't.
+    accepted[7] = { ...plain, issues: 'write', actions: 'write' }
+    assert.deepEqual(await asked(), { repositories: ['web'], permissions: { ...plain, actions: 'read' } }, 'runs to read, never to start')
+    // Its owners accept Workflows on GitHub: the very next token has it.
+    accepted[7] = { ...accepted[7], workflows: 'write' }
+    assert.deepEqual(await asked(), { repositories: ['web'], permissions: { ...plain, actions: 'read', workflows: 'write' } })
+    // GitHub not saying what was accepted leaves the run what it always had.
+    delete accepted[7]
+    assert.deepEqual(await asked(), { repositories: ['web'], permissions: plain })
+    await github.close()
+  })
+
   it('makes a GitHub App from its manifest, installs it, and works through it', async () => {
     const github = await fakeGitHub({ login: 'octo', appOwner: { login: 'octo', type: 'User' } })
     const { url, hub, kv, sealer, connection, close } = await setUp(github)
@@ -60,6 +84,8 @@ describe('setting GitHub up from Settings', () => {
     // People joining and leaving the organization too, for the list its people pickers search (Members: read covers it).
     assert.deepEqual(manifest.default_events, ['issues', 'pull_request', 'check_run', 'workflow_run', 'deployment_status', 'organization'])
     assert.equal(manifest.default_permissions.members, 'read')
+    // And Workflows, for an agent whose card changes a repo's workflow files: GitHub refuses those to an app without it.
+    assert.equal(manifest.default_permissions.workflows, 'write')
 
     const forged = await fetch(`${url}/setup/github/created?code=made&state=not-ours`, { redirect: 'manual' })
     assert.equal(forged.status, 400, 'a state the hub didn’t make is refused')

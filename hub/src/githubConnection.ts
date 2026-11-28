@@ -695,7 +695,8 @@ export class GitHubConnection {
     contents: { level: 'write', for: 'pushing notes, and agents’ code' },
     administration: { level: 'write', for: 'making a repo from the hub' },
     checks: { level: 'read', for: 'showing a pull request’s checks' },
-    actions: { level: 'write', for: 'running and showing workflows' },
+    actions: { level: 'write', for: 'running and showing workflows, and agents reading why a run failed' },
+    workflows: { level: 'write', for: 'agents changing a repo’s workflow files' },
     metadata: { level: 'read', for: 'reading repos at all' },
     members: { level: 'read', for: 'suggesting the organization’s people' },
   }
@@ -747,11 +748,26 @@ export class GitHubConnection {
     if (!this.app) return undefined
     const installation = await this.installationFor(repo)
     if (!installation) return undefined
+    // Its code, pull requests and checks always. Reading its workflow runs (why a check failed) and changing its workflow
+    // files too, where the installation has accepted them: a token asking for one it hasn't is refused outright.
+    const granted = await this.grantedTo(installation)
+    const permissions: Record<string, string> = { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' }
+    if (granted.actions === 'read' || granted.actions === 'write') permissions.actions = 'read'
+    if (granted.workflows === 'write') permissions.workflows = 'write'
     const { token, expires_at } = await this.asApp<{ token: string; expires_at: string }>('POST', `/app/installations/${installation}/access_tokens`, {
       repositories: [repo.split('/')[1]],
-      permissions: { contents: 'write', pull_requests: 'write', checks: 'read', metadata: 'read' },
+      permissions,
     })
     return { token, expiresAt: expires_at }
+  }
+
+  /**
+   * What an installation's account has accepted, asked each time (a run asks for a token when it starts and when the last
+   * runs out), so a permission an owner just accepted reaches the next one. Nothing, when GitHub can't say.
+   */
+  private async grantedTo(installation: number): Promise<Record<string, string>> {
+    const found = await this.asApp<{ permissions?: Record<string, string> }>('GET', `/app/installations/${installation}`).catch(() => undefined)
+    return found?.permissions ?? {}
   }
 
   /** What GitHub said each person may do in each repo, kept a couple of minutes. */
@@ -830,6 +846,7 @@ export class GitHubConnection {
         administration: 'write',
         checks: 'read',
         actions: 'write',
+        workflows: 'write',
         deployments: 'read',
         metadata: 'read',
         members: 'read',

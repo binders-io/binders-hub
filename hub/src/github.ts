@@ -10,10 +10,13 @@ import { patchLines, type Commit } from '../../shared/changeSet.ts'
  * comes only in errors, under a message of "Unprocessable Entity").
  */
 export function failure(json: unknown, status: number) {
-  const body = json as { message?: string; errors?: (string | { message?: string })[] } | undefined
+  const body = json as { message?: string; errors?: (string | { message?: string })[]; metadata?: { secret_scanning?: { bypass_placeholders?: { token_type?: string }[] } } } | undefined
   const reasons = (body?.errors ?? []).map((e) => (typeof e === 'string' ? e : e?.message)).filter((e): e is string => !!e)
-  const message = body?.message ?? `GitHub answered ${status}`
-  return reasons.length ? `${message}: ${reasons.join('; ')}` : message
+  // A rule's answer comes in paragraphs ("Repository rule violations found\n\nSecret detected in content\n\n"): in a line.
+  const message = (body?.message ?? `GitHub answered ${status}`).split(/\n+/).map((l) => l.trim()).filter(Boolean).join('. ')
+  // Push protection says which kinds of secret it found (never the secrets themselves here), so they can be found.
+  const secrets = [...new Set((body?.metadata?.secret_scanning?.bypass_placeholders ?? []).map((p) => p.token_type).filter((t): t is string => !!t))]
+  return `${reasons.length ? `${message}: ${reasons.join('; ')}` : message}${secrets.length ? ` (secrets GitHub found: ${secrets.join(', ')})` : ''}`
 }
 
 export class GitHubError extends Error {
@@ -135,6 +138,81 @@ export class GitHub {
   /** Points a pull request at another base branch. */
   retarget(repo: string, number: number, base: string) {
     return this.call<{ number: number }>('PATCH', `/repos/${repo}/pulls/${number}`, { base })
+  }
+
+  // A shared tree shipped by the hub itself: its commits made through GitHub's Git Data API, on the repo's base commit.
+
+  /** The tree a commit has. */
+  async treeOf(repo: string, commit: string) {
+    return (await this.call<{ tree: { sha: string } }>('GET', `/repos/${repo}/git/commits/${commit}`)).tree.sha
+  }
+
+  /** The commit a branch is at, or undefined when the repo has no such branch. */
+  async headOf(repo: string, branch: string) {
+    try {
+      return (await this.call<{ object: { sha: string } }>('GET', `/repos/${repo}/git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`)).object.sha
+    } catch (error) {
+      if ((error as GitHubError).status === 404) return undefined
+      throw error
+    }
+  }
+
+  /** A tree made from another with some files changed or taken out (sha null), their text given whole. */
+  async makeTree(repo: string, base: string, entries: { path: string; mode: string; type: 'blob'; content?: string; sha?: null }[]) {
+    return (await this.call<{ sha: string }>('POST', `/repos/${repo}/git/trees`, { base_tree: base, tree: entries })).sha
+  }
+
+  async makeCommit(repo: string, message: string, tree: string, parents: string[]) {
+    return (await this.call<{ sha: string }>('POST', `/repos/${repo}/git/commits`, { message, tree, parents })).sha
+  }
+
+  /** A branch pointed at a commit: moved there if it's there already, whatever it held, else made. */
+  async pointBranch(repo: string, branch: string, commit: string, made = true) {
+    // A branch known to be missing is made: not first asked to move, which GitHub may answer with something other
+    // than "no such branch".
+    if (!made) {
+      await this.call('POST', `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit })
+      return
+    }
+    try {
+      await this.call('PATCH', `/repos/${repo}/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`, { sha: commit, force: true })
+    } catch (error) {
+      const status = (error as GitHubError).status
+      if (status !== 422 && status !== 404) throw error
+      await this.call('POST', `/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit })
+    }
+  }
+
+  /** The open pull request from a branch, else a new one. */
+  async pullFor(repo: string, head: string, base: string, title: string, body: string) {
+    const owner = repo.split('/')[0]
+    const open = await this.call<{ number: number; html_url: string }[]>('GET', `/repos/${repo}/pulls?state=open&per_page=1&head=${encodeURIComponent(`${owner}:${head}`)}`)
+    if (open[0]) return { number: open[0].number, url: open[0].html_url }
+    const made = await this.call<{ number: number; html_url: string }>('POST', `/repos/${repo}/pulls`, { title, body, head, base })
+    return { number: made.number, url: made.html_url }
+  }
+
+  /** A file as a commit has it: its text, null when it isn't there, undefined when it isn't text GitHub gives whole. */
+  async fileAt(repo: string, path: string, commit: string): Promise<string | null | undefined> {
+    try {
+      const file = await this.call<{ type?: string; encoding?: string; content?: string }>('GET', `/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${commit}`)
+      if (file.type !== 'file' || file.encoding !== 'base64') return undefined
+      return Buffer.from(file.content ?? '', 'base64').toString('utf8')
+    } catch (error) {
+      if ((error as GitHubError).status === 404) return null
+      throw error
+    }
+  }
+
+  /** Deletes a branch. GitHub answers 422 when there's no such branch (gone already). */
+  deleteBranch(repo: string, branch: string) {
+    return this.call<void>('DELETE', `/repos/${repo}/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`)
+  }
+
+  /** Whether an open pull request is built on a branch: deleting the branch would close it. */
+  async builtOn(repo: string, branch: string) {
+    const open = await this.call<unknown[]>('GET', `/repos/${repo}/pulls?state=open&per_page=1&base=${encodeURIComponent(branch)}`)
+    return open.length > 0
   }
 
   /** A plain POST or PUT, for the few calls without a method of their own. */

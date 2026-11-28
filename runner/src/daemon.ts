@@ -207,8 +207,9 @@ async function repoOf(dir: string) {
 }
 
 /**
- * The GitHub repos a folder holds: the repo it is, or is inside, or those directly inside it (a dozen at most), each as
- * owner/name from its origin. A repo with no GitHub origin isn't one.
+ * The GitHub repos a folder holds: the repo it is, or is inside, or those directly inside it (up to 64), each as
+ * owner/name from its origin. A repo with no GitHub origin isn't one. A dozen, as it was, registered an agent for the
+ * first twelve of a larger workspace alone, and the hub gave it no token for the rest.
  */
 export async function reposHere(folder: string) {
   const top = (dir: string) => run('git', ['-C', dir, 'rev-parse', '--show-toplevel']).then((r) => r.stdout.trim(), () => '')
@@ -222,7 +223,7 @@ export async function reposHere(folder: string) {
     if (!found || (await realpath(found).catch(() => found)) !== (await realpath(dir).catch(() => dir))) continue
     const repo = await repoOf(dir)
     if (repo && !repos.some((r) => r.toLowerCase() === repo.toLowerCase())) repos.push(repo)
-    if (repos.length >= 12) break
+    if (repos.length >= 64) break
   }
   return repos
 }

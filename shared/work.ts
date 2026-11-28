@@ -1,4 +1,6 @@
-import { tools, type AgentTool } from './agents.ts'
+import type { AgentEnv } from './agentEnv.ts'
+import { atLeast, tools, type AgentTool } from './agents.ts'
+import { sharedTreesSince } from './sharedTree.ts'
 import { trashKept } from './notes.ts'
 import { withTestResult, type Challenge, type Debrief, type TestResult, type WorktreeDiff } from './changeSet.ts'
 import { runsKept, type Schedule, type ScheduleRun } from './schedule.ts'
@@ -47,13 +49,19 @@ export interface RunnerSettings {
   access: 'full' | 'auto' | 'edits'
   model?: string
   /**
-   * For Binders' own agent: where its model is, when that's on the agent's own machine or a network only it reaches (a
-   * local proxy, LM Studio, Ollama, vLLM). A server that speaks OpenAI's chat API, by its address as the machine sees
-   * it, such as http://127.0.0.1:8000; `model` is the model or deployment there. The runner asks it itself, with a key
-   * from the machine's own BINDERS_MODEL_KEY when it needs one. With none, the hub takes each step of the model the
-   * agent was given there.
+   * Where its model is, when that's on the agent's own machine or a network only it reaches (a local proxy, LM Studio,
+   * Ollama, vLLM, a Spark): by its address as the machine sees it, such as http://127.0.0.1:8000, with `model` the model
+   * or deployment there. For Binders' own agent and OpenCode, a server that speaks OpenAI's chat API; for Claude Code,
+   * one that speaks Anthropic's Messages API (/v1/messages), which every model Claude Code asks for then is. The runner
+   * calls it itself, with a key from the machine's own BINDERS_MODEL_KEY when it needs one. With none, Binders' own agent
+   * has the hub take each step, and the others use their own default.
    */
   modelUrl?: string
+  /**
+   * Variables its runs get on its machine (shared/agentEnv.ts): a value, or read there from a file or the Keychain, so a
+   * secret never reaches the hub. Only its owner sets them; names that change what a run executes are refused.
+   */
+  env?: AgentEnv[]
   /** A card that runs longer is stopped and put back. */
   timeoutMinutes: number
   /** Minutes without a word from the agent before its run is stopped as stuck (15): a model it can't reach, a prompt
@@ -126,7 +134,8 @@ export interface Agent {
    * The runner it last connected with: its version, how many cards it takes at once, and whether its machine has an
    * enterprise MCP config (Claude Code there works without Binders' MCP tools, the runner reporting for it).
    */
-  runnerSeen?: { version: string; parallel: number; at: string; enterpriseMcp?: boolean; bypassOff?: boolean }
+  /** Its runner, as it last said: version, how many cards at once, and the machine's platform (`process.platform`: win32 has no terminals). */
+  runnerSeen?: { version: string; parallel: number; at: string; enterpriseMcp?: boolean; bypassOff?: boolean; platform?: string }
   /** The models its runner found for every agent tool installed on its machine, by tool. */
   toolModels?: Partial<Record<AgentTool, string[]>>
   createdAt: string
@@ -167,6 +176,8 @@ export interface Activity {
   by: string
   kind: ActivityKind
   text: string
+  /** The hub's word its agent carries on with, as with a person's: its pull request's checks failed (resumeFor). */
+  resume?: boolean
   /** For a step: what came back. */
   result?: string
   /** For a step: Read, Edit, Write, Bash… */
@@ -201,9 +212,25 @@ export interface Card {
   agentId?: string
   /** The agent it's meant for, before anyone holds it. */
   meantFor?: string
+  /**
+   * Meant for an MCP client that isn't an agent on the hub, by the name it gives ("Cursor", "Codex on my laptop"), as on
+   * the Mac app's board: someone's own MCP connection that names itself so takes it, and no agent of the hub's does.
+   */
+  meantForName?: string
+  /** Held through a person's own MCP connection, not an agent's: whose, and the name its client gave. Its agentId is empty. */
+  heldBy?: { login: string; as: string }
+  /** A shared tree's card whose tree a person asked to ship again: a runner of an agent that worked a part takes it (wait_for_work's ship). */
+  shipWanted?: { at: string; by: string }
+  /**
+   * The branch its work starts from and its pull requests go to, in each repo that has it (a release candidate, say):
+   * its note's (NoteWork.base) when it came from one. Unset, or in a repo without it: the repo's default branch.
+   */
+  base?: string
   waitsFor: string[]
   /** The card this is a part of, when it was split from one for a swarm of agents. */
   parent?: string
+  /** Split for a swarm whose parts work in one shared tree, and ship as one pull request per repo (shared/sharedTree.ts). */
+  sharedTree?: boolean
   /** Its GitHub issue, once the binder's repo has one for it. */
   issue?: { repo: string; number: number; url: string }
   /** Its Jira issue, once the binder's project has one for it. */
@@ -248,12 +275,29 @@ export interface Card {
   acceptedBy?: { rule: string; setBy: string }
   /** Suggested by an agent on work nobody had read: that card. It's proposed until a person moves it on, whichever agent is asked. */
   madeUnread?: string
+  /**
+   * Its pull requests' heads ("pullId@sha") whose failed checks the hub has spoken of: sent back to its agent for the
+   * first three, said once each after that, so a commit's failures aren't sent back twice.
+   */
+  checksSentBack?: string[]
+  /**
+   * A shared tree's part another part sent back to fix (send_back_part): the parts waiting for it, woken when it's done
+   * again.
+   */
+  waitedOnBy?: string[]
+  /** How many times other parts sent it back: three at most, then a person decides. */
+  partSentBack?: number
 }
 
 export interface Proposal {
   id: string
   binderId: string
   noteId: string
+  /**
+   * The note its words come from, when that isn't the note it was proposed from: one that note links to, such as a
+   * release's feature spec. Its card is that note's: what a reading proposed from one such note is one card of its own.
+   */
+  fromNoteId?: string
   title: string
   quote: string
   brief: string
@@ -266,6 +310,27 @@ export interface Proposal {
   /** Who accepted it, by the log's say (see proposal.take), and the rule it counted against. */
   claim?: string
   rule?: string
+  /** When it started waiting for a person: when it was proposed, or put back. Missing from before it was kept (see proposedSince). */
+  since?: string
+  /** Why the hub dismissed it: nobody decided in `proposalKeptDays`, or Distill read its note again and didn't propose it. */
+  ended?: 'expired' | 'replaced'
+}
+
+/** How long a proposal waits for someone to accept or dismiss it before the hub dismisses it. */
+export const proposalKeptDays = 7
+export const proposalKeptMs = proposalKeptDays * 86_400_000
+
+/**
+ * When a proposal started waiting: its `since`, or for one from before that was kept, the time in its id (Distill's are
+ * `prop-` and the time in base 36). Undefined when neither says.
+ */
+export function proposedSince(proposal: Pick<Proposal, 'id' | 'since'>): number | undefined {
+  const kept = Date.parse(proposal.since ?? '')
+  if (Number.isFinite(kept)) return kept
+  const made = /^prop-([0-9a-z]+)-\d+$/.exec(proposal.id)
+  const at = made ? parseInt(made[1], 36) : NaN
+  // From this century and not the future: anything else isn't a time.
+  return Number.isFinite(at) && at > 946_684_800_000 && at < Date.now() + 86_400_000 ? at : undefined
 }
 
 /** What a folder does with the notes in it (and in folders inside it, unless one has its own rule). Only people set these. */
@@ -284,6 +349,8 @@ export interface FolderRule {
   accept?: { maxCards: number; sizes: Card['size'][]; agents: string[] }
   /** Whether a note's work joins the change set that's open, or gets one of its own. */
   changeSet: 'shared' | 'own'
+  /** How its notes' work goes on the board: one card each, with what Distill found as its parts, or a card per item. */
+  workMode?: WorkMode
   /** Notes last edited before this are left alone: a rule isn't for what's already there. */
   since: string
   createdAt: string
@@ -292,11 +359,27 @@ export interface FolderRule {
   failing?: string
 }
 
+/**
+ * How a note's work goes on the board. `one-card`: the note is one card, and what Distill finds in it are that card's
+ * parts, worked together (in one shared tree where its agents keep one) and shipped as one pull request per repo.
+ * `card-per-item`: each thing Distill finds is a card of its own, for a note that's a list of separate jobs.
+ */
+export type WorkMode = 'one-card' | 'card-per-item'
+
 /** What the hub knows of a note beyond its words. */
 export interface NoteWork {
   noteId: string
   /** A person's choice for this one note; the folder's rule when there's none. */
   changeSet?: 'shared' | 'own'
+  /**
+   * The change set this note's work goes to, by name (a release, say: "V0.20"): every note given the same name puts its
+   * work in one set, made with that name when none is open. It comes before `changeSet`.
+   */
+  setName?: string
+  /** A person's choice of how this note's work goes on the board; the folder's rule when there's none (see workModeOf). */
+  workMode?: WorkMode
+  /** The branch this note's work starts from and goes to (Card.base), where a repo has it: set when it's distilled. */
+  base?: string
   /** The scheduled run that wrote it. */
   fromRun?: { scheduleId: string; cardId: string }
   /** Its one automatic Distill: taken by whichever hub's `claim` is first, with the id its card gets, and `made` once it has it. */
@@ -361,6 +444,8 @@ export interface PullRequest {
   endedAt?: string
   /** The lines of its files were dropped from the state, once it had been over for a while: GitHub has them, and the hub asks when they're opened. */
   linesDropped?: boolean
+  /** Its agent's branch (binders/…) was deleted on GitHub after it merged, or GitHub had deleted it already. */
+  branchDeleted?: boolean
 }
 
 export type ChangeSetState = 'assembling' | 'review' | 'merging' | 'merged' | 'shipped'
@@ -377,6 +462,8 @@ export interface ChangeSet {
   noteIds: string[]
   /** A note's own: only that note's work goes in it, and open work elsewhere stays out. */
   forNote?: string
+  /** A named set: the work of every note given this name goes in it (NoteWork.setName), and no other note's. */
+  name?: string
   approvedBy?: string
   issue?: { repo: string; number: number; url: string }
   /** Approved, and merging as each pull request is ready: those it's waiting on, and for what. */
@@ -618,12 +705,14 @@ export type WorkChange =
   | { type: 'card.update'; id: string; fields: Partial<Omit<Card, 'id' | 'activity'>>; activity?: Activity }
   /** An agent taking a card: only the first one applied gets it, so two agents asking at once never both do. */
   | { type: 'card.claim'; id: string; agentId: string; at: string }
+  /** Someone's own MCP client takes a card, by the name it gives: only a ready card nobody holds, meant for that name or for no one. */
+  | { type: 'card.take'; id: string; login: string; as: string; at: string }
   | { type: 'card.release'; id: string; agentId: string; at: string; why: string; failed?: boolean }
   | { type: 'card.activity'; id: string; activity: Activity }
   /** `by` and `at` are the hub's, stamped on as it's written: with them, the card goes to the trash instead of nowhere. */
   | { type: 'card.delete'; id: string; by?: string; at?: string }
   | { type: 'proposal.put'; proposal: Proposal }
-  | { type: 'proposal.update'; id: string; fields: Partial<Pick<Proposal, 'state' | 'cardId' | 'meantFor' | 'claim' | 'rule'>> }
+  | { type: 'proposal.update'; id: string; fields: Partial<Pick<Proposal, 'state' | 'cardId' | 'meantFor' | 'claim' | 'rule' | 'since' | 'ended'>> }
   /** A proposal accepted: only the first counts, and under a rule, only up to its limit for the note. */
   | { type: 'proposal.take'; id: string; claim: string; rule?: string; limit?: number }
   | { type: 'pr.put'; pull: PullRequest }
@@ -792,14 +881,25 @@ function applyWhole<S extends WorkState>(state: S, change: WorkChange): S {
         ...state,
         cards: state.cards.map((c) => {
           if (c.id !== change.id) return c
-          // Taken already, done, or meant for someone else: the claim does nothing.
+          // Taken already, done, or meant for someone else: the claim does nothing. One meant for an MCP client by name,
+          // or held through someone's own, isn't an agent's to take.
           if (c.agentId && c.agentId !== change.agentId) return c
+          if (c.meantForName || c.heldBy) return c
           if (c.stage !== 'ready' && !(c.stage === 'working' && c.agentId === change.agentId)) return c
           const meant = meantForNow(state, c)
           if (meant && meant !== change.agentId) return c
           if (c.meantFor && c.meantFor !== change.agentId && pinned(state, c)) return c
           const agent = state.agents.find((a) => a.id === change.agentId)
           return withActivity({ ...c, agentId: change.agentId, stage: 'working', progress: 0 }, { at: change.at, by: change.agentId, kind: 'claimed', text: `${agent?.name ?? 'An agent'} took it` })
+        }),
+      }
+    case 'card.take':
+      return {
+        ...state,
+        cards: state.cards.map((c) => {
+          if (c.id !== change.id || c.stage !== 'ready' || c.agentId || c.heldBy) return c
+          if (c.meantFor || (c.meantForName && !sameName(c.meantForName, change.as))) return c
+          return withActivity({ ...c, heldBy: { login: change.login, as: change.as }, stage: 'working', progress: 0 }, { at: change.at, by: change.login, kind: 'claimed', text: `@${change.login} took it, through ${change.as}` })
         }),
       }
     case 'card.release':
@@ -828,7 +928,8 @@ function applyWhole<S extends WorkState>(state: S, change: WorkChange): S {
     case 'proposal.put':
       return { ...state, proposals: upsert(state.proposals, change.proposal) }
     case 'proposal.update':
-      return { ...state, proposals: patch(state.proposals, change.id, change.fields) }
+      // Put back to wait again, it's no longer what the hub dismissed it for.
+      return { ...state, proposals: patch(state.proposals, change.id, change.fields.state === 'new' ? { ...change.fields, ended: undefined } : change.fields) }
     case 'proposal.take': {
       const proposal = state.proposals.find((p) => p.id === change.id)
       if (proposal?.state !== 'new') return state
@@ -958,6 +1059,21 @@ export function repliesFor(state: WorkState, agent: Agent, busy: string[] = []):
  * Work that went out with nobody reading it, which only the agent a person chose may take: a rule's Distill and what it
  * accepted, and a run that writes into a folder. If that agent goes, it waits for a person, rather than being open to all.
  */
+/**
+ * Whether a card's work has all merged once `merging` (a pull request merging now) has: every pull request it has that
+ * wasn't closed unmerged. One pull request is a card's usual lot; a shared tree has one in each repo it changed, and is
+ * live only when the last of them merges.
+ */
+/** Whether two names an MCP client gives are the same one: case, and spaces around it, aside. */
+export const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** What an MCP client's name is kept as: one line, not too long. */
+export const clientName = (name: unknown) => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+
+export function allMergedWith(state: Pick<WorkState, 'pulls'>, cardId: string, merging: string) {
+  return state.pulls.filter((p) => p.cardId === cardId && p.state !== 'closed').every((p) => p.id === merging || p.state === 'merged')
+}
+
 export function pinned(state: { schedules?: Schedule[] }, card: Pick<Card, 'distillRule' | 'acceptedBy' | 'scheduleId' | 'madeUnread'>) {
   return !!card.distillRule || !!card.acceptedBy || !!card.madeUnread || (!!card.scheduleId && !!(state.schedules ?? []).find((s) => s.id === card.scheduleId)?.folderId)
 }
@@ -971,7 +1087,7 @@ export function unreadWorkOf(state: { schedules?: Schedule[]; cards: Card[] }, a
 }
 
 /** The rule a folder's notes go by: its own, or the nearest one above it that's on. */
-export function ruleFor(state: WorkState & { folders: { id: string; parentId?: string }[] }, folderId?: string): FolderRule | undefined {
+export function ruleFor(state: Pick<WorkState, 'folderRules'> & { folders: { id: string; parentId?: string }[] }, folderId?: string): FolderRule | undefined {
   const seen = new Set<string>()
   for (let id = folderId; id && !seen.has(id); id = state.folders.find((f) => f.id === id)?.parentId) {
     seen.add(id)
@@ -986,9 +1102,87 @@ export function changeSetOf(state: WorkState & { folders: { id: string; parentId
   return (state.noteWork ?? []).find((w) => w.noteId === note.id)?.changeSet ?? ruleFor(state, note.folderId)?.changeSet ?? 'shared'
 }
 
+/** A change set's name as a person gives it: trimmed, spaces kept single, at most 60 characters; undefined when empty. */
+export const changeSetName = (name: unknown) => {
+  const given = String(name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim()
+  return given ? given.slice(0, 60).trim() : undefined
+}
+
+/** Whether two change set names are the same name, whatever their case. */
+export const sameSetName = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+
+/** The named change set a note's work goes to, when a person gave it one. */
+export const setNameOf = (state: Pick<WorkState, 'noteWork'>, noteId?: string) => (noteId ? (state.noteWork ?? []).find((w) => w.noteId === noteId)?.setName : undefined)
+
+/** How a note's work goes on the board: the note's own choice, else its folder's rule, else one card. */
+export function workModeOf(state: Pick<WorkState, 'noteWork' | 'folderRules'> & { folders: { id: string; parentId?: string }[] }, note: { id: string; folderId?: string }): WorkMode {
+  return (state.noteWork ?? []).find((w) => w.noteId === note.id)?.workMode ?? ruleFor(state, note.folderId)?.workMode ?? 'one-card'
+}
+
+/** The branch a note's work goes to, when one was set: its cards carry it. */
+export const noteBase = (state: Pick<WorkState, 'noteWork'>, noteId?: string) => (noteId ? (state.noteWork ?? []).find((w) => w.noteId === noteId)?.base : undefined)
+
+/** A branch's name as git takes it: letters, digits and . _ / -, no "..", not starting or ending with / or a dot. */
+export const branchName = (name: unknown) => {
+  const given = String(name ?? '').trim()
+  return /^[\w][\w./-]{0,99}$/.test(given) && !given.includes('..') && !given.endsWith('/') && !given.endsWith('.') && !given.endsWith('.lock') ? given : undefined
+}
+
+/** The most parts one card holds: a note with more is more than one change, and is better split into notes. */
+export const partsMost = 12
+
+/** The most parts Distill should propose for a note that's one card: more is a sign the note is several changes. */
+export const partsWanted = 8
+
+/** What Distill is asked to find in a note, by how its work goes on the board. */
+export function distillAsk(mode: WorkMode) {
+  return mode === 'one-card'
+    ? `This note's work is one card: what you propose are that card's parts, worked by agents at the same time and shipped together. Propose 2 to ${partsWanted} meaningful pieces, divided by area so two parts rarely change the same files, each a real chunk of work rather than a step; one item if the note is one small job. ${byChangeAsk}`
+    : 'This note is a list of separate jobs: each item you propose becomes a card of its own.'
+}
+
+/**
+ * How Distill reads a note that holds several changes, each written up in a note of its own that it links to (a
+ * release and its features' specs): change by change, each change's parts quoting its own note, so each becomes a card.
+ */
+export const byChangeAsk = `A note that holds several changes, each written up in a note of its own that it links to (a release listing its features' specs, say), is read change by change: propose each change's parts from its own note, naming that note in from_note and quoting its words, 2 to ${partsMost} parts a change, one per repo or area. Each such note's parts become one card of their own, titled after it. A change this note holds with no note of its own is one item quoting this note, and becomes a card of its own. Follow what the note says about how its work is done (branches, order, which agents), leave out what can't start yet and say why on your card. If the note holds several changes and none has a note of its own, say on your card how it could be split rather than proposing more.`
+
+/** The note a proposal's words come from, whose card it is part of. */
+export const proposalSource = (proposal: Pick<Proposal, 'noteId' | 'fromNoteId'>) => proposal.fromNoteId ?? proposal.noteId
+
+/**
+ * Who Distill can mean a binder's work for: its agents by name, and which keep a shared tree (only those take the parts of
+ * a card worked in one), so what it proposes goes to an agent that can do it.
+ */
+export function distillRoster(agents: Agent[], binderId: string, binders: { id: string }[]) {
+  const here = agents.filter((a) => !a.revoked && worksIn(a, binderId, binders))
+  if (!here.length) return ''
+  return `The agents here (meant_for takes a name): ${here.map((a) => `${a.name}${sharesTrees(a) ? ' (keeps a shared tree)' : ''}`).join(', ')}.`
+}
+
+/**
+ * Where a card with parts shows on the board: in review or live as it says, else as its parts are going: blocked when
+ * one needs a person, working when one is being worked, ready otherwise. A card without parts shows as it is.
+ */
+export function shownStage(card: Pick<Card, 'stage' | 'sharedTree'>, parts: Pick<Card, 'stage' | 'needsYou' | 'permission'>[]): Stage {
+  if (!parts.length || card.stage === 'review' || card.stage === 'live' || card.stage === 'proposed') return card.stage
+  if (parts.some((p) => p.stage === 'blocked' || p.needsYou || (p.permission && !p.permission.answer))) return 'blocked'
+  if (parts.some((p) => p.stage === 'working')) return 'working'
+  // Every part done: a shared tree's card is being shipped (it's in review once its pull requests are open); a swarm's
+  // parts each have theirs.
+  if (parts.every((p) => p.stage === 'live' || p.stage === 'review')) return card.sharedTree ? 'working' : 'review'
+  return 'ready'
+}
+
+/** The branch a card's work was meant to land on: its own target, or its parent's (a part's), when one was named. */
+export function meantBase(state: Pick<WorkState, 'cards'>, cardId?: string) {
+  const card = state.cards.find((c) => c.id === cardId)
+  return card?.base ?? state.cards.find((c) => c.id === card?.parent)?.base
+}
+
 export function resumeFor(state: WorkState, agent: Agent, busy: string[] = []): Card | undefined {
   // A card it holds, not asking anything, where a person had the last word: an answer, a comment such as a nudge, or
-  // moving it back from blocked.
+  // moving it back from blocked. Or the hub's, sent back because its pull request's checks failed (resume).
   const people = (by: string) => by !== 'hub' && !state.agents.some((a) => a.id === by)
   return state.cards.find((c) => {
     if (c.agentId !== agent.id || c.stage !== 'working' || c.needsYou || busy.includes(c.id)) return false
@@ -996,7 +1190,7 @@ export function resumeFor(state: WorkState, agent: Agent, busy: string[] = []): 
     // line is the one wanted and a card keeps hundreds.
     let last: Activity | undefined
     for (let i = c.activity.length - 1; i >= 0 && !last; i--) if (c.activity[i].kind !== 'debrief' && c.activity[i].kind !== 'challenge' && c.activity[i].kind !== 'message') last = c.activity[i]
-    return !!last && (last.kind === 'answer' || last.kind === 'comment' || last.kind === 'moved') && people(last.by)
+    return !!last && (last.kind === 'answer' || last.kind === 'comment' || last.kind === 'moved') && (people(last.by) || last.resume === true)
   })
 }
 
@@ -1013,7 +1207,7 @@ export function handMove(card: Pick<Card, 'stage' | 'agentId'>, stage: Stage): P
   if (card.stage === stage) return undefined
   if (stage === 'working' && !(card.stage === 'blocked' && card.agentId)) return undefined
   const keep = stage === 'review' || stage === 'live' || stage === 'blocked' || stage === 'working'
-  return { stage, needsYou: undefined, permission: undefined, doing: undefined, stopped: undefined, ...(keep ? {} : { agentId: undefined, progress: undefined }) }
+  return { stage, needsYou: undefined, permission: undefined, doing: undefined, stopped: undefined, ...(keep ? {} : { agentId: undefined, heldBy: undefined, progress: undefined }) }
 }
 
 /** What a card is waiting on from a person, in a line: an agent's question, or a permission nobody has answered yet. */
@@ -1032,8 +1226,10 @@ export function nextFor(state: WorkState & { binders: { id: string; repo?: strin
   // the cards they wait on stand.
   const split = new Set<string>()
   const finished = new Map<string, boolean>()
+  const shared = new Set<string>()
   for (const c of state.cards) {
     if (c.parent && names.has(c.parent)) split.add(c.parent)
+    if (c.sharedTree) shared.add(c.id)
     if (waitedOn.has(c.id)) finished.set(c.id, !!finished.get(c.id) || c.stage === 'review' || c.stage === 'live')
   }
   // A card split into parts isn't offered whole, however far along the parts are: it follows them. A wait for a card that
@@ -1042,16 +1238,25 @@ export function nextFor(state: WorkState & { binders: { id: string; repo?: strin
   let best: Card | undefined
   for (const c of open) {
     if (split.has(c.id) || !c.waitsFor.every((w) => finished.get(w) ?? true)) continue
+    // A part of a shared tree goes to an agent whose runner keeps one, through Claude Code's hooks.
+    if (c.parent && shared.has(c.parent) && !sharesTrees(agent)) continue
     if (!best || meant(c) > meant(best) || (meant(c) === meant(best) && c.createdAt.localeCompare(best.createdAt) < 0)) best = c
   }
   return best
+}
+
+/** Whether an agent can work a part of a shared tree: Claude Code, on a runner new enough to keep one. */
+export function sharesTrees(agent: Pick<Agent, 'runner' | 'provider' | 'runnerSeen'>) {
+  return runnerShown(agent).tool === 'claude' && atLeast(agent.runnerSeen?.version, sharedTreesSince)
 }
 
 /**
  * Whether an agent may take a card, as the board offers them: one meant for it, whatever its binders and repos (a
  * person's to give), or one meant for nobody in a binder and repo it works in.
  */
-export function mayTake(state: { binders: { id: string; repo?: string; repos?: string[] }[]; agents?: { id: string; revoked?: boolean }[]; schedules?: Schedule[] }, agent: Pick<Agent, 'id' | 'binders' | 'repos'>, card: Pick<Card, 'meantFor' | 'binderId' | 'distillRule' | 'acceptedBy' | 'scheduleId'>) {
+export function mayTake(state: { binders: { id: string; repo?: string; repos?: string[] }[]; agents?: { id: string; revoked?: boolean }[]; schedules?: Schedule[] }, agent: Pick<Agent, 'id' | 'binders' | 'repos'>, card: Pick<Card, 'meantFor' | 'binderId' | 'distillRule' | 'acceptedBy' | 'scheduleId'> & { meantForName?: string; heldBy?: unknown }) {
+  // Meant for an MCP client by name, or held through someone's own: no agent of the hub's takes it.
+  if (card.meantForName || card.heldBy) return false
   const meant = meantForNow(state, card)
   if (meant) return meant === agent.id
   if (card.meantFor && pinned(state, card)) return false

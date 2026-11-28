@@ -31,7 +31,7 @@ beforeEach(() => {
       card('Held by their agent', 'working', { createdBy: 'sam', agentId: 'a2' }),
       card('Nobody’s', 'ready', { createdBy: 'sam' }),
     ],
-    proposals: [proposal('Mine proposed', { by: 'you' }), proposal('Theirs proposed', { by: 'sam' }), proposal('For my agent', { by: 'sam', meantFor: 'a1' })],
+    proposals: [proposal('Mine proposed', { by: 'you', noteId: 'n1' }), proposal('Theirs proposed', { by: 'sam', noteId: 'n2' }), proposal('For my agent', { by: 'sam', meantFor: 'a1', noteId: 'n3' })],
   }))
 })
 afterEach(() => {

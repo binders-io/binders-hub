@@ -106,6 +106,15 @@ describe('a held program', () => {
     await until(() => seen.ended)
   })
 
+  it('gives a card’s run no input in pipe mode, so a tool reading what’s piped to it till it ends goes straight on', async () => {
+    // As OpenCode's run does: it waited for ever on a pipe its holder kept open.
+    const held = await start(await root(), 'nothing-in', `cat; echo "read $(wc -c < /dev/stdin | tr -d ' ') more"`)
+    const seen = collect(held)
+    await until(() => seen.ended, 3000)
+    assert.equal(seen.text, 'read 0 more\n')
+    assert.deepEqual(await held.exit(), { code: 0, signal: null })
+  })
+
   it('isn’t a terminal in pipe mode, so tools print as they do for a program', async () => {
     const held = await start(await root(), 'seven', `test -t 1 && echo tty || echo pipe`)
     const seen = collect(held)

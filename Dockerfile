@@ -22,6 +22,10 @@ RUN npm test --prefix hub && npm test --prefix runner && npm test --prefix web &
 
 FROM base AS hub
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4400 WEB_DIR=/app/web/dist
+# Go, to pin Go modules across a change's repos when a shared tree ships and a change set merges (hub/src/goPins.ts). A
+# go.mod asking for a newer Go gets it from the Go module proxy.
+COPY --from=golang:1.26.11-trixie /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH
 COPY shared/package.json shared/package-lock.json shared/
 COPY hub/package.json hub/package-lock.json hub/
 RUN npm ci --omit=dev --prefix shared && npm ci --omit=dev --prefix hub && npm cache clean --force

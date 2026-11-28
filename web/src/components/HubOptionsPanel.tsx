@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { Building2, Check, GitCommitHorizontal, GitMerge, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
+import { Building2, Check, GitCommitHorizontal, GitMerge, LogIn, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
 import { call } from '../data/api'
 import type { HubOptions } from '../data/model'
 import { useStore } from '../data/store'
@@ -10,6 +10,8 @@ import { Dialog, EmptyState, Row, Rows, Section, Skeleton } from '../kit'
 
 type Locked = Partial<Record<keyof HubOptions, string>>
 type Implied = { admins: string[]; allowedUsers: string[]; allowedOrgs: string[] }
+/** The Binders people can sign in through, with whose GitHub App each is, and the one they do now. */
+type SignIn = { through?: string; binders: { id: string; name: string; app?: string; owner?: string }[] }
 
 /** Who's named, in a line: "@ana, @sam and 3 more". */
 function named(people: string[], at = true) {
@@ -89,15 +91,17 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
   const [failed, setFailed] = useState(false)
   const [locked, setLocked] = useState<Locked>({})
   const [implied, setImplied] = useState<Implied>({ admins: [], allowedUsers: [], allowedOrgs: [] })
+  const [signIn, setSignIn] = useState<SignIn>({ binders: [] })
   const [saved, setSaved] = useState<keyof HubOptions>()
   const [open, setOpen] = useState<keyof HubOptions>()
   const admin = !!state.me?.hubAdmin
 
-  const load = () => call<{ options?: HubOptions; locked: Locked; implied: Implied }>('GET', '/api/options').then((r) => {
+  const load = () => call<{ options?: HubOptions; locked: Locked; implied: Implied; signIn?: SignIn }>('GET', '/api/options').then((r) => {
     if (!r?.options) return setFailed(true)
     setOptions(r.options)
     setLocked(r.locked ?? {})
     setImplied(r.implied ?? { admins: [], allowedUsers: [], allowedOrgs: [] })
+    setSignIn(r.signIn ?? { binders: [] })
   }).catch(() => setFailed(true))
   useEffect(() => {
     void load()
@@ -110,10 +114,11 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
   }
 
   const save = async (fields: Partial<HubOptions>) => {
-    const result = await attempt(() => call<{ options: HubOptions; locked: Locked; implied: Implied }>('PATCH', '/api/options', fields))
+    const result = await attempt(() => call<{ options: HubOptions; locked: Locked; implied: Implied; signIn?: SignIn }>('PATCH', '/api/options', fields))
     if (!result) return
     setOptions(result.options)
     setImplied(result.implied)
+    if (result.signIn) setSignIn(result.signIn)
     setSaved(Object.keys(fields)[0] as keyof HubOptions)
     window.setTimeout(() => setSaved(undefined), 1500)
   }
@@ -149,6 +154,14 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
     return list.length ? `${named(list, at)}${through ? `, and ${through}` : ''}` : through || undefined
   }
   const anyone = !options.allowedUsers.length && !options.allowedOrgs.length && !implied.allowedUsers.length && !implied.allowedOrgs.length
+  // Which Binder's GitHub App signs people in at the hub's own address: a choice once there's more than one.
+  const appOf = (b?: SignIn['binders'][number]) => (b?.app ? `${b.app}, on ${b.owner}` : undefined)
+  const through = signIn.binders.find((b) => b.id === signIn.through)
+  const signInChoices: Choice<string>[] = [
+    { value: '', name: 'The first binder with a GitHub App', line: signIn.binders[0] ? `Now ${signIn.binders[0].name}’s.` : undefined },
+    ...signIn.binders.map((b) => ({ value: b.id, name: b.name, line: appOf(b) })),
+  ]
+  const choosing = signIn.binders.length > 1 || !!options.signInBinder
   return (
     <div className="hub-options">
       {who}
@@ -158,6 +171,13 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
           <Row icon={<Building2 size={16} />} title="Organizations" meta={people(options.allowedOrgs, implied.allowedOrgs, false) ?? 'None'} status={rowNote('allowedOrgs')} onPress={press('allowedOrgs')} trailing={off('allowedOrgs') ? 'none' : undefined} label={off('allowedOrgs') ? undefined : 'Organizations whose members may sign in. Change them'} />
         </Rows>
       </Section>
+      {choosing && (
+        <Section title="Signing in with GitHub" lead="At the hub’s own address, people sign in through one binder’s GitHub App. A private app lets in only its own organization’s members.">
+          <Rows label="Signing in with GitHub">
+            <Row icon={<LogIn size={16} />} title="Through" meta={through ? `${through.name}${through.owner ? ` (${through.owner})` : ''}` : 'No binder has a GitHub App'} status={rowNote('signInBinder')} onPress={press('signInBinder')} trailing={off('signInBinder') ? 'none' : undefined} label={off('signInBinder') ? undefined : `Signing in through ${through?.name ?? 'no binder'}. Change it`} />
+          </Rows>
+        </Section>
+      )}
       <Section title="Admins" lead="They change these settings and how the hub reaches GitHub.">
         <Rows label="Admins">
           <Row icon={<ShieldCheck size={16} />} title="Admins" meta={people(options.admins, implied.admins, true) ?? 'Nobody named'} status={rowNote('admins')} onPress={press('admins')} trailing={off('admins') ? 'none' : undefined} label={off('admins') ? undefined : 'The hub’s admins. Change them'} />
@@ -174,6 +194,7 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
             <PeopleInput id="allowed-orgs" kind="org" value={options.allowedOrgs} implied={implied.allowedOrgs} impliedWhy="owns the GitHub App" disabled={off('allowedOrgs')} onChange={(allowedOrgs) => void save({ allowedOrgs })} />
           </PeopleDialog>
         )}
+        {open === 'signInBinder' && <ChoiceDialog key="sign-in" title="Signing in with GitHub" lead="The binder whose GitHub App people sign in through at the hub’s own address. At a binder’s own address, they sign in through its app." choices={signInChoices} value={options.signInBinder} onPick={(signInBinder) => void save({ signInBinder })} onClose={() => setOpen(undefined)} note={note('signInBinder')} />}
         {open === 'admins' && (
           <PeopleDialog key="admins" title="Admins" label="People" lead="Whoever made the GitHub App is one. Naming more hands this over too: from then on only admins can change it." onClose={() => setOpen(undefined)} note={note('admins')}>
             <PeopleInput id="admins" kind="user" value={options.admins} implied={implied.admins} impliedWhy="made the GitHub App" disabled={off('admins')} onChange={(admins) => void save({ admins })} />

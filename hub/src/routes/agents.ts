@@ -7,6 +7,7 @@ import { agentRepos, defaultRunner, runnerShown, sameRepo, type Agent, type Agen
 import { findable, preferred, type AgentTool } from '../../../shared/agents.ts'
 import { hostName } from '../brain/machines.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { MachineTerminals } from '../../../shared/terminal.ts'
 import type { Context } from './context.ts'
 import { whatsWrongWithEndpoint } from '../agent/endpoint.ts'
 import { candidates, gateways } from '../brain/autoPick.ts'
@@ -15,6 +16,9 @@ import { candidates, gateways } from '../brain/autoPick.ts'
 
 /** The provider the Agents page gives an agent that runs a tool. */
 const providerFor = (tool: AgentTool): Provider => (tool === 'codex' ? 'openai' : tool === 'custom' || tool === 'binders' ? 'other' : tool)
+
+/** The most of a person's multiplexer layout the hub keeps. */
+const layoutsMost = 100_000
 
 export async function agentRoutes(app: FastifyInstance, context: Context) {
   const { spaces, auth, options, terminals, sp, login, param, isAdmin, namedAdmin, act, bodyOf, mayLinkAll, brainMachines, brainSettings, sandboxes } = context
@@ -116,19 +120,62 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
     return agent
   }
   app.get('/api/agents/:id/terminals', act(async (request) => terminals.list(`${sp(request).id}/${ownAgent(request, param(request, 'id')).id}`)))
+  /** A terminal's socket is only from the web app's own pages: another site's page can't open one with your cookie. */
+  const fromHere = (request: FastifyRequest) => {
+    try {
+      const origin = String(request.headers.origin ?? '')
+      return new URL(origin).origin === new URL(options.publicUrl).origin || new URL(origin).host === request.headers.host
+    } catch {
+      return false
+    }
+  }
+  /**
+   * Every agent a person owns, in each binder they're in and don't only read: the machines whose terminals they may
+   * open, as one terminal's route allows (its owner, never a reader).
+   */
+  const ownedAgents = async (who: string) => {
+    const owned: { space: string; spaceName: string; agent: Agent }[] = []
+    for (const { info, role } of spaces.forPerson(who, isAdmin(who))) {
+      if (role === 'reader') continue
+      const space = await spaces.start(info.id).catch(() => undefined)
+      for (const agent of space?.hub.state.agents ?? []) if (!agent.revoked && agent.owner.toLowerCase() === who.toLowerCase()) owned.push({ space: info.id, spaceName: info.name, agent })
+    }
+    return owned
+  }
+  const machinesOf = (owned: Awaited<ReturnType<typeof ownedAgents>>): MachineTerminals[] => owned.map(({ space, spaceName, agent }) => ({ space, spaceName, agentId: agent.id, agentName: agent.name, ...(agent.runsOn ? { runsOn: agent.runsOn } : {}), ...terminals.list(`${space}/${agent.id}`) }))
+  // The multiplexer's layout, kept for the person on this hub, whichever binder they're in.
+  app.get('/api/me/layouts', act(async (request) => ({ layouts: await spaces.ownOf(login(request), 'terminal-layouts') })))
+  app.put('/api/me/layouts', act(async (request) => {
+    const body = request.body as { layouts?: unknown } | undefined
+    const kept = JSON.stringify(body?.layouts ?? null)
+    if (kept.length > layoutsMost) throw new Refused('That layout is more than this hub keeps: close some panes or workspaces.')
+    await spaces.keepOwn(login(request), 'terminal-layouts', body?.layouts ?? null)
+    return { ok: true }
+  }))
+  // Every terminal of yours, on every machine, across your binders; and one socket for the multiplexer's every pane.
+  app.get('/api/me/terminals', act(async (request) => machinesOf(await ownedAgents(login(request)))))
+  app.get('/api/me/terminals/mux', { websocket: true }, (socket, request) => {
+    if (!fromHere(request)) {
+      socket.send(JSON.stringify({ type: 'closed', pane: '*', why: 'Terminals open from the hub’s own pages only.' }))
+      return socket.close(1000)
+    }
+    const who = login(request)
+    terminals.mux(socket, who, {
+      agent: async (space, agentId) => {
+        const found = (await ownedAgents(who)).find((o) => o.space === space && o.agent.id === agentId)
+        if (!found) throw new Refused('That isn’t an agent of yours in a binder you work in: only an agent’s owner opens a terminal on its machine.')
+        return `${space}/${agentId}`
+      },
+      machines: async () => {
+        const owned = await ownedAgents(who)
+        return { keys: owned.map((o) => `${o.space}/${o.agent.id}`), list: () => machinesOf(owned) }
+      },
+    })
+  })
   app.get('/api/terminal', { websocket: true }, (socket, request) => {
     const query = request.query as { agent?: string; sid?: string; cols?: string; rows?: string }
-    // Only from the web app's own pages: another site's page can't open one with your cookie.
-    const origin = String(request.headers.origin ?? '')
-    const fromHere = (() => {
-      try {
-        return new URL(origin).origin === new URL(options.publicUrl).origin || new URL(origin).host === request.headers.host
-      } catch {
-        return false
-      }
-    })()
     try {
-      if (!fromHere) throw new Refused('A terminal opens from the hub’s own pages only.')
+      if (!fromHere(request)) throw new Refused('A terminal opens from the hub’s own pages only.')
       const agent = ownAgent(request, String(query.agent ?? ''))
       terminals.viewer(socket, `${sp(request).id}/${agent.id}`, login(request), { sid: query.sid || undefined, cols: query.cols, rows: query.rows })
     } catch (error) {

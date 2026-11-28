@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { agent, card, entry, hear, hubState, mount, settle, standInHub } from './harness'
+import { agent, card, entry, hear, hubState, mount, settle, standInHub, standInRoute } from './harness'
 import type { Card, ChangeSet, Proposal } from '../src/data/model'
 import { UIContext } from '../src/ui'
 import { Flow } from '../src/screens/Flow'
@@ -123,9 +123,28 @@ describe('the board', () => {
   })
 })
 
+describe('a card with parts', () => {
+  it('holds its parts in it, not in the columns, and stands where they are', async () => {
+    standInHub(() => hubState({ cards: [
+      card('Flags', 'ready', { id: 'c1', sharedTree: true, waitsFor: ['p1', 'p2'] }),
+      card('The catalog', 'working', { id: 'p1', parent: 'c1', agentId: 'a1', doing: 'Writing it' }),
+      card('The admin page', 'ready', { id: 'p2', parent: 'c1' }),
+    ], agents: [agent] }))
+    await mount(<UIContext.Provider value={ui('b1')}><Flow /></UIContext.Provider>)
+    const working = within(column('Agents working'))
+    // In Agents working, as one of its parts is; the parts are rows in it, not cards of their own.
+    expect(working.getByText('Flags')).toBeTruthy()
+    expect(within(working.getByRole('list', { name: 'Its parts' })).getByText('The catalog')).toBeTruthy()
+    expect(working.getByText('0 of 2 parts done, one tree')).toBeTruthy()
+    expect(within(column('Ready')).queryByText('The admin page')).toBeNull()
+    expect(column('Agents working').querySelector('header .num')?.textContent).toBe('1')
+  })
+})
+
 describe('what Distill proposed', () => {
   const proposal = (id: string, over: Partial<Proposal> = {}): Proposal => ({ id, binderId: 'b1', noteId: 'n1', title: id, quote: '', brief: '', doneWhen: '', size: 'S', by: 'a1', state: 'new', ...over })
-  const waiting = [proposal('First idea'), proposal('Second idea'), proposal('In the other binder', { binderId: 'b2' }), proposal('Already dismissed', { state: 'dismissed' })]
+  // From two notes: one note's proposals together are the parts of its card (below), and these are one each.
+  const waiting = [proposal('First idea'), proposal('Second idea', { noteId: 'n2' }), proposal('In the other binder', { binderId: 'b2' }), proposal('Already dismissed', { state: 'dismissed' })]
   const withBoard = (cards: Card[]) => () => hubState({ binders: [{ id: 'b1', name: 'Binder' }, { id: 'b2', name: 'Other' }], cards, proposals: waiting })
   const open = () => mount(<UIContext.Provider value={ui('b1')}><Flow /></UIContext.Provider>)
   const headerCount = () => column('Proposed').querySelector('header .num')?.textContent
@@ -176,6 +195,20 @@ describe('what Distill proposed', () => {
     const before = { ...drawn.cards }
     press('Hide proposed')
     expect(drawn.cards['Ready one']).toBe(before['Ready one'])
+  })
+
+  it('shows a note’s proposals together, as the parts of its one card, and accepts them as that card', async () => {
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], notes: [{ id: 'n1', title: 'Flags', binderId: 'b1', editedAt: '2026-11-20T00:00:00.000Z', editors: ['you'], text: '# Flags\n' }], cards: [], proposals: [proposal('First idea'), proposal('Second idea')] }))
+    const accepted = standInRoute('POST', '/api/notes/n1/accept', () => [card('Flags'), card('First idea'), card('Second idea')])
+    await open()
+    expect(headerCount()).toBe('1')
+    const item = within(column('Proposed'))
+    expect(item.getByText('2 parts')).toBeTruthy()
+    fireEvent.click(item.getByRole('button', { name: 'Flags' }))
+    expect(item.getByText('First idea')).toBeTruthy()
+    fireEvent.click(item.getByRole('button', { name: 'Accept as one card' }))
+    await waitFor(() => expect(accepted).toHaveLength(1))
+    expect(accepted[0]).toEqual({ ids: ['First idea', 'Second idea'] })
   })
 
   it('offers nothing to hide when nothing is waiting in this binder', async () => {

@@ -63,7 +63,7 @@ export function SideAgents({ agents }: { agents: Agent[] }) {
       {sorted.map((agent) => {
         const cards = held(agent)
         const mine = may && agent.owner.toLowerCase() === me
-        const terminalTool = !isModelAgent(agent) && (agent.runner?.tool ?? 'claude') !== 'custom' && !toolInfo(agent.runner?.tool ?? 'claude').noTerminal
+        const terminalTool = !isModelAgent(agent) && (agent.runner?.tool ?? 'claude') !== 'custom' && !toolInfo(agent.runner?.tool ?? 'claude').noTerminal && agent.runnerSeen?.platform !== 'win32'
         const open = mine ? terminals[agent.id]?.sessions ?? [] : []
         const asks = cards.filter((c) => c.needsYou).length
         const has = cards.length + open.length > 0

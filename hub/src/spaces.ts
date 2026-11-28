@@ -150,6 +150,21 @@ export class Spaces {
   private firstId?: string
 
   /** `make` starts a Binder's parts; the first Binder is the one this hub had before it held several. */
+  /** Something a person keeps for themselves on this hub, whichever binder they're in: their terminals' layout, say. */
+  async ownOf(login: string, name: string): Promise<unknown> {
+    const raw = await this.kv.get(`person:${login.toLowerCase()}:${name}`).catch(() => undefined)
+    if (!raw) return null
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+
+  async keepOwn(login: string, name: string, value: unknown) {
+    await this.kv.set(`person:${login.toLowerCase()}:${name}`, JSON.stringify(value))
+  }
+
   constructor(kv: KV, make: (id: string, info: SpaceInfo) => Promise<Space>) {
     this.kv = kv
     this.make = make
@@ -288,6 +303,16 @@ export class Spaces {
   info(id: string) {
     const info = this.byId.get(id)
     return info && !info.removedAt ? info : undefined
+  }
+
+  /**
+   * The Binder people sign in through: the first of `preferred` (the one they're at, then the hub's choice in Settings)
+   * that has a GitHub App to sign in with, else the first Binder that has one. A personal Binder signs in through its
+   * home's, so it's never one.
+   */
+  signInThrough(...preferred: (string | undefined)[]): string | undefined {
+    const can = (id?: string) => !!id && !!this.info(id) && !this.info(id)?.personal && !!this.get(id)?.github.signIn()
+    return preferred.find(can) ?? this.list().find((s) => can(s.id))?.id
   }
 
   /** Addresses of Binders being made right now: taken, though they aren't in the list yet. */

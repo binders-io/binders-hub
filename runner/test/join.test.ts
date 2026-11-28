@@ -257,5 +257,9 @@ describe('what it finds on the machine', () => {
     assert.deepEqual(await reposHere(join(code, 'web', 'src')), ['acme/web'], 'a folder in a repo is that repo’s')
     assert.deepEqual(await reposHere(join(code, 'notes')), [])
     assert.deepEqual(await reposHere(join(code, 'nowhere')), [])
+    // A workspace of more than a dozen: every one, as an agent set up there works in all of them.
+    const many = await mkdtemp(join(tmpdir(), 'binders-join-many-'))
+    for (let i = 1; i <= 20; i++) await repo(many, `repo-${String(i).padStart(2, '0')}`, `https://github.com/acme/repo-${i}.git`)
+    assert.equal((await reposHere(many)).length, 20)
   })
 })

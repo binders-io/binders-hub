@@ -1,7 +1,7 @@
 import { space } from '../data/space'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUpRight, CalendarClock, Check, ChevronLeft, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronLeft, Layers, ListChecks, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, Sparkles, Trash2, X } from 'lucide-react'
 import { useKeyboardRoom } from '../components/useKeyboardRoom'
 import { stages } from '../data/model'
 import { isOnline, nameFor, sameFields, sameValues, useActions, useClock, useHub, useLiveNote, useNoteText, usePresence, type State } from '../data/store'
@@ -23,7 +23,7 @@ import { MarkdownEditor, type EditorHandle } from '../editor/MarkdownEditor'
 import { Toolbar } from '../editor/Toolbar'
 import type { Marks, WorkMark } from '../editor/workMarks'
 import { linksIn, slug } from '../../../shared/notes.ts'
-import { cardNumber, changeSetOf } from '../../../shared/work.ts'
+import { cardNumber, changeSetOf, proposalKeptDays, workModeOf } from '../../../shared/work.ts'
 import { go, href } from '../route'
 import { useUI } from '../ui'
 import { openMenu } from '../components/ContextMenu'
@@ -134,10 +134,27 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
     const here = state.notes.find((n) => n.id === noteId)
     return !!here && changeSetOf(state, here) === 'own'
   })
+  // The branch the note's work goes to (a release candidate, say): its cards start from it and their pull requests go to it.
+  const base = useHub((state) => (state.noteWork ?? []).find((w) => w.noteId === noteId)?.base ?? '')
+  // The change set its work goes to by name (a release, say), shared with every note given the same name.
+  const setName = useHub((state) => (state.noteWork ?? []).find((w) => w.noteId === noteId)?.setName ?? '')
+  // Most notes are one card, with what Distill finds as its parts; a list of separate jobs is a card per item.
+  const oneCard = useHub((state) => {
+    const here = state.notes.find((n) => n.id === noteId)
+    return !here || workModeOf(state, here) === 'one-card'
+  })
   usePresence()
   const proposals = useMemo(() => allProposals.filter((p) => p.noteId === noteId && p.state !== 'dismissed'), [allProposals, noteId])
   const fresh = useMemo(() => proposals.filter((p) => p.state === 'new'), [proposals])
-  const items = useMemo(() => allCards.filter((c) => c.noteId === noteId && !isDistill(c.title)), [allCards, noteId])
+  // A reading done change by change: what quotes a note this one links to is that note's card, what quotes this one a
+  // card of its own each. How many cards accepting it all makes.
+  const byChange = fresh.some((p) => p.fromNoteId)
+  const cardsMade = byChange ? new Set(fresh.map((p) => p.fromNoteId ?? p.id)).size : 1
+  // The linked notes' titles, as one string so typing in a note (which changes the notes) doesn't redraw this.
+  const fromKey = useHub((state) => [...new Set(proposals.map((p) => p.fromNoteId).filter(Boolean))].map((id) => `${id}\u0001${state.notes.find((n) => n.id === id)?.title ?? 'a linked note'}`).join('\u0002'))
+  const fromTitles = useMemo(() => Object.fromEntries(fromKey ? fromKey.split('\u0002').map((entry) => entry.split('\u0001')) : []), [fromKey])
+  // The work itself: a card with parts is counted by its parts.
+  const items = useMemo(() => allCards.filter((c) => c.noteId === noteId && !isDistill(c.title) && !allCards.some((p) => p.parent === c.id)), [allCards, noteId])
   const distillCard = useMemo(() => allCards.filter((c) => c.noteId === noteId && isDistill(c.title)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0], [allCards, noteId])
   const distilling = !!distillCard && distillCard.stage !== 'live'
   const agents = useMemo(() => allAgents.filter((a) => !a.revoked), [allAgents])
@@ -242,6 +259,8 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
   }
   const path = ['notes', binder?.name ?? '', ...trail].map(slug).join('/') + `/${slug(note.title)}.md`
   const toggleOwnSet = () => void attempt(() => call('PUT', `/api/notes/${note.id}/change-set`, { changeSet: ownSet ? 'shared' : 'own' })).then((done) => { if (done !== undefined) toast(ownSet ? 'This note’s work joins the open change set.' : 'This note’s work gets its own change set.') })
+  const toggleWorkMode = () => void attempt(() => call('PUT', `/api/notes/${note.id}/work-mode`, { workMode: oneCard ? 'card-per-item' : 'one-card' })).then((done) => { if (done !== undefined) toast(oneCard ? 'What Distill finds here becomes a card each.' : 'This note is one card, with what Distill finds as its parts.') })
+  const workModeItem = { label: oneCard ? 'A card for each item' : 'One card for the note', icon: oneCard ? <ListChecks size={14} /> : <Layers size={14} />, onSelect: toggleWorkMode }
   const deleteThis = () => {
     // The note next to it in the same binder opens, else the first anywhere.
     const rest = store.current().notes.filter((n) => n.id !== note.id)
@@ -274,6 +293,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
               <NoteControls note={note} mayChange={mayChange} more={mayChangeBinder ? [
                 { label: scheduled ? `Schedules (${scheduled})` : 'Schedule it', icon: <CalendarClock size={14} />, onSelect: () => setScheduling(true) },
                 { label: ownSet ? 'Join the open change set' : 'Give it its own change set', icon: <GitPullRequest size={14} />, onSelect: toggleOwnSet },
+                workModeItem,
                 { separator: true },
                 { label: 'Delete this note', icon: <Trash2 size={14} />, danger: true, confirm: 'Delete this note for good?', onSelect: deleteThis },
               ] : []} />
@@ -282,16 +302,18 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <span className="view-buttons">
               {/* What the note is and what's done to it, then how the screen is laid out; the rare things in its ⋯. */}
               <NoteControls note={note} mayChange={mayChange} bar
-                flags={mayChangeBinder && (scheduled > 0 || ownSet) ? (
+                flags={mayChangeBinder && (scheduled > 0 || ownSet || !oneCard) ? (
                   <>
                     {scheduled > 0 && <button type="button" className="note-flag" onClick={() => setScheduling(true)} title="Run as a card on a timer. Press to see its schedules"><CalendarClock size={13} aria-hidden="true" /> Scheduled</button>}
                     {ownSet && <span className="note-flag" title="This note’s work gets a change set of its own"><GitPullRequest size={13} aria-hidden="true" /> Own change set</span>}
+                    {!oneCard && <span className="note-flag" title="What Distill finds in this note becomes a card each, not parts of one card"><ListChecks size={13} aria-hidden="true" /> A card per item</span>}
                   </>
                 ) : undefined}
                 more={[
                   ...(mayChangeBinder ? [
                     { label: scheduled ? `Schedules (${scheduled})` : 'Schedule it', icon: <CalendarClock size={14} />, onSelect: () => setScheduling(true) },
                     { label: ownSet ? 'Join the open change set' : 'Give it its own change set', icon: <GitPullRequest size={14} />, onSelect: toggleOwnSet },
+                    workModeItem,
                   ] : []),
                   ...(!popped ? [{ label: 'Open in a window of its own', icon: <ExternalLink size={14} />, onSelect: () => popOut('note', note.id) }] : []),
                   ...(mayChangeBinder ? [{ separator: true as const }, { label: 'Delete this note', icon: <Trash2 size={14} />, danger: true, confirm: 'Delete this note for good? Press again', onSelect: deleteThis }] : []),
@@ -343,6 +365,8 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         ) : (
           <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a>, and it can distill this note into work items.</p>
         )}
+        {mayChangeBinder && <TargetBranch noteId={note.id} base={base} />}
+        {mayChangeBinder && <SetName noteId={note.id} name={setName} />}
         {distillCard && distilling && <DistillStatus card={distillCard} />}
 
         {items.length > 0 && (
@@ -362,10 +386,16 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         <div className="proposals">
           {fresh.length > 1 && (
             <div className="proposals-head">
-              <span>{fresh.length} proposed</span>
-              <button className="text-button" onClick={() => void (async () => { for (const p of fresh) await attempt(() => store.acceptProposal(p.id)) })()}>Accept all</button>
+              <span>{oneCard ? (byChange ? `${fresh.length} parts, in ${cardsMade} cards` : `${fresh.length} parts of this note’s card`) : `${fresh.length} proposed`}</span>
+              <span className="proposals-all">
+                {oneCard
+                  ? <button className="button small primary" onClick={() => void attempt(() => store.acceptReading(note.id)).then((made) => { if (made?.[0]) toast(byChange ? `On the board as ${made.filter((c) => !c.parent).length} cards.` : 'On the board as one card, with its parts.', { action: { label: 'Open', run: () => openItem(made[0].id) } }) })}>{byChange ? `Accept as ${cardsMade} cards` : 'Accept as one card'}</button>
+                  : <button className="text-button" onClick={() => void (async () => { for (const p of fresh) await attempt(() => store.acceptProposal(p.id)) })()}>Accept all</button>}
+                <button className="text-button" onClick={() => { for (const p of fresh) store.dismissProposal(p.id) }}>Dismiss all</button>
+              </span>
             </div>
           )}
+          {fresh.length > 0 && <p className="proposals-kept faint">What nobody accepts or dismisses goes after {proposalKeptDays} days, and Distill again replaces it.</p>}
           <AnimatePresence initial={false}>
             {proposals.map((p) => {
               const by = allAgents.find((a) => a.id === p.by)
@@ -378,10 +408,11 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
                     <span className="size">{p.size}</span>
                   </div>
                   <h3>{p.title}</h3>
+                  {p.fromNoteId && <span className="faint proposal-from-note">From “{fromTitles[p.fromNoteId]}”</span>}
                   <q>{p.quote}</q>
                   {p.state === 'new' ? (
                     <div className="proposal-actions">
-                      <button className="mini-button primary" onClick={() => void attempt(() => store.acceptProposal(p.id))}><Check size={12} strokeWidth={3} /> Accept</button>
+                      <button className={`mini-button${oneCard && fresh.length > 1 ? '' : ' primary'}`} title={oneCard && fresh.length > 1 ? 'A card of its own, not a part of the note’s card' : undefined} onClick={() => void attempt(() => store.acceptProposal(p.id))}><Check size={12} strokeWidth={3} /> {oneCard && fresh.length > 1 ? 'Its own card' : 'Accept'}</button>
                       <button className="mini-button" onClick={() => store.dismissProposal(p.id)}><X size={12} strokeWidth={3} /> Dismiss</button>
                     </div>
                   ) : (
@@ -632,4 +663,52 @@ function EditedAt({ note }: { note: { editedAt: string; editedBy?: string; edito
   const by = note.editedBy ?? (note.editors.length === 1 ? note.editors[0] : undefined)
   const full = new Date(note.editedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
   return <time className="note-edited" dateTime={note.editedAt} title={`Last edited ${full}`}>Edited {phrase}{by ? ` by ${nameFor({ agents }, by)}` : ''}</time>
+}
+
+/**
+ * The change set a note's work goes to, by name: every note given the same name (a release, say) has its pull requests in
+ * one set, made with that name. Its open pull requests waiting in another set that's assembling move there too. Empty:
+ * the set that's open, or its own.
+ */
+function SetName({ noteId, name }: { noteId: string; name: string }) {
+  const [value, setValue] = useState(name)
+  useEffect(() => setValue(name), [name])
+  const save = () => {
+    const next = value.trim()
+    if (next === name) return
+    void attempt(() => call<{ moved: number }>('PUT', `/api/notes/${noteId}/set-name`, { name: next || null })).then((done) => {
+      if (done === undefined) return setValue(name)
+      const moved = done?.moved ? `, with its ${done.moved} open pull request${done.moved === 1 ? '' : 's'}` : ''
+      toast(next ? `This note’s work goes to the change set “${next}”${moved}.` : `This note’s work joins the open change set${moved}.`)
+    })
+  }
+  return (
+    <label className="distill-base">
+      <span>Change set</span>
+      <input value={value} onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} placeholder="The one that’s open" aria-label="Change set for this note’s work, by name" spellCheck={false} maxLength={60} />
+    </label>
+  )
+}
+
+/**
+ * The branch a note's work goes to, set as it's distilled: its cards start from it and their pull requests go to it, in
+ * each repo that has it. Empty: each repo's default branch.
+ */
+function TargetBranch({ noteId, base }: { noteId: string; base: string }) {
+  const [value, setValue] = useState(base)
+  useEffect(() => setValue(base), [base])
+  const save = () => {
+    const next = value.trim()
+    if (next === base) return
+    void attempt(() => call('PUT', `/api/notes/${noteId}/base`, { base: next || null })).then((done) => {
+      if (done !== undefined) toast(next ? `This note’s work goes to ${next}, where a repo has it.` : 'This note’s work goes to each repo’s default branch.')
+      else setValue(base)
+    })
+  }
+  return (
+    <label className="distill-base">
+      <span>Target branch</span>
+      <input value={value} onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} placeholder="Each repo’s default" aria-label="Target branch for this note’s work" spellCheck={false} autoCapitalize="off" maxLength={100} />
+    </label>
+  )
 }

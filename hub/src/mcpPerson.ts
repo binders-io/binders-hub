@@ -5,7 +5,7 @@ import { binderContext, howBindersWorks } from '../../shared/guide.ts'
 import { commentOn, propose } from './noteChanges.ts'
 import { briefText, docsFolderName, docsGiven, repoDocs } from '../../shared/briefs.ts'
 import { byWorst, challengeSet, doneWhenPoints, numberedDiff, setOfCard } from '../../shared/changeSet.ts'
-import { agentNamed, binderRepos, briefId, briefOf, goesBy, type Card, type FileDiff } from '../../shared/work.ts'
+import { agentNamed, binderRepos, briefId, briefOf, clientName, goesBy, proposalKeptDays, sameName, workModeOf, type Card, type FileDiff, type Proposal } from '../../shared/work.ts'
 import type { Actions } from './actions.ts'
 import { Refused, type Hub } from './hub.ts'
 import { Refusal } from './auth.ts'
@@ -13,6 +13,8 @@ import { ask, askText, type SpaceBrain } from './brain/brain.ts'
 import { agentOnline } from './brain/board.ts'
 import { chosenHome } from './brain/captures.ts'
 import { personalId, readerWords, type Role } from './spaces.ts'
+import { proposeWork } from './proposals.ts'
+import { stamped } from './history.ts'
 import type { BrainSettingsStore } from './brain/settings.ts'
 
 // The hub's MCP server for a person's own terminal, not an agent's: signed in through OAuth, it reads and writes the
@@ -55,11 +57,16 @@ to see and move.
 How to work:
 1. list_binders, list_notes, list_tasks and get_task show what's here. get_note reads a note in full.
 2. create_note, append_to_note, edit_note, create_folder and move_note write notes, as the person would in the editor.
-3. create_task puts a card on a binder's board (ready for an agent); comment_task says something on a card; assign_task
-   gives a ready card to an agent by name; stop_task ends the work on a card and keeps it from being picked up.
+3. create_task puts a card on a binder's board (ready for an agent), with note for the note it comes from (link_task ties
+   one to its note afterwards); comment_task says something on a card; assign_task
+   gives a ready card to an agent by name; stop_task ends the work on a card and keeps it from being picked up;
+   split_task splits a card into parts for a swarm, in one shared tree if asked (create_task with held keeps a card in
+   Proposed until then, as an idle agent takes a ready one at once); delete_task puts a card in the binder's trash.
 4. get_change_set, get_debrief, get_challenge_set and get_challenge show what a card's work proposes, how it was
    explained, and what a second agent found wrong with it.
-5. propose_work_items is Distill: it reads a note and proposes cards, which the person accepts on the board.
+5. propose_work_items is Distill: it reads a note and proposes its work, which the person accepts on the board. get_note
+   shows what's still waiting (proposed_work); accept_proposals accepts it, as the note's one card with each proposal a
+   part of it (most notes), and dismiss_proposals dismisses it.
 6. ask answers a question from the binders' notes and cards, citing them. capture puts a dictation, a conversation or a
    meeting's transcript in a binder as a note, summed up when the hub has a model; its folder's rules then apply.
 
@@ -67,7 +74,11 @@ Connected to several binders: list_binders gives each one's id. A tool that work
 given a card's, note's or change set's id finds it where it is, and takes binder too when that id is in more than one.
 Each binder is kept apart: a note moves, a card waits and an agent takes work only within its own.
 
-There is no wait_for_work, claim_task or complete_task here: those are an agent's, and its runner does them.`
+7. claim_task, update_task, complete_task and release_task work a card yourself, through this client, as the name it
+   goes by: a card a person meant for that name (assign_task with mcp_client), or one meant for no one. list_tasks with
+   for finds them. The work is yours, through it. A card meant for an agent on the hub is that agent's.
+
+There is no wait_for_work here: an agent's runner waits for work.`
 
 const stageFor = (stage: Card['stage']) => (stage === 'live' ? 'done' : stage)
 
@@ -150,7 +161,8 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
     const { hub, actions } = place
     return {
       id: card.id, title: card.title, ...binderOf(place, card.binderId), repo: actions.repoOf(card), stage: stageFor(card.stage), size: card.size,
-      holder: hub.state.agents.find((a) => a.id === card.agentId)?.name, holder_id: card.agentId, meant_for: hub.state.agents.find((a) => a.id === card.meantFor)?.name,
+      holder: card.heldBy ? `${card.heldBy.as} (@${card.heldBy.login}’s MCP client)` : hub.state.agents.find((a) => a.id === card.agentId)?.name, holder_id: card.agentId,
+      meant_for: card.meantForName ?? hub.state.agents.find((a) => a.id === card.meantFor)?.name, ...(card.meantForName ? { meant_for_mcp_client: true } : {}),
       issue: card.issue?.url, waits_for: card.waitsFor, needs_you: card.needsYou,
     }
   }
@@ -255,12 +267,19 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
     return text('Said.')
   }))
 
-  server.registerTool('get_note', { description: 'A note’s Markdown, by id or title, with the cards that came from it and, in full, the notes it links to. Words a work item quotes come from the note itself.', inputSchema: { id: z.string(), binder: whichBinder } }, run(async ({ id, binder }: { id: string; binder?: string }) => {
+  /** What Distill proposed from a note that's still waiting for a person to accept or dismiss it. */
+  const proposedWork = (place: PersonPlace, noteId: string) => {
+    const waiting = place.hub.state.proposals.filter((p) => p.noteId === noteId && p.state === 'new')
+    const from = (p: Proposal) => (p.fromNoteId ? { from: place.hub.state.notes.find((n) => n.id === p.fromNoteId)?.title } : {})
+    return waiting.length ? { proposed_work: waiting.map((p) => ({ id: p.id, title: p.title, size: p.size, since: p.since, ...from(p) })) } : {}
+  }
+
+  server.registerTool('get_note', { description: 'A note’s Markdown, by id or title, with the cards that came from it, what Distill proposed from it that’s still waiting (proposed_work) and, in full, the notes it links to. Words a work item quotes come from the note itself.', inputSchema: { id: z.string(), binder: whichBinder } }, run(async ({ id, binder }: { id: string; binder?: string }) => {
     const { place, note } = noteAt(id, binder, 'read')
     const { hub } = place
     const cards = (note.work ?? []).map((w) => hub.state.cards.find((c) => c.id === w.itemId)).filter((c): c is Card => !!c).map((c) => summary(place, c))
     const { linked, left } = linkedNotes(hub.state.notes, note)
-    return text({ id: note.id, title: titleOf(note.text), ...(several ? binderOf(place, note.binderId) : {}), text: note.text, cards, ...(linked.length ? { linked: linked.map((n) => ({ id: n.id, title: titleOf(n.text), text: n.text })) } : {}), ...(left.length ? { linked_too_long: left } : {}), ...(note.locked ? { locked: { by: note.locked.by, note: 'Propose changes to this note with propose_note_change.' } } : {}), ...(openProposals(place, note.id).length ? { open_proposals: openProposals(place, note.id) } : {}) })
+    return text({ id: note.id, title: titleOf(note.text), ...(several ? binderOf(place, note.binderId) : {}), text: note.text, cards, ...(linked.length ? { linked: linked.map((n) => ({ id: n.id, title: titleOf(n.text), text: n.text })) } : {}), ...(left.length ? { linked_too_long: left } : {}), ...(note.locked ? { locked: { by: note.locked.by, note: 'Propose changes to this note with propose_note_change.' } } : {}), ...(openProposals(place, note.id).length ? { open_proposals: openProposals(place, note.id) } : {}), ...proposedWork(place, note.id) })
   }))
 
   server.registerTool('create_note', { description: 'Makes a note in a binder from Markdown.', inputSchema: { binder: z.string(), text: z.string() } }, run(async ({ binder, text: body }: { binder: string; text: string }) => {
@@ -342,6 +361,19 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
     return text(`Moved “${titleOf(note.text)}” to ${target.binder.name}${into ? ` / ${into.name}` : ''}.`)
   }))
 
+  server.registerTool('set_note_change_set', {
+    description: 'Names the change set a note’s work goes to (a release, say: "V0.20"): every note given the same name has its pull requests in one set of that name, made when none is open. Its open pull requests still waiting in another set that’s assembling move there too. No name (null) puts its work back in the set that’s open.',
+    inputSchema: { id: z.string(), name: z.string().nullable(), binder: z.string().optional() },
+  }, run(async ({ id, name, binder }: { id: string; name: string | null; binder?: string }) => {
+    const found = locate((place) => findNote(place, id), binder)
+    if (!found) throw new Refused(`No note ${id} you may write in.`)
+    const { place, item: note } = found
+    mayWrite(place)
+    const done = await place.actions.setNoteSetName(login, note.id, name)
+    const moved = done.moved ? `, with its ${done.moved} open pull request${done.moved === 1 ? '' : 's'}` : ''
+    return text(done.name ? `“${titleOf(note.text)}”’s work goes to the change set “${done.name}”${moved}.` : `“${titleOf(note.text)}”’s work joins the change set that’s open${moved}.`)
+  }))
+
   // Cards ------------------------------------------------------------------------------------------------------------
 
   const cardAt = (id: string, binder: string | undefined) => {
@@ -351,12 +383,13 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
   }
 
   server.registerTool('list_tasks', {
-    description: 'Cards on the boards you may open. stage: proposed, ready, working, blocked (waiting on a person), review, done.',
-    inputSchema: { binder: z.string().optional(), stage: z.enum(['proposed', 'ready', 'working', 'blocked', 'review', 'done']).optional() },
-  }, run(async ({ binder, stage }: { binder?: string; stage?: 'proposed' | 'ready' | 'working' | 'blocked' | 'review' | 'done' }) => {
+    description: 'Cards on the boards you may open. stage: proposed, ready, working, blocked (waiting on a person), review, done. for: a name, for the cards meant for an MCP client that goes by it and those it holds (yours, through it): what to work with claim_task.',
+    inputSchema: { binder: z.string().optional(), stage: z.enum(['proposed', 'ready', 'working', 'blocked', 'review', 'done']).optional(), for: z.string().optional() },
+  }, run(async ({ binder, stage, for: name }: { binder?: string; stage?: 'proposed' | 'ready' | 'working' | 'blocked' | 'review' | 'done'; for?: string }) => {
     const only = binder ? binderNamed(binder) : undefined
+    const forName = (c: Card) => !name || (c.meantForName && sameName(c.meantForName, name)) || (c.heldBy?.login === login && sameName(c.heldBy.as, name))
     const cards = (only ? [only.place] : places).flatMap((place) => place.hub.state.cards
-      .filter((c) => (!only || c.binderId === only.binder.id) && (!stage || c.stage === (stage === 'done' ? 'live' : stage)))
+      .filter((c) => (!only || c.binderId === only.binder.id) && (!stage || c.stage === (stage === 'done' ? 'live' : stage)) && forName(c))
       .map((c) => summary(place, c)))
     return text(cards.slice(0, 200))
   }))
@@ -369,14 +402,28 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
   }))
 
   server.registerTool('create_task', {
-    description: 'Puts a card on a binder’s board, ready for an agent to take (a person’s card, not a suggestion). waits_for: cards it needs first, by id, in the same binder.',
-    inputSchema: { binder: z.string(), title: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), waits_for: z.array(z.string()).optional() },
-  }, run(async ({ binder, title, brief, done_when, size, waits_for }: { binder: string; title: string; brief?: string; done_when?: string; size?: Card['size']; waits_for?: string[] }) => {
+    description: 'Puts a card on a binder’s board, ready for an agent to take (a person’s card, not a suggestion). waits_for: cards it needs first, by id, in the same binder. held: it waits in Proposed, where no agent takes it, until a person moves it on or splits it (split_task): an idle agent takes a ready card at once. note: the note it comes from (id or title, in the same binder), so the note shows the card and the card links back; quote: the note’s own words it comes from, which the note marks. base: the branch its work starts from and its pull request goes to (a release candidate, say), where a repo has it; else its note’s, else each repo’s default branch.',
+    inputSchema: { binder: z.string(), title: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), waits_for: z.array(z.string()).optional(), held: z.boolean().optional(), note: z.string().optional(), quote: z.string().optional(), base: z.string().optional() },
+  }, run(async ({ binder, title, brief, done_when, size, waits_for, held, note: noteRef, quote, base }: { binder: string; title: string; brief?: string; done_when?: string; size?: Card['size']; waits_for?: string[]; held?: boolean; note?: string; quote?: string; base?: string }) => {
     const { place, binder: target } = binderNamed(binder, 'write in')
     mayWrite(place)
     const elsewhere = (waits_for ?? []).filter((w) => !place.hub.state.cards.some((c) => c.id === w && c.binderId === target.id))
     if (elsewhere.length) throw new Refused(`A card waits only for cards in its own binder: ${elsewhere.join(', ')} ${elsewhere.length === 1 ? 'isn’t' : 'aren’t'} in ${target.name}.`)
-    return text(summary(place, await place.actions.createCard(actor, { binderId: target.id, title, brief, doneWhen: done_when, size, waitsFor: waits_for })))
+    const from = noteRef ? findNote(place, noteRef) : undefined
+    if (noteRef && (!from || from.binderId !== target.id)) throw new Refused(`No note ${noteRef} in ${target.name}.`)
+    if (from && quote?.trim() && !from.text.includes(quote.trim())) throw new Refused('Those words aren’t in the note word for word: quote the note exactly, or leave quote out.')
+    return text(summary(place, await place.actions.createCard(actor, { binderId: target.id, title, brief, doneWhen: done_when, size, waitsFor: waits_for, ...(held ? { stage: 'proposed' as const } : {}), ...(from ? { noteId: from.id, ...(quote?.trim() ? { quote: quote.trim() } : {}) } : {}), ...(base ? { base } : {}) })))
+  }))
+
+  server.registerTool('link_task', {
+    description: 'Ties a card to the note it comes from, as Distill’s cards are: the note shows the card (and its parts) with its work, and the card links back. quote: the note’s own words it comes from, which the note marks.',
+    inputSchema: { id: z.string(), note: z.string(), quote: z.string().optional(), binder: whichBinder },
+  }, run(async ({ id, note: noteRef, quote, binder }: { id: string; note: string; quote?: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    const from = findNote(place, noteRef)
+    if (!from) throw new Refused(`No note ${noteRef} you may see.`)
+    return text(summary(place, await place.actions.linkToNote(actor, card.id, from.id, quote)))
   }))
 
   server.registerTool('comment_task', { description: 'Leaves a comment on a card, as you.', inputSchema: { id: z.string(), text: z.string(), binder: whichBinder } }, run(async ({ id, text: body, binder }: { id: string; text: string; binder?: string }) => {
@@ -397,13 +444,18 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
   }))
 
   server.registerTool('assign_task', {
-    description: 'Gives a ready or proposed card to an agent of its binder (by name or id), so its runner takes it next, as a person giving it on the board would; or to any agent, with agent "any".',
-    inputSchema: { id: z.string(), agent: z.string().describe('the agent’s name or id, or "any"'), binder: whichBinder },
-  }, run(async ({ id, agent: ref, binder }: { id: string; agent: string; binder?: string }) => {
+    description: 'Gives a ready or proposed card to an agent of its binder (by name or id), so its runner takes it next, as a person giving it on the board would; or to any agent, with agent "any". mcp_client: a name instead, for an MCP client that isn’t an agent on the hub (someone’s own connection naming itself so takes it, with claim_task).',
+    inputSchema: { id: z.string(), agent: z.string().optional().describe('the agent’s name or id, or "any"'), mcp_client: z.string().optional(), binder: whichBinder },
+  }, run(async ({ id, agent: given, mcp_client, binder }: { id: string; agent?: string; mcp_client?: string; binder?: string }) => {
     const found = locate((place) => place.hub.state.cards.find((c) => c.id === id || goesBy(c, id)), binder)
     if (!found) throw new Refused(`No card ${id} you may see.`)
     const { place, item: card } = found
     mayWrite(place)
+    if (mcp_client !== undefined) {
+      const made = await place.actions.meanForName(login, card.id, mcp_client)
+      return text(`“${made.title}” is meant for ${made.meantForName}, an MCP client: it takes it with claim_task, as that name.`)
+    }
+    const ref = given ?? 'any'
     const { hub } = place
     const nameOf = nameIn(place)
     const any = ref.trim().toLowerCase() === 'any'
@@ -413,8 +465,44 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
     if (card.agentId && (card.stage === 'working' || card.stage === 'blocked')) throw new Refused(`${nameOf(card.agentId)} is working on it: stop_task first.`)
     if (card.stage !== 'ready' && card.stage !== 'proposed') throw new Refused(`That card is ${card.stage}: only a ready or proposed card is given to an agent.`)
     const who = to?.name ?? 'any agent'
-    await hub.record(actor, { type: 'card.update', id: card.id, fields: { meantFor: to?.id, stage: 'ready', agentId: undefined, needsYou: undefined, doing: undefined, progress: undefined }, activity: { at: new Date().toISOString(), by: login, kind: 'moved', text: to ? `Gave it to ${who}` : 'Opened it to any agent' } })
+    await hub.record(actor, { type: 'card.update', id: card.id, fields: { meantFor: to?.id, meantForName: undefined, stage: 'ready', agentId: undefined, heldBy: undefined, needsYou: undefined, doing: undefined, progress: undefined }, activity: { at: new Date().toISOString(), by: login, kind: 'moved', text: to ? `Gave it to ${who}` : 'Opened it to any agent' } })
     return text(`Gave “${card.title}” to ${who}.`)
+  }))
+
+  // Working a card yourself, through this MCP client, as the name it goes by: as on the Mac app's board, for a client
+  // that isn't an agent on the hub. The work is yours, through it.
+  const asName = z.string().describe('the name this MCP client goes by: a card meant for it is yours to take')
+  server.registerTool('claim_task', {
+    description: 'Takes a card to work on yourself, through this MCP client, as the name it goes by (agent): a ready card nobody holds, meant for that name or for no one (a card meant for an agent on the hub is that agent’s). It’s yours, through this client, until you finish it, give it back, or say nothing on it for 30 minutes.',
+    inputSchema: { id: z.string(), agent: asName, binder: whichBinder },
+  }, run(async ({ id, agent: as, binder }: { id: string; agent: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    return text(full(place, await place.actions.takeAs(login, card.id, as)))
+  }))
+  server.registerTool('update_task', {
+    description: 'Says how a card you hold through this MCP client is going: what you’re doing now, how far along (progress 0 to 1), or a note for the card. It keeps it yours.',
+    inputSchema: { id: z.string(), agent: asName, doing: z.string().optional(), progress: z.number().min(0).max(1).optional(), note: z.string().optional(), binder: whichBinder },
+  }, run(async ({ id, agent: as, doing, progress, note, binder }: { id: string; agent: string; doing?: string; progress?: number; note?: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    return text(summary(place, await place.actions.reportAs(login, card.id, as, { doing, progress, note })))
+  }))
+  server.registerTool('complete_task', {
+    description: 'Finishes a card you hold through this MCP client, with a summary of what was done: done, or in review with its pull request (owner/repo#12 or its address).',
+    inputSchema: { id: z.string(), agent: asName, summary: z.string(), pull_request: z.string().optional(), binder: whichBinder },
+  }, run(async ({ id, agent: as, summary: said, pull_request, binder }: { id: string; agent: string; summary: string; pull_request?: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    return text(summary(place, await place.actions.finishAs(login, card.id, as, said, pull_request)))
+  }))
+  server.registerTool('release_task', {
+    description: 'Gives back a card you hold through this MCP client: it’s in Ready again, for the name it was meant for. why: a line for the card.',
+    inputSchema: { id: z.string(), agent: asName, why: z.string().optional(), binder: whichBinder },
+  }, run(async ({ id, agent: as, why, binder }: { id: string; agent: string; why?: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    return text(summary(place, await place.actions.releaseAs(login, card.id, as, why?.trim() || `Given back by ${clientName(as)}.`)))
   }))
 
   server.registerTool('stop_task', {
@@ -425,6 +513,33 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
     mayWrite(place)
     await place.actions.stopCard(login, card.id)
     return text(`Stopped “${card.title}”. It’s in Proposed.`)
+  }))
+
+  server.registerTool('split_task', {
+    description: 'Splits a card for a swarm, as you: each part a card of its own (2 to 12), for the agent it names or any, and the card waits for them all. Only a card in Ready or Proposed that no agent holds; one in Proposed goes to Ready with its parts. shared_tree: the parts work in one tree of files, kept by the hub, and ship as one pull request per repo when every part is done; they go only to agents on Claude Code whose runner keeps one (0.20.0 or newer), and each part’s changes run on the other parts’ machines before anyone reviews them.',
+    inputSchema: {
+      id: z.string(),
+      parts: z.array(z.object({ title: z.string(), brief: z.string().optional(), agent: z.string().optional() })).min(2).max(12),
+      shared_tree: z.boolean().optional(),
+      binder: whichBinder,
+    },
+  }, run(async ({ id, parts, shared_tree, binder }: { id: string; parts: { title: string; brief?: string; agent?: string }[]; shared_tree?: boolean; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    const made = await place.actions.splitCard(login, card.id, parts, { shared: shared_tree === true })
+    const name = nameIn(place)
+    return text({ split: card.id, shared_tree: shared_tree === true, parts: made.map((p) => ({ id: p.id, title: p.title, ...(p.meantFor ? { for: name(p.meantFor) } : {}) })) })
+  }))
+
+  server.registerTool('delete_task', {
+    description: 'Deletes a card to the binder’s trash, as you: it can be put back from Settings → History for 30 days. Its GitHub issue is closed, and opens again if it’s put back. A card being worked on is stopped first (stop_task).',
+    inputSchema: { id: z.string(), binder: whichBinder },
+  }, run(async ({ id, binder }: { id: string; binder?: string }) => {
+    const { place, card } = cardAt(id, binder)
+    mayWrite(place)
+    if (card.stage === 'working') throw new Refused(`“${card.title}” is being worked on: stop it first (stop_task).`)
+    await place.hub.record(actor, stamped({ type: 'card.delete', id: card.id }, login, new Date().toISOString()))
+    return text(`Deleted “${card.title}” to the trash.`)
   }))
 
   // What a card's work proposes, and how it was explained and reviewed ------------------------------------------------
@@ -548,35 +663,61 @@ export function personServer(places: PersonPlace[], session: PersonSession, brai
   // Distill and repo briefs ------------------------------------------------------------------------------------------
 
   server.registerTool('propose_work_items', {
-    description: 'Distill: proposes work items read from a note. Each needs the note’s exact words it came from (quote). They wait on the board until the person accepts them. meant_for: an agent’s name, of the note’s binder.',
+    description: 'Distill: proposes work items read from a note. Each needs the note’s exact words it came from (quote). They wait on the board until the person accepts them, for a week. Proposing again an hour or more later replaces what’s still waiting from before and isn’t proposed again. meant_for: an agent’s name, of the note’s binder. from_note: for a note that holds several changes, each written up in a note it links to (a release and its features’ specs), the change’s own note, whose words the item quotes; each such note’s items become one card of its own when accepted.',
     inputSchema: {
       note: z.string(),
-      items: z.array(z.object({ title: z.string(), quote: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), meant_for: z.string().optional() })).min(1).max(60),
+      items: z.array(z.object({ title: z.string(), quote: z.string(), brief: z.string().optional(), done_when: z.string().optional(), size: z.enum(['S', 'M', 'L']).optional(), meant_for: z.string().optional(), from_note: z.string().optional() })).min(1).max(60),
       binder: whichBinder,
     },
-  }, run(async ({ note: ref, items, binder }: { note: string; items: { title: string; quote: string; brief?: string; done_when?: string; size?: Card['size']; meant_for?: string }[]; binder?: string }) => {
+  }, run(async ({ note: ref, items, binder }: { note: string; items: { title: string; quote: string; brief?: string; done_when?: string; size?: Card['size']; meant_for?: string; from_note?: string }[]; binder?: string }) => {
     const { place, note } = noteAt(ref, binder, 'read')
     mayWrite(place)
     const { hub } = place
-    const taken = new Set([...hub.state.proposals.filter((p) => p.noteId === note.id && p.state !== 'dismissed').map((p) => p.quote), ...(note.work ?? []).map((w) => w.quote)])
-    const added: string[] = []
-    const skipped: string[] = []
-    for (const [index, item] of items.entries()) {
-      if (!note.text.includes(item.quote)) {
-        skipped.push(`${item.title}: its quote isn’t in the note word for word`)
-        continue
+    const { added, skipped, replaced } = await proposeWork(hub, actor, login, note, items)
+    return text({ proposed: added.length, skipped, ...(replaced ? { replaced_from_before: replaced } : {}) })
+  }))
+
+  server.registerTool('accept_proposals', {
+    description: 'Accepts what Distill proposed from a note and is still waiting, as you: all of it, or the ones given (ids, from get_note’s proposed_work). A note whose work is one card (most are) becomes that card, with each proposal a part of it, worked at the same time and in one shared tree where its agents keep one; one proposal is a card of its own. What was proposed from the notes it links to (from) becomes one card per such note, and then what the note holds itself a card each. own_cards: a card for each instead, as for a note that’s a list of separate jobs.',
+    inputSchema: { note: z.string(), ids: z.array(z.string()).optional(), own_cards: z.boolean().optional(), base: z.string().optional().describe('the branch the note’s work starts from and goes to (a release candidate, say), where a repo has it; kept on the note'), binder: whichBinder },
+  }, run(async ({ note: ref, ids, own_cards, base, binder }: { note: string; ids?: string[]; own_cards?: boolean; base?: string; binder?: string }) => {
+    const { place, note } = noteAt(ref, binder, 'read')
+    mayWrite(place)
+    if (base !== undefined) await place.actions.setNoteBase(login, note.id, base || null)
+    const name = nameIn(place)
+    const shown = (c: Card) => ({ id: c.id, title: c.title, ...(c.meantFor ? { for: name(c.meantFor) } : {}) })
+    if (!own_cards && workModeOf(place.hub.state, note) === 'one-card') {
+      const made = await place.actions.acceptReading(actor, note.id, { ids })
+      // Each card made, with its parts: one for a note's reading, one per change for a reading done change by change.
+      const cards = made.filter((c) => !c.parent).map((c) => {
+        const parts = made.filter((p) => p.parent === c.id)
+        return { ...shown(c), ...(parts.length ? { parts: parts.map(shown), shared_tree: !!c.sharedTree } : {}) }
+      })
+      if (cards.length === 1) {
+        const [{ parts, shared_tree, ...card }] = cards
+        return text({ card, ...(parts ? { parts, shared_tree } : {}) })
       }
-      if (taken.has(item.quote)) {
-        skipped.push(`${item.title}: already proposed or on the board`)
-        continue
-      }
-      const meant = item.meant_for ? agentNamed(hub.state.agents, item.meant_for)?.id : undefined
-      const id = `prop-${Date.now().toString(36)}-${index}`
-      await hub.record(actor, { type: 'proposal.put', proposal: { id, binderId: note.binderId, noteId: note.id, title: item.title.slice(0, 200), quote: item.quote, brief: item.brief ?? '', doneWhen: item.done_when ?? '', size: item.size ?? 'M', meantFor: meant, by: login, state: 'new' } })
-      taken.add(item.quote)
-      added.push(id)
+      return text({ cards })
     }
-    return text({ proposed: added.length, skipped })
+    const waiting = place.hub.state.proposals.filter((p) => p.noteId === note.id && p.state === 'new' && (!ids || ids.includes(p.id)))
+    if (!waiting.length) throw new Refused('Nothing Distill proposed from this note is waiting.')
+    const cards: Card[] = []
+    for (const proposal of waiting) {
+      const card = await place.actions.acceptProposal(actor, proposal.id).catch(() => undefined)
+      if (card) cards.push(card)
+    }
+    return text({ cards: cards.map(shown) })
+  }))
+
+  server.registerTool('dismiss_proposals', {
+    description: `Dismisses what Distill proposed from a note and nobody has accepted or dismissed yet, as you: all of it, or the ones given (ids, from get_note’s proposed_work). Undecided proposals are dismissed by the hub after ${proposalKeptDays} days anyway.`,
+    inputSchema: { note: z.string(), ids: z.array(z.string()).optional(), binder: whichBinder },
+  }, run(async ({ note: ref, ids, binder }: { note: string; ids?: string[]; binder?: string }) => {
+    const { place, note } = noteAt(ref, binder, 'read')
+    mayWrite(place)
+    const waiting = place.hub.state.proposals.filter((p) => p.noteId === note.id && p.state === 'new' && (!ids || ids.includes(p.id)))
+    if (waiting.length) await place.hub.recordAll(actor, waiting.map((p) => ({ type: 'proposal.update' as const, id: p.id, fields: { state: 'dismissed' as const } })))
+    return text({ dismissed: waiting.length })
   }))
 
   const mayReadRepo = (place: PersonPlace, repo: string) => {

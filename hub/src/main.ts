@@ -19,6 +19,8 @@ import { buildServer } from './server.ts'
 import { Spaces, firstSpaceIn, worksAlone, type Space, type SpaceInfo } from './spaces.ts'
 import { agentReach } from './reach.ts'
 import { Merger } from './merger.ts'
+import { GoPins, type PinAsk } from './goPins.ts'
+import type { FileAs } from './merger.ts'
 import { Webhooks } from './webhooks.ts'
 import { GitHubPoller } from './poller.ts'
 import { Teller } from './tell.ts'
@@ -35,6 +37,8 @@ import { Inbox } from './listen/inbox.ts'
 import { FeedReader } from './listen/reader.ts'
 import { FirstAnswers } from './brain/first.ts'
 import { EndpointAgents } from './agent/endpoint.ts'
+import { SharedTrees } from './sharedTrees.ts'
+import { binderRepos, sameRepo } from '../../shared/work.ts'
 
 // Everything comes from the environment (see README.md). GitHub is best set up from Settings, which makes a GitHub App
 // and keeps its keys here; the GITHUB_* variables set it up by hand instead, and win where both are set.
@@ -46,6 +50,7 @@ import { EndpointAgents } from './agent/endpoint.ts'
 //   HUB_SECRET              seals what the hub keeps; without it, one is made in .data/secret and kept
 //   HUB_ADMINS              GitHub logins who may change GitHub's setup, besides whoever made the app
 //   HUB_ALLOWED_USERS, HUB_ALLOWED_ORGS      who may sign in, besides the app's maker and its organization
+//   HUB_SIGN_IN_BINDER      the Binder whose GitHub App people sign in through at the hub's own address (the first with one)
 //   HUB_EMU_SHORTCODES      Enterprise Managed Users' shortcodes (comma-separated), left off their logins where people are shown
 //   HUB_DEV_LOGIN           1 to allow signing in with a name alone; on by default on 127.0.0.1 until GitHub is set up
 //   GITHUB_URL, GITHUB_API_URL               for GitHub Enterprise (github.com and api.github.com by default)
@@ -138,8 +143,8 @@ const brainSettings = await new BrainSettingsStore(kv, sealer, env).load()
 const brainMachines = await new BrainMachines(kv).load()
 brainSettings.useMachines(brainMachines)
 
-/** The Binder people sign in to the hub through when none is named: the first with a GitHub App. */
-const signInThrough = () => spaces.all().find((s) => s.github.signIn())
+/** The Binder people sign in to the hub through when none is named: the one chosen in Settings, else the first with a GitHub App. */
+const signInThrough = () => spaces.get(spaces.signInThrough(options.get().signInBinder) ?? '')
 const auth = new Auth(kv, sealer, {
   github: (named) => (named ? spaces.get(named)?.github.signIn() : signInThrough()?.github.signIn()),
   // Let in: the hub's allowed people, every Binder's members, and whoever each Binder's app lets in.
@@ -203,11 +208,23 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   // Agents reach no more of GitHub than their owners.
   actions.reach = agentReach(github, auth, id, endpoints.webUrl)
   // Change sets merge as a train: the hub settles conflicts it can in its own working copies of the repos.
-  actions.merger = new Merger({ dir: dir('repos'), access: (repo) => github.gitAccess(repo), author: gitAuthor })
+  // Go, where the hub has it: Go modules across a change's repos pinned when a tree ships and when a set merges
+  // (goPins.ts). Its downloads are the hub's, shared by every Binder; the binder's owners' modules come from GitHub.
+  const goPins = new GoPins({ dir: resolve('.data/go'), private: () => [...new Set(hub.state.binders.flatMap((b) => binderRepos(b)).map((r) => `${new URL(endpoints.webUrl).host}/${r.split('/')[0]}`))] })
+  actions.merger = new Merger({ dir: dir('repos'), access: (repo) => github.gitAccess(repo), author: gitAuthor, go: goPins })
   actions.mergeMethod = () => options.get().mergeMethod
   actions.agentCommits = () => options.get().agentCommits
   actions.watchTrains()
+  void actions.resumeTrains()
   actions.watchSwarm()
+  // Who ships a shared tree: a personal binder's, the hub (as its GitHub App); a team's, the runner of its person,
+  // unless the binder says otherwise.
+  actions.trees = new SharedTrees(hub, ownKv, actions, {
+    shipAs: (binderId) => hub.state.binders.find((b) => b.id === binderId)?.shipAs ?? (info.personal ? 'hub' : 'owner'),
+    github: (repo) => github.forRepo(repo).catch(() => undefined),
+    repoName: (lower) => hub.state.binders.flatMap((b) => binderRepos(b)).find((r) => sameRepo(r, lower)) ?? lower,
+    ...((await goPins.available()) ? { pins: (repo: string, commit: string, files: FileAs[], ask: PinAsk) => actions.merger!.goPinsAt(repo, commit, files, ask) } : {}),
+  })
   void actions.moveBriefsToNotes().catch(() => {})
   // Links back to the board; the first Binder's stay at the hub's address, as they were written in its issues.
   const boardUrl = first ? publicUrl : `${publicUrl}/${id}`

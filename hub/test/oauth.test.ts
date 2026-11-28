@@ -18,6 +18,11 @@ import { buildServer } from '../src/server.ts'
 import { Webhooks } from '../src/webhooks.ts'
 import { Spaces } from '../src/spaces.ts'
 import { note } from './helpers.ts'
+import { sharedFileMost } from '../../shared/sharedTree.ts'
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { call as personCall, login as personLogin, personCommand } from '../../runner/src/personCli.ts'
 
 // A person's MCP connection: an MCP client registers itself, the person allows it in the browser, and it gets a person
 // token that runs out and renews. No agent's one-time pad, so replacing an agent's token doesn't break it.
@@ -373,6 +378,56 @@ describe('OAuth for MCP, with the MCP SDK’s own client', () => {
   })
 })
 
+describe('the binders command a person runs', () => {
+  it('signs in through the browser to a loopback address of its own, calls the person’s tools, and renews', async () => {
+    const free = createServer()
+    await new Promise<void>((resolve) => free.listen(0, '127.0.0.1', resolve))
+    const port = (free.address() as AddressInfo).port
+    await new Promise((resolve) => free.close(resolve))
+    const set = await setUpBinders(port)
+    const home = mkdtempSync(join(tmpdir(), 'binders-person-'))
+    const before = process.env.BINDERS_HOME
+    process.env.BINDERS_HOME = home
+    try {
+      // The browser: the person is signed in to the hub, sees the Allow page, allows it, and is sent back.
+      let consented = ''
+      const browser = (address: string) => void (async () => {
+        const sentTo = new URL(address)
+        consented = await fetch(new URL(`${sentTo.pathname}${sentTo.search}`, set.url), { headers: { cookie: set.cookie } }).then((r) => r.text())
+        const allowed = await fetch(`${set.url}/oauth/authorize`, { method: 'POST', redirect: 'manual', headers: { cookie: set.cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: sentTo.searchParams.toString() })
+        await fetch(allowed.headers.get('location')!)
+      })()
+      const said: string[] = []
+      const me = await personLogin({ hub: set.url, binder: 'team-a' }, (line) => said.push(line), browser)
+      assert.match(consented, /Allow binders command on /)
+      assert.match(said[0], /Opening http:\/\/127\.0\.0\.1:\d+ to sign you in/)
+      assert.match(me, /Team A/)
+      // Kept where only this user reads it, and the next command needs no browser.
+      const file = join(home, 'person', `127.0.0.1_${port}_team-a.json`)
+      assert.equal(statSync(file).mode & 0o777, 0o600)
+      assert.match(await personCall({}, 'whoami', {}), /Team A/)
+      const out: string[] = []
+      assert.equal(await personCommand(['card-new', 'main', 'Ship', 'the', 'login', '--brief', 'From the terminal.'], (l) => out.push(l), (l) => out.push(l)), 0, out.join('\n'))
+      assert.equal(set.a.space.hub.state.cards.at(-1)?.title, 'Ship the login')
+      assert.equal(set.a.space.hub.state.cards.at(-1)?.brief, 'From the terminal.')
+      // Its access token gone: renewed by itself, and kept.
+      const kept = JSON.parse(readFileSync(file, 'utf8'))
+      writeFileSync(file, JSON.stringify({ ...kept, tokens: { ...kept.tokens, access_token: 'bnp_no-longer-any-good' } }))
+      assert.match(await personCall({}, 'whoami', {}), /Team A/)
+      assert.notEqual(JSON.parse(readFileSync(file, 'utf8')).tokens.access_token, 'bnp_no-longer-any-good')
+      // Signed out: told to sign in, not sent to a browser.
+      assert.equal(await personCommand(['logout'], () => {}, () => {}), 0)
+      const refused: string[] = []
+      assert.equal(await personCommand(['cards'], () => {}, (l) => refused.push(l)), 1)
+      assert.match(refused[0], /not signed in to http:\/\/127\.0\.0\.1:\d+ from here: binders login/)
+    } finally {
+      if (before === undefined) delete process.env.BINDERS_HOME
+      else process.env.BINDERS_HOME = before
+      await set.close()
+    }
+  })
+})
+
 describe('OAuth for MCP, kept to what was allowed', () => {
   it('keeps a connection to the one binder it was allowed for', async () => {
     const set = await setUpBinders()
@@ -704,6 +759,22 @@ describe('OAuth for MCP, kept to what was allowed', () => {
       for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/hosts', 'http://site.example/cb', 'https://localhost@site.example/cb']) {
         assert.equal((await register(set.url, { redirect_uris: [bad] })).status, 400, bad)
       }
+    } finally {
+      await set.close()
+    }
+  })
+})
+
+describe('the MCP route', () => {
+  it('takes a body big enough for a shared tree’s biggest file, and refuses one past it', async () => {
+    const set = await setUp()
+    try {
+      // Past the hub's usual 4 MB: a runner syncing a generated OpenAPI spec of a few megabytes. Unsigned, so it's
+      // turned away by who it is (401), after its body was read, not for its size (413).
+      const post = (size: number) => fetch(`${set.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'sync_shared_tree', arguments: { content: 'x'.repeat(size) } } }) }).then((r) => r.status, () => 'cut off')
+      assert.equal(await post(6_000_000), 401)
+      // Refused on its length alone: 413, or the connection closed on it while it was still being sent.
+      assert.ok([413, 'cut off'].includes(await post(4 * sharedFileMost + 1)))
     } finally {
       await set.close()
     }

@@ -71,6 +71,8 @@ export async function fakeGitHub(options: {
   /** By a person's token: the organizations they're an active member of. */
   memberships?: Record<string, string[]>
   repoInstallations?: Record<string, number>
+  /** By installation: the permissions its account has accepted (none listed unless set). */
+  installationPermissions?: Record<number, Record<string, string>>
 } = {}) {
   const calls: GitHubCall[] = []
   /** What the stand-in GitHub has now, for the poller's questions; tests change it between rounds. */
@@ -172,7 +174,7 @@ export async function fakeGitHub(options: {
     const id = Number((request.params as { id: string }).id)
     const login = options.installations?.[id] ?? 'acme'
     const owner = options.appOwner ?? { login: 'octo', type: 'User' }
-    return { id, repository_selection: 'all', account: { login, type: options.installationTypes?.[id] ?? (login === owner.login ? owner.type : 'Organization') } }
+    return { id, repository_selection: 'all', account: { login, type: options.installationTypes?.[id] ?? (login === owner.login ? owner.type : 'Organization') }, ...(options.installationPermissions?.[id] ? { permissions: options.installationPermissions[id] } : {}) }
   })
   const bearer = (request: { headers: { authorization?: string } }) => (request.headers.authorization ?? '').replace(/^(Bearer|token) /, '')
   app.get('/user/installations', async (request, reply) => {
