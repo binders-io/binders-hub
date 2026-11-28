@@ -629,6 +629,31 @@ and changes the code, runs its tests, commits and opens a pull request. It is Bi
 - **What it does reaches the board** as any runner's: the card claimed, its steps, the diff of its worktree and the pull
   request it opens. A card open to anyone is its to take now, as it is a machine's.
 
+## Cloud runs (building)
+
+An agent's work on machines that exist only while they work: the hub starts a microVM for one job (a card's run, a
+debrief, a Challenge, a brief) when it hands that job out, and the machine is gone when the job ends, so nothing runs,
+and nothing costs, between jobs. Its state lives on the hub and GitHub, not on the machine: every cloud card works in a
+tree the hub keeps (a one-part shared tree), the agent's session is kept on the hub, and the hub ships the pull
+request. A machine starts warm from a template of the Binder's repos, toolchains and caches. The first backends are AWS
+Lambda MicroVMs, Azure Container Apps dynamic sessions, Cloudflare Containers and a self-hosted host (`binders host`,
+Firecracker microVMs on your own Linux machines); models are reached through the hub (a cloud API with the agent's
+sealed key, or a model on one of your machines, relayed as the brain's machines are), so no model key and no write
+token for GitHub is on a machine.
+
+Built so far:
+- **One way to pick work** (`nextJob` in `hub/src/work/jobs.ts`): what `wait_for_work` hands a runner, in the same
+  order (a chat, a debrief, a Challenge, findings to answer, a brief, a tree to ship, a card a person answered, a new
+  card), for the hub to start a machine for, with `jobKey` the key a runner's busy list goes by.
+- **A token per run** (`Auth.issueRunToken`, `bnr_`): beside the agent's own token rather than replacing it, so an
+  agent's runs and machines work side by side; it says its run and job, lasts the run's time at most, and ends with
+  the run (`revokeRun`). It works wherever an agent's token does (`/mcp`, `/api/agent/step`, `/api/runner/live`).
+- **What a run reaches** (`RunScope` in `hub/src/mcp.ts`): none of what hands out or makes work (`notForRuns`:
+  waiting for work, claiming or assigning cards, making agents, shipping trees, which the hub does), and the tools that
+  change a card, a debrief or a Challenge only for its own job; reading is as for any agent.
+- **Runs, live** (`Hub.setRuns`, `Presence.runs`): each agent's runs (job, state, backend, size, since) go out with its
+  presence, never into the log.
+
 ## Binders' own agent, for work that needs code (built)
 
 An agent on a machine can be Binders' own: the tool "Binders" in its settings, beside Claude Code and Codex. Nothing is

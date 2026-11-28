@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { applyChange, emptyState, type Change, type Entry, type HubState, type Outgoing } from '../../shared/state.ts'
 import type { ChangeLog } from './log.ts'
 import type { SavedState } from './kept.ts'
-import type { Presence } from '../../shared/work.ts'
+import type { Presence, RunView } from '../../shared/work.ts'
 import { changesTo, check, load as loadDoc, NoteDocs, save as saveDoc, textOf, type NoteDoc } from '../../shared/noteDoc.ts'
 import { log } from './logger.ts'
 import { lockStops } from '../../shared/notes.ts'
@@ -359,12 +359,25 @@ export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<st
     return [...(this.runners.get(agentId) ?? new Map()).entries()].filter(([id, r]) => id !== runner && r.at > since).map(([, r]) => ({ on: r.on, at: new Date(r.at).toISOString() }))
   }
 
+  /** Each agent's cloud runs, as its Binder's CloudRuns has them: live, never in the log. */
+  private runs = new Map<string, RunView[]>()
+
+  /** An agent's cloud runs now: shown with its presence, to everyone looking. */
+  setRuns(agentId: string, runs: RunView[]) {
+    if (runs.length) this.runs.set(agentId, runs)
+    else if (!this.runs.delete(agentId)) return
+    this.emit('presence', this.presence())
+  }
+
   presence(): Record<string, Presence> {
     const since = Date.now() - 2 * 60_000
-    return Object.fromEntries([...this.seen.entries()].map(([id, p]) => {
+    const ids = new Set([...this.seen.keys(), ...this.runs.keys()])
+    return Object.fromEntries([...ids].map((id) => {
+      const p = this.seen.get(id)
       const lately = [...(this.runners.get(id)?.values() ?? [])].filter((r) => r.at > since)
       const places = [...new Set(lately.flatMap((r) => (r.on ? [r.on] : [])))]
-      return [id, { at: new Date(p.at).toISOString(), listening: p.waiting > 0, ...(lately.length ? { runners: lately.length } : {}), ...(places.length ? { runnersOn: places } : {}) }]
+      const runs = this.runs.get(id)
+      return [id, { at: new Date(p?.at ?? this.startedAt).toISOString(), listening: (p?.waiting ?? 0) > 0, ...(lately.length ? { runners: lately.length } : {}), ...(places.length ? { runnersOn: places } : {}), ...(runs?.length ? { runs } : {}) }]
     }))
   }
 

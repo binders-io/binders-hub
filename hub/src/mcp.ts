@@ -6,13 +6,14 @@ import { binderContext, howBindersWorks } from '../../shared/guide.ts'
 import { commentOn, propose } from './noteChanges.ts'
 import { briefText, docsFolderName, docsGiven, repoDocs } from '../../shared/briefs.ts'
 import { byWorst, challengeSet, confidences, setOfCard, replyVerdicts, doneWhenPoints, findingKinds, marks, numberedDiff, severities, type BlastRadius, type Confidence, type FindingKind, type Mark, type ReplyVerdict, type Severity } from '../../shared/changeSet.ts'
-import { agentNamed, partsWanted, workModeOf, goesBy, briefId, briefJobFor, briefMost, briefOf, challengeFor, chatFor, debriefFor, defaultRunner, nextFor, worksIn, repliesFor, resumeFor, setChallengeFor, setDebriefFor, type Card, type ChangeSet, type Chat, type Provider, type RepoBrief, pinned, unreadWorkOf } from '../../shared/work.ts'
+import { agentNamed, partsWanted, workModeOf, goesBy, briefId, briefMost, briefOf, defaultRunner, worksIn, type Card, type Chat, type Provider, pinned, unreadWorkOf } from '../../shared/work.ts'
 import type { Change, Entry } from '../../shared/state.ts'
 import type { Actions } from './actions.ts'
 import type { SentTest } from './actions/debriefs.ts'
 import type { TreeChange } from './sharedTrees.ts'
 import { sharedFileMost } from '../../shared/sharedTree.ts'
 import { Refused, type Hub } from './hub.ts'
+import { nextJob, stageFor, type AgentStage, type Found } from './work/jobs.ts'
 import { proposeWork } from './proposals.ts'
 import { askOfAgent, commentAskOfAgent, type JiraConnection } from './jira.ts'
 
@@ -120,11 +121,7 @@ export function mayMakeWork(change: Change): boolean {
 
 /** Stages as agents read them: "live" is the board's name for done, in production or simply finished. */
 /** A debrief or Challenge to do: of a card, or of a whole change set (its id then names the set). */
-type Job = { id: string; title: string; stage: AgentStage; askedBy?: string; effort?: string }
-type Found = { chat: Chat } | { debrief: Job } | { challenge: Job } | { replies: Card } | { brief: RepoBrief } | { ship: Card } | { card: Card; resume: boolean }
 
-type AgentStage = 'proposed' | 'ready' | 'working' | 'blocked' | 'review' | 'done'
-const stageFor = (stage: Card['stage']): AgentStage => (stage === 'live' ? 'done' : stage)
 const stageFrom = (stage: AgentStage): Card['stage'] => (stage === 'done' ? 'live' : stage)
 
 /** The most diff get_challenge_set sends in one answer; past it, the overview and the reviewer reads the diffs itself. */
@@ -160,8 +157,33 @@ const providers: Provider[] = ['claude', 'openai', 'copilot', 'opencode', 'dsh',
 /** An owner's agents an agent may set up, all told: enough for a team, not a runaway loop. */
 export const maxAgentsMade = 20
 
-export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: AgentMaking, jira?: JiraConnection) {
+/**
+ * What a cloud run's token reaches (auth.issueRunToken): one machine, one job. None of what hands out or makes work
+ * (waiting for work, claiming or assigning cards, making agents, shipping trees, which the hub does), and the tools that
+ * change a card, a debrief or a Challenge only for its own job.
+ */
+export interface RunScope {
+  id: string
+  /** The job's key (jobKey in hub/src/work/jobs.ts): a card's id, or debrief:<id>, challenge:<id>, replies:<id>… */
+  job: string
+}
+export const notForRuns = new Set(['wait_for_work', 'claim_task', 'assign_task', 'create_agent', 'get_ship_plan', 'ship_shared_tree'])
+const jobTools = new Set(['report_progress', 'report_diff', 'ask', 'comment_task', 'complete_task', 'release_task', 'write_run_note', 'join_shared_tree', 'sync_shared_tree', 'lease', 'finish_shared_part', 'add_to_debrief', 'send_debrief', 'add_findings', 'send_challenge', 'reply_to_findings', 'chat_reply'])
+const jobId = (job: string) => job.slice(job.indexOf(':') + 1)
+
+export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: AgentMaking, jira?: JiraConnection, scope?: RunScope) {
   const server = new McpServer({ name: 'binders', version: '0.1.0' }, { instructions })
+  if (scope) {
+    const register = server.registerTool.bind(server) as (name: string, config: unknown, callback: (args: Record<string, unknown>, extra: unknown) => unknown) => unknown
+    ;(server as unknown as { registerTool: unknown }).registerTool = (name: string, config: unknown, callback: (args: Record<string, unknown>, extra: unknown) => unknown) => {
+      if (notForRuns.has(name)) return undefined
+      return register(name, config, async (args: Record<string, unknown>, extra: unknown) => {
+        const id = typeof args?.id === 'string' ? args.id : undefined
+        if (id && jobTools.has(name) && id !== jobId(scope.job)) return { content: [{ type: 'text' as const, text: `This machine is for ${scope.job}, not ${id}: a cloud run works on its own job alone.` }], isError: true }
+        return callback(args, extra)
+      })
+    }
+  }
   const me = () => {
     const agent = hub.state.agents.find((a) => a.id === agentId && !a.revoked)
     if (!agent) throw new Refused('This agent was revoked.')
@@ -417,34 +439,7 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     if (runner_id) hub.runnerSeen(agentId, runner_id)
     // A person waiting in a chat comes first, then a debrief they asked for, then a Challenge, then findings to reply
     // to, then a card it holds that a person answered, then a new card.
-    const found = (): Found | undefined => {
-      const chat = chats ? chatFor(hub.state, me(), busy) : undefined
-      if (chat) return { chat }
-      // A change set's (all its pull requests together) before a card's own.
-      const setOf = (set: ChangeSet, askedBy?: string, effort?: string): Job => ({ id: set.id, title: `Change set #${set.number}: ${set.title}`, stage: 'review', askedBy, effort })
-      const cardOf = (card: Card, askedBy?: string, effort?: string): Job => ({ id: card.id, title: card.title, stage: stageFor(card.stage), askedBy, effort })
-      const setDebrief = debriefs ? setDebriefFor(hub.state, me(), busy) : undefined
-      if (setDebrief) return { debrief: setOf(setDebrief, setDebrief.debrief?.askedBy, setDebrief.debrief?.effort?.level) }
-      const debrief = debriefs ? debriefFor(hub.state, me(), busy) : undefined
-      if (debrief) return { debrief: cardOf(debrief, debrief.debrief?.askedBy, debrief.debrief?.effort?.level) }
-      const setChallenge = challenges ? setChallengeFor(hub.state, me(), busy) : undefined
-      if (setChallenge) return { challenge: setOf(setChallenge, setChallenge.challenge?.askedBy, setChallenge.challenge?.effort?.level) }
-      const challenge = challenges ? challengeFor(hub.state, me(), busy) : undefined
-      if (challenge) return { challenge: cardOf(challenge, challenge.challenge?.askedBy, challenge.challenge?.effort?.level) }
-      const replying = replies ? repliesFor(hub.state, me(), busy) : undefined
-      if (replying) return { replies: replying }
-      const brief = briefs ? briefJobFor(hub.state, me(), busy) : undefined
-      if (brief) return { brief }
-      // A shared tree a person asked to ship again, that this agent worked a part of.
-      const ship = ships ? hub.state.cards.find((c) => c.sharedTree && c.shipWanted && !busy.includes(`ship:${c.id}`) && hub.state.cards.some((p) => p.parent === c.id && p.agentId === agentId)) : undefined
-      if (ship) return { ship }
-      if (!cards) return undefined
-      const resumed = resumeFor(hub.state, me(), busy)
-      // Cards it was just turned away from, for its owner's reach on GitHub, aren't offered again for a while.
-      if (resumed) return { card: resumed, resume: true }
-      const next = nextFor(hub.state, me(), [...busy, ...actions.barred(agentId)], named)
-      return next ? { card: next, resume: false } : undefined
-    }
+    const found = (): Found | undefined => nextJob(hub.state, me(), { chats, debriefs, challenges, replies, briefs, ships, cards, named, busy }, actions.barred(agentId))
     let result = found()
     if (!result && (timeout_seconds ?? 25) > 0) {
       hub.touch(agentId, 1)

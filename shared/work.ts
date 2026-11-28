@@ -166,6 +166,21 @@ export interface Presence {
   runners?: number
   /** Where they run, as each says. */
   runnersOn?: string[]
+  /** Its cloud runs: machines the hub started for it, one job each. */
+  runs?: RunView[]
+}
+
+/** A cloud run, live: one machine the hub started for one of an agent's jobs, gone when the job ends. */
+export interface RunView {
+  id: string
+  /** Its job's key: a card's id, or debrief:<id>, challenge:<id>, replies:<id>, brief:<id>. */
+  job: string
+  title?: string
+  state: 'launching' | 'booting' | 'running' | 'ending'
+  /** Where it runs: a connection's backend (azure, aws, cloudflare, host). */
+  backend: string
+  size?: string
+  since: string
 }
 
 export type ActivityKind = 'created' | 'claimed' | 'released' | 'progress' | 'step' | 'said' | 'comment' | 'question' | 'answer' | 'pr' | 'completed' | 'moved' | 'merged' | 'deployed' | 'ran' | 'permission' | 'debrief' | 'challenge' | 'message'

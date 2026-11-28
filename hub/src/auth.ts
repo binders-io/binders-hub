@@ -500,8 +500,39 @@ export class Auth {
     return token
   }
 
-  /** The agent a token is for, and its Binder: none for a token made before a hub held several, which is the first's. */
-  async agentFor(token: string | undefined): Promise<{ id: string; space?: string } | undefined> {
+  /**
+   * A token for one cloud run of an agent (a machine the hub started for one job): beside the agent's own, not instead
+   * of it, so its runs and machines work side by side. It lasts `seconds` at most and ends with the run (revokeRun).
+   * Shown once: only its hash is kept.
+   */
+  async issueRunToken(agentId: string, space: string, run: string, job: string, seconds: number) {
+    const token = `bnr_${randomBytes(32).toString('base64url')}`
+    const hash = sha(token)
+    const old = await this.kv.get(`run-token-of:${run}`)
+    if (old) await this.kv.del(`run-token:${old}`)
+    await this.kv.set(`run-token:${hash}`, JSON.stringify({ agent: agentId, space, run, job }), seconds)
+    await this.kv.set(`run-token-of:${run}`, hash, seconds)
+    return token
+  }
+
+  /** A run's token stops working: the run ended, or was stopped. */
+  async revokeRun(run: string) {
+    const hash = await this.kv.get(`run-token-of:${run}`)
+    if (hash) await this.kv.del(`run-token:${hash}`)
+    await this.kv.del(`run-token-of:${run}`)
+  }
+
+  /**
+   * The agent a token is for, and its Binder: none for a token made before a hub held several, which is the first's. A
+   * run's token says its run and job too.
+   */
+  async agentFor(token: string | undefined): Promise<{ id: string; space?: string; run?: { id: string; job: string } } | undefined> {
+    if (token?.startsWith('bnr_')) {
+      const value = await this.kv.get(`run-token:${sha(token)}`)
+      if (!value) return undefined
+      const kept = JSON.parse(value) as { agent: string; space: string; run: string; job: string }
+      return { id: kept.agent, space: kept.space, run: { id: kept.run, job: kept.job } }
+    }
     if (!token?.startsWith('bnd_')) return undefined
     const hash = sha(token)
     const value = await this.kv.get(`agent-token:${hash}`)
