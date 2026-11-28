@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig } from 'motion/react'
-import { AlertTriangle, Bot, Brain, FileText, LayoutDashboard, GitPullRequestArrow, Menu, Monitor, Moon, Rocket, Search, Settings as SettingsIcon, SquareTerminal, Sun, Workflow, X } from 'lucide-react'
+import { AlertTriangle, Bot, Brain, ChartGantt, FileText, LayoutDashboard, GitPullRequestArrow, Menu, Monitor, Moon, Rocket, Search, Settings as SettingsIcon, SquareTerminal, Sun, Workflow, X } from 'lucide-react'
 import { isOnline, sameValues, useActions, useClock, useHub, type State } from './data/store'
 import { Kbd, PersonAvatar, leaveCard, usePhone } from './components/bits'
 import { Github } from './components/Github'
@@ -13,7 +13,7 @@ import { useMayChangeBinder } from './screens/settings/access'
 import { Toast } from './components/Toast'
 import { SideAgents } from './components/SideAgents'
 import { openRow, useNotifications, useWaiting, waitingFor } from './data/notify'
-import { Account, AgentTerminal, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Notes, prefetchScreens, Settings, Terminals, Work } from './lazyScreens'
+import { Account, AgentTerminal, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Notes, prefetchScreens, Settings, Terminals, Timeline, Work } from './lazyScreens'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { UIContext, type UI } from './ui'
 import { SignIn } from './screens/SignIn'
@@ -44,6 +44,7 @@ const nav: { route: Route; label: string; icon: typeof Workflow; key: string }[]
   { route: { screen: 'notes', id: '' }, label: 'Notes', icon: FileText, key: '3' },
   { route: { screen: 'flow' }, label: 'Board', icon: Workflow, key: '4' },
   { route: { screen: 'changes', id: '' }, label: 'Change sets', icon: GitPullRequestArrow, key: '5' },
+  { route: { screen: 'timeline' }, label: 'Timeline', icon: ChartGantt, key: '' },
   { route: { screen: 'delivery' }, label: 'Delivery', icon: Rocket, key: '6' },
   { route: { screen: 'agents' }, label: 'Agents', icon: Bot, key: '7' },
   { route: { screen: 'terminals' }, label: 'Terminals', icon: SquareTerminal, key: '8' },
@@ -56,7 +57,7 @@ const nav: { route: Route; label: string; icon: typeof Workflow; key: string }[]
  */
 const tabs: { screen: Route['screen']; label: string }[] = [{ screen: 'home', label: 'Home' }, { screen: 'brain', label: 'Brain' }, { screen: 'flow', label: 'Board' }, { screen: 'notes', label: 'Notes' }, { screen: 'agents', label: 'Agents' }]
 
-const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Notes', changes: 'Change sets', delivery: 'Delivery', work: 'Card', agents: 'Agents', terminal: 'Terminal', terminals: 'Terminals', settings: 'Settings', account: 'Your account', brain: 'Brain', kit: 'Style guide' }
+const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Notes', changes: 'Change sets', delivery: 'Delivery', timeline: 'Timeline', work: 'Card', agents: 'Agents', terminal: 'Terminal', terminals: 'Terminals', settings: 'Settings', account: 'Your account', brain: 'Brain', kit: 'Style guide' }
 
 type Theme = 'system' | 'light' | 'dark'
 
@@ -269,7 +270,7 @@ export default function App() {
                 <a key={n.label} href={href(n.route)} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined}>
                   <Icon size={16} strokeWidth={2.2} />
                   <span>{n.label}</span>
-                  {counts[n.route.screen] ? <em className={`count count-${n.route.screen}`} title={countTitle(n.route.screen, counts[n.route.screen]!)}>{counts[n.route.screen]}</em> : <Kbd>{n.key}</Kbd>}
+                  {counts[n.route.screen] ? <em className={`count count-${n.route.screen}`} title={countTitle(n.route.screen, counts[n.route.screen]!)}>{counts[n.route.screen]}</em> : n.key ? <Kbd>{n.key}</Kbd> : null}
                 </a>
               )
             })}
@@ -321,6 +322,7 @@ export default function App() {
                 {route.screen === 'notes' && <Notes id={route.id} />}
                 {route.screen === 'changes' && <ChangeSets id={route.id} />}
                 {route.screen === 'delivery' && <Delivery />}
+                {route.screen === 'timeline' && <Timeline />}
                 {route.screen === 'work' && <Work id={route.id} />}
                 {route.screen === 'agents' && <Agents />}
                 {route.screen === 'terminal' && <AgentTerminal key={route.id} id={route.id} sid={route.sid} />}

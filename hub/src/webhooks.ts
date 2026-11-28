@@ -26,10 +26,10 @@ interface Repo { full_name: string }
 interface IssueJSON { number: number; title: string; body: string | null; state: 'open' | 'closed'; html_url: string; pull_request?: unknown; created_at?: string; user?: { login?: string; type?: string } | null }
 type DeploymentPayload = {
   deployment_status: { state: string; environment_url?: string | null; log_url?: string | null; target_url?: string | null; created_at?: string; updated_at?: string }
-  deployment: { environment: string; ref: string; sha: string; payload?: { version?: string } | string; transient_environment?: boolean }
+  deployment: { environment: string; ref: string; sha: string; payload?: { version?: string } | string; transient_environment?: boolean; created_at?: string }
   repository: Repo
 }
-interface PullJSON { number: number; title: string; body: string | null; state: 'open' | 'closed'; merged?: boolean; html_url: string; head: { ref: string; sha?: string }; merge_commit_sha?: string | null; additions?: number; deletions?: number }
+interface PullJSON { number: number; title: string; body: string | null; state: 'open' | 'closed'; merged?: boolean; html_url: string; head: { ref: string; sha?: string }; merge_commit_sha?: string | null; additions?: number; deletions?: number; created_at?: string }
 
 const hubActor = { kind: 'hub' } as const
 
@@ -147,6 +147,9 @@ export class Webhooks {
     const card = known?.cardId ? this.hub.state.cards.find((c) => c.id === known.cardId) : this.cardForPull(repo, { body: p.body, branch: p.head.ref })
     if (!known && !card) return 'not ours'
     const state: PullRequest['state'] = p.merged ? 'merged' : p.state === 'closed' ? 'closed' : known?.state === 'approved' || known?.state === 'queued' ? known.state : 'open'
+    const now = new Date().toISOString()
+    // When it was opened, and when its head last moved: the timeline's start of its rail and of its checks.
+    const times = { openedAt: known?.openedAt ?? p.created_at ?? now, headAt: p.head.sha && known?.head && p.head.sha !== known.head ? now : known?.headAt ?? (known ? undefined : p.created_at ?? now) }
     const pull: PullRequest = {
       ...(known ?? { checks: [], files: [] }),
       id, repo, number: p.number, title: p.title, branch: p.head.ref, url: p.html_url, state,
@@ -154,6 +157,7 @@ export class Webhooks {
       head: p.head.sha ?? known?.head,
       additions: p.additions ?? known?.additions, deletions: p.deletions ?? known?.deletions,
       ...(p.merged && p.merge_commit_sha ? { mergeSha: p.merge_commit_sha } : {}),
+      ...(times.openedAt ? { openedAt: times.openedAt } : {}), ...(times.headAt ? { headAt: times.headAt } : {}),
     }
     if (!known && card) {
       // New to the hub: the actions read its files and checks and put it in the binder's change set.
@@ -161,7 +165,7 @@ export class Webhooks {
     }
     // New commits on it (a conflict resolved, say): whether it merges is asked again.
     const fresh = action === 'synchronize' || action === 'reopened' ? { mergeable: undefined } : {}
-    await this.hub.record(hubActor, { type: 'pr.put', pull: { ...(this.hub.state.pulls.find((x) => x.id === id) ?? pull), title: pull.title, branch: pull.branch, url: pull.url, state: pull.state, head: pull.head, additions: pull.additions, deletions: pull.deletions, ...(pull.mergeSha ? { mergeSha: pull.mergeSha } : {}), ...fresh } })
+    await this.hub.record(hubActor, { type: 'pr.put', pull: { ...(this.hub.state.pulls.find((x) => x.id === id) ?? pull), title: pull.title, branch: pull.branch, url: pull.url, state: pull.state, head: pull.head, additions: pull.additions, deletions: pull.deletions, ...(pull.mergeSha ? { mergeSha: pull.mergeSha } : {}), ...(pull.openedAt ? { openedAt: pull.openedAt } : {}), ...(pull.headAt ? { headAt: pull.headAt } : {}), ...fresh } })
     const changes: Change[] = []
     const at = new Date().toISOString()
     if (card && action === 'opened' && card.stage === 'working') changes.push({ type: 'card.update', id: card.id, fields: { stage: 'review', prId: id }, activity: { at, by: 'hub', kind: 'pr', text: `Opened ${repo.split('/')[1]}#${p.number}` } })
@@ -223,7 +227,7 @@ export class Webhooks {
   private async deployment({ deployment_status: status, deployment, repository }: DeploymentPayload) {
     return this.actions.deploymentSeen(repository.full_name, {
       environment: deployment.environment, ref: deployment.ref, sha: deployment.sha, version: versionIn(deployment.payload),
-      state: status.state, url: status.environment_url ?? undefined, logUrl: status.log_url ?? status.target_url ?? undefined, at: status.created_at ?? status.updated_at, transient: deployment.transient_environment === true,
+      state: status.state, url: status.environment_url ?? undefined, logUrl: status.log_url ?? status.target_url ?? undefined, at: status.created_at ?? status.updated_at, startedAt: deployment.created_at, transient: deployment.transient_environment === true,
     })
   }
 }

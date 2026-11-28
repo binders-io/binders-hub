@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Change } from '../../../shared/state.ts'
-import { deliveryRepos, environmentBefore, environmentId, repoEnvironments, sameRepo, type Activity, type EnvState, type Environment, type PullRequest } from '../../../shared/work.ts'
+import { deliveryRepos, deploysKept, environmentBefore, environmentId, repoEnvironments, sameRepo, type Activity, type Deploy, type EnvState, type Environment, type PullRequest } from '../../../shared/work.ts'
 import { GitHubError, type DeploymentInfo, type DeploymentStatusInfo } from '../github.ts'
 import { Refused } from '../hub.ts'
 import { noted } from '../history.ts'
@@ -24,6 +24,8 @@ export interface DeploymentReport {
   url?: string
   logUrl?: string
   at?: string
+  /** When the deployment was made: the deploy's start, for its length. */
+  startedAt?: string
   /** GitHub marks it as a throwaway environment (a preview for one pull request, say): not one to follow. */
   transient?: boolean
 }
@@ -133,7 +135,8 @@ export abstract class EnvironmentService extends RuleService {
     const changes: Change[] = []
     let result: string
     if (state === 'deploying') {
-      Object.assign(fields, { progress: 0.3 })
+      // Since when, for the timeline: the deployment's start, kept while it goes on.
+      Object.assign(fields, { progress: 0.3, deployingSince: env.deployingSince ?? report.startedAt ?? report.at ?? this.now() })
       result = 'deploying'
     } else if (state === 'healthy') {
       const version = versionOf(report)
@@ -141,7 +144,15 @@ export abstract class EnvironmentService extends RuleService {
       const pullIds = [...(env.pullIds ?? []), ...arrived.map((p) => p.id)]
       const sets = this.hub.state.changeSets.filter((s) => s.prIds.some((id) => pullIds.includes(id))).map((s) => s.id)
       // A deployment with no run to link to clears the last one's, which is no longer what's on it.
-      Object.assign(fields, { progress: undefined, version, sha: report.sha, deployedAt: report.at ?? this.now(), pullIds, changeSetIds: sets, logUrl })
+      Object.assign(fields, { progress: undefined, version, sha: report.sha, deployedAt: report.at ?? this.now(), pullIds, changeSetIds: sets, logUrl, deployingSince: undefined })
+      // Its deploys, newest first: what landed when, and how long it took (from its start, as GitHub or the hub saw it).
+      const at = report.at ?? this.now()
+      const startedAt = env.deployingSince ?? report.startedAt
+      const last = env.deploys?.[0]
+      if (!last || last.sha !== report.sha || last.at !== at) {
+        const deploy: Deploy = { version, sha: report.sha, at, ...(startedAt ? { startedAt, seconds: Math.max(0, Math.round((Date.parse(at) - Date.parse(startedAt)) / 1000)) } : {}), ...(arrived.length ? { pullIds: arrived.map((p) => p.id) } : {}) }
+        Object.assign(fields, { deploys: [deploy, ...(env.deploys ?? [])].slice(0, deploysKept) })
+      }
       for (const pull of arrived) {
         if (!pull.cardId) continue
         const activity: Activity = { at: this.now(), by: 'hub', kind: 'deployed', text: `On ${env.name} in ${version}` }
@@ -149,7 +160,7 @@ export abstract class EnvironmentService extends RuleService {
       }
       result = 'deployed'
     } else {
-      Object.assign(fields, { progress: undefined })
+      Object.assign(fields, { progress: undefined, deployingSince: undefined })
       result = state
     }
     if (!known) changes.unshift({ type: 'env.put', environment: { ...made, ...fields } as Environment })
@@ -207,7 +218,7 @@ export abstract class EnvironmentService extends RuleService {
         .map((pull) => ({ pull, last: repoEnvironments(state, pull.repo).at(-1) }))
         .filter((x) => x.last)
       const shipped = followed.length > 0 && followed.every(({ pull, last }) => last!.pullIds?.includes(pull.id))
-      if (shipped !== (set.state === 'shipped')) changes.push({ type: 'set.update', id: set.id, fields: { state: shipped ? 'shipped' : 'merged' } })
+      if (shipped !== (set.state === 'shipped')) changes.push({ type: 'set.update', id: set.id, fields: { state: shipped ? 'shipped' : 'merged', shippedAt: shipped ? this.now() : undefined } })
     }
     if (changes.length) await this.hub.recordAll({ kind: 'hub' }, changes)
   }
@@ -286,7 +297,7 @@ export abstract class EnvironmentService extends RuleService {
       const deployment = newest.get(key)!
       const status: DeploymentStatusInfo | undefined = await github.deploymentStatus(repo, deployment.id)
       if (!status) continue
-      await this.deploymentSeen(repo, { environment: deployment.environment, ref: deployment.ref, sha: deployment.sha, version: versionIn(deployment.payload), state: status.state, url: status.environmentUrl, logUrl: status.logUrl, at: status.createdAt ?? deployment.createdAt })
+      await this.deploymentSeen(repo, { environment: deployment.environment, ref: deployment.ref, sha: deployment.sha, version: versionIn(deployment.payload), state: status.state, url: status.environmentUrl, logUrl: status.logUrl, at: status.createdAt ?? deployment.createdAt, startedAt: deployment.createdAt })
     }
     return newest.size
   }

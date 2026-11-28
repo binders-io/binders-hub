@@ -6,6 +6,8 @@ export type Route =
   | { screen: 'notes'; id: string }
   | { screen: 'changes'; id: string }
   | { screen: 'delivery' }
+  /** Every card on its way to production, as rows of stages over time. */
+  | { screen: 'timeline' }
   | { screen: 'work'; id: string }
   | { screen: 'agents' }
   /** An agent's tool in a terminal: one of its terminals open now, or a new one. */
@@ -30,7 +32,7 @@ export function parse(hash: string): Route {
   if (screen === 'agents' || screen === 'account' || screen === 'terminals') return { screen }
   // The page was called Ask before it was the Brain: an address that ends in /ask still opens it.
   if (screen === 'brain' || screen === 'ask') return { screen: 'brain' }
-  if (screen === 'delivery' || screen === 'kit') return { screen }
+  if (screen === 'delivery' || screen === 'kit' || screen === 'timeline') return { screen }
   if (screen === 'work' && id) return { screen, id }
   if (screen === 'flow') return { screen }
   return { screen: 'home' }

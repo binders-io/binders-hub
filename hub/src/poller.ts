@@ -180,7 +180,7 @@ export class GitHubPoller {
         const known = this.hub.state.pulls.some((p) => sameRepo(p.repo, repo) && p.number === item.number)
         await this.webhooks.handle('pull_request', {
           action: known ? 'synchronize' : 'opened',
-          pull_request: { number: info.number, title: info.title, body: info.body, state: info.state, merged: info.merged, html_url: info.url, head: { ref: info.branch, sha: info.headSha }, merge_commit_sha: info.mergeSha, additions: info.additions, deletions: info.deletions },
+          pull_request: { number: info.number, title: info.title, body: info.body, state: info.state, merged: info.merged, html_url: info.url, head: { ref: info.branch, sha: info.headSha }, merge_commit_sha: info.mergeSha, additions: info.additions, deletions: info.deletions, created_at: info.createdAt },
           repository: { full_name: repo },
         })
         // It's been asked already: whether it merges as things are now.

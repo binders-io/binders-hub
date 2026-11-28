@@ -221,7 +221,7 @@ export abstract class RuleService extends CardService {
       const cards = this.hub.state.cards.filter((c) => c.noteId === set.forNote && !c.scheduleId)
       if (cards.some((c) => ['proposed', 'ready', 'working', 'blocked'].includes(c.stage))) continue
       if (this.hub.state.proposals.some((p) => p.noteId === set.forNote && p.state === 'new')) continue
-      await this.hub.record({ kind: 'hub' }, { type: 'set.update', id: set.id, fields: { state: 'review' } })
+      await this.hub.record({ kind: 'hub' }, { type: 'set.update', id: set.id, fields: { state: 'review', reviewAt: new Date().toISOString() } })
     }
   }
 

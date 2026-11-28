@@ -92,7 +92,8 @@ export abstract class ChangeSetService extends EnvironmentService {
       try {
         const info = await github.pull(repo, number)
         const [files, checks] = await Promise.all([github.files(repo, number).catch(() => pull.files), github.checks(repo, info.headSha).catch(() => pull.checks)])
-        pull = { ...pull, title: info.title, branch: info.branch, url: info.url, head: info.headSha, state: info.merged ? 'merged' : info.state === 'closed' ? 'closed' : pull.state, ...(info.merged && info.mergeSha ? { mergeSha: info.mergeSha } : {}), additions: info.additions, deletions: info.deletions, files, checks }
+        const moved = !!pull.head && pull.head !== info.headSha
+        pull = { ...pull, title: info.title, branch: info.branch, url: info.url, head: info.headSha, openedAt: pull.openedAt ?? info.createdAt, headAt: moved ? new Date().toISOString() : pull.headAt ?? info.createdAt, state: info.merged ? 'merged' : info.state === 'closed' ? 'closed' : pull.state, ...(info.merged && info.mergeSha ? { mergeSha: info.mergeSha } : {}), additions: info.additions, deletions: info.deletions, files, checks }
       } catch (error) {
         if (!(error instanceof GitHubError)) throw error
       }
@@ -194,7 +195,7 @@ export abstract class ChangeSetService extends EnvironmentService {
         this.trainTimers.delete(set.id)
         changes.push({ type: 'set.delete', id: set.id })
       } else if (over && set.state !== 'assembling') {
-        changes.push({ type: 'set.update', id: set.id, fields: { prIds: kept, state: 'merged', waiting: undefined } })
+        changes.push({ type: 'set.update', id: set.id, fields: { prIds: kept, state: 'merged', waiting: undefined, mergedAt: this.now() } })
       } else if (kept.length !== set.prIds.length) {
         changes.push({ type: 'set.update', id: set.id, fields: { prIds: kept, waiting: set.waiting?.filter((w) => kept.includes(w.prId)) } })
       }
@@ -336,7 +337,7 @@ export abstract class ChangeSetService extends EnvironmentService {
     const set = this.hub.state.changeSets.find((s) => s.id === setId)
     if (!set) throw new Refused(`No change set ${setId}.`)
     if (set.state !== 'assembling') throw new Refused('That change set isn’t taking pull requests any more.')
-    await this.hub.record({ kind: 'user', login }, { type: 'set.update', id: set.id, fields: { state: 'review' } })
+    await this.hub.record({ kind: 'user', login }, { type: 'set.update', id: set.id, fields: { state: 'review', reviewAt: this.now() } })
   }
 
   /**
@@ -459,7 +460,7 @@ export abstract class ChangeSetService extends EnvironmentService {
     const failing = open.flatMap((p) => p.checks.filter((c) => c.state === 'failed').map((c) => `${p.repo.split('/')[1]}#${p.number} ${c.name}`))
     if (failing.length && !again) throw new Refused(`Some checks failed: ${failing.join(', ')}.`)
     if (!again) {
-      await this.hub.record({ kind: 'user', login }, { type: 'set.update', id: set.id, fields: { state: 'merging', approvedBy: login, waiting: undefined } })
+      await this.hub.record({ kind: 'user', login }, { type: 'set.update', id: set.id, fields: { state: 'merging', approvedBy: login, approvedAt: this.now(), waiting: undefined } })
       await noted(this.hub, { kind: 'user', login }, `Approved change set #${set.number} “${set.title}”.`)
     }
     // The person's approval goes to GitHub as theirs, on every pull request at once, whatever it still waits for: a repo
@@ -629,7 +630,7 @@ export abstract class ChangeSetService extends EnvironmentService {
       await this.hub.record(actor, { type: 'set.update', id: setId, fields: { waiting } })
       return
     }
-    await this.hub.record(actor, { type: 'set.update', id: setId, fields: { state: 'merged', waiting: undefined } })
+    await this.hub.record(actor, { type: 'set.update', id: setId, fields: { state: 'merged', waiting: undefined, mergedAt: this.now() } })
     // Merged is as far as the hub takes it: what ships is what GitHub says is deployed.
     await this.settleSets()
   }

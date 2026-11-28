@@ -1,0 +1,94 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import type { HubState } from '../../shared/state.ts'
+import { lengthWords, median, timelineOf } from '../../shared/timeline.ts'
+import type { Card, ChangeSet, Environment, PullRequest } from '../../shared/work.ts'
+
+// The timeline: each card on its way to production as a row of stages, in the lane of where it is now, with forecasts
+// from the medians of what came before.
+
+const now = Date.parse('2026-11-28T12:00:00Z')
+const iso = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString()
+const card = (id: string, fields: Partial<Card> = {}): Card => ({ id, binderId: 'b1', title: `Card ${id}`, brief: '', doneWhen: '', size: 'M', stage: 'review', createdAt: iso(300), createdBy: 'you', updatedAt: iso(10), waitsFor: [], activity: [], agentId: 'a1', ...fields } as Card)
+const pull = (id: string, cardId: string, fields: Partial<PullRequest> = {}): PullRequest => ({ id, repo: 'acme/web', number: Number(id.split('#')[1]), title: id, branch: 'b', url: '', state: 'open', cardId, checks: [], files: [], ...fields } as PullRequest)
+const set = (id: string, prIds: string[], fields: Partial<ChangeSet> = {}): ChangeSet => ({ id, binderId: 'b1', number: 1, title: id, summary: '', state: 'review', prIds, noteIds: [], ...fields } as ChangeSet)
+const env = (name: string, order: number, fields: Partial<Environment> = {}): Environment => ({ id: `acme/web#${name}`, repo: 'acme/web', name, url: '', version: '', changeSetIds: [], state: 'healthy', deployedAt: '', needsApproval: false, order, by: 'github', ...fields } as Environment)
+const state = (fields: Partial<HubState>): HubState => ({ binders: [{ id: 'b1', name: 'Server', repo: 'acme/web' }], cards: [], pulls: [], changeSets: [], environments: [], agents: [{ id: 'a1', name: 'Builder' }], ...fields } as unknown as HubState)
+const lane = (t: ReturnType<typeof timelineOf>, id: string) => t.lanes.find((l) => l.id === id)?.rows.map((r) => r.card.id) ?? []
+
+describe('the timeline', () => {
+  it('puts each card in the lane of where it is, in the order that matters', () => {
+    const t = timelineOf(state({
+      cards: [
+        card('working', { stage: 'working', activity: [{ at: iso(30), by: 'a1', kind: 'claimed', text: 'Builder took it' }] }),
+        card('asking', { stage: 'blocked', needsYou: 'Which region?', activity: [{ at: iso(40), by: 'a1', kind: 'claimed', text: 'took it' }, { at: iso(20), by: 'a1', kind: 'question', text: 'Which region?' }] }),
+        card('green'),
+        card('ready', { stage: 'ready', agentId: undefined }),
+      ],
+      pulls: [pull('acme/web#7', 'green', { checks: [{ name: 'test', state: 'passed', startedAt: iso(50), completedAt: iso(40), seconds: 600 }] })],
+      changeSets: [set('set-1', ['acme/web#7'], { reviewAt: iso(45) })],
+    }), now)
+    assert.deepEqual(t.lanes.map((l) => l.id), ['you', 'working', 'ready'])
+    assert.deepEqual(lane(t, 'you').sort(), ['asking', 'green'])
+    assert.equal(t.chips.waitingOnYou, 2)
+    const asking = t.lanes.find((l) => l.id === 'you')!.rows.find((r) => r.card.id === 'asking')!
+    assert.deepEqual(asking.segments.map((s) => [s.phase, Boolean(s.open)]), [['working', false], ['asking', true]])
+    assert.equal(asking.next, 'answer its question')
+    const green = t.lanes.find((l) => l.id === 'you')!.rows.find((r) => r.card.id === 'green')!
+    assert.deepEqual(green.segments.map((s) => s.phase), ['checks', 'approval'])
+    assert.equal(green.next, 'approve its change set')
+  })
+
+  it('draws a card from merge to each environment, with a forecast from past deploys', () => {
+    const t = timelineOf(state({
+      cards: [card('ship', { stage: 'live', activity: [{ at: iso(30), by: 'hub', kind: 'merged', text: 'Merged with change set #1' }, { at: iso(20), by: 'hub', kind: 'deployed', text: 'On staging in v1.2' }] })],
+      pulls: [pull('acme/web#8', 'ship', { state: 'merged' })],
+      changeSets: [set('set-1', ['acme/web#8'], { state: 'merged', approvedAt: iso(60), mergedAt: iso(30) })],
+      environments: [env('staging', 0, { deploys: [{ version: 'v1.2', at: iso(20), seconds: 600 }] }), env('production', 1, { state: 'deploying', deployingSince: iso(5), deploys: [{ version: 'v1.1', at: iso(600), seconds: 900 }, { version: 'v1.0', at: iso(900), seconds: 1100 }] })],
+    }), now)
+    assert.deepEqual(lane(t, 'shipping'), ['ship'])
+    const row = t.lanes[0].rows[0]
+    assert.deepEqual(row.segments.map((s) => `${s.phase}${s.forecast ? ' (forecast)' : s.open ? ' (open)' : ''}`), ['merging', 'deploying', 'deploying (open)', 'deploying (forecast)'])
+    // production usually takes 1000 s (median of 900 and 1100) from its start 5 minutes ago: about 12m to go.
+    assert.equal(row.liveAt, now - 5 * 60_000 + 1_000_000)
+    assert.equal(row.next, `live in ${lengthWords(row.liveAt! - now)}`)
+    assert.deepEqual(row.markers.map((m) => m.kind).sort(), ['approved', 'deployed', 'merged'])
+    assert.equal(t.chips.nextLive?.title, 'Card ship')
+    assert.equal(t.chips.landedToday, 1)
+  })
+
+  it('shows failing checks in red until the next push, in Failing while an agent fixes it and Waiting on you when nobody is', () => {
+    const red = { checks: [{ name: 'lint', state: 'failed' as const, startedAt: iso(30), completedAt: iso(25) }] }
+    const fixing = timelineOf(state({ cards: [card('c1', { stage: 'working' })], pulls: [pull('acme/web#9', 'c1', red)] }), now)
+    assert.deepEqual(lane(fixing, 'failing'), ['c1'])
+    assert.ok(fixing.lanes[0].rows[0].segments.some((s) => s.phase === 'failed' && s.open))
+    const nobody = timelineOf(state({ cards: [card('c1', { stage: 'review' })], pulls: [pull('acme/web#9', 'c1', red)] }), now)
+    assert.deepEqual(lane(nobody, 'you'), ['c1'])
+    assert.equal(nobody.lanes[0].rows[0].next, 'checks failed: nobody on it')
+  })
+
+  it('forecasts running checks from their usual length, and draws nothing it has no times for', () => {
+    const t = timelineOf(state({
+      cards: [card('run'), card('old', { stage: 'review' })],
+      pulls: [
+        pull('acme/web#1', 'done', { checks: [{ name: 'test', state: 'passed', seconds: 600, startedAt: iso(500), completedAt: iso(490) }] }),
+        pull('acme/web#2', 'run', { checks: [{ name: 'test', state: 'running', startedAt: iso(4) }] }),
+        pull('acme/web#3', 'old', { checks: [{ name: 'test', state: 'passed' }] }),
+      ],
+    }), now)
+    const run = t.lanes.find((l) => l.id === 'checks')!.rows[0]
+    const forecast = run.segments.find((s) => s.forecast)!
+    assert.equal(forecast.to, now - 4 * 60_000 + 600_000, 'started 4 minutes ago, usually 10')
+    const old = t.lanes.flatMap((l) => l.rows).find((r) => r.card.id === 'old')!
+    assert.deepEqual(old.segments, [], 'checks with no times: no bar, no error')
+  })
+
+  it('counts the middle of what came before, and says lengths as people do', () => {
+    assert.equal(median([3, 1, 2]), 2)
+    assert.equal(median([4, 1, 2, 3]), 2.5)
+    assert.equal(median([]), undefined)
+    assert.equal(lengthWords(40_000), '40s')
+    assert.equal(lengthWords(12 * 60_000), '12m')
+    assert.equal(lengthWords(124 * 60_000), '2h 04m')
+  })
+})

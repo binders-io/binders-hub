@@ -408,6 +408,9 @@ export interface Check {
   state: CheckState
   seconds?: number
   url?: string
+  /** When it started and finished, as GitHub says: where it sits on the timeline. */
+  startedAt?: string
+  completedAt?: string
 }
 
 export interface DiffLine {
@@ -443,6 +446,9 @@ export interface PullRequest {
   deletions?: number
   /** The commit at the head of its branch, as the hub last saw it: new ones make a debrief out of date. */
   head?: string
+  /** When it was opened on GitHub, and when its head last changed (a push): where its rail starts and its checks restart. */
+  openedAt?: string
+  headAt?: string
   /**
    * Whether it merges into its base as things are now, as GitHub says: cleanly, behind (it can be brought up to date
    * without help), with conflicts someone has to resolve, blocked by the repo's rules, or not known yet.
@@ -483,6 +489,11 @@ export interface ChangeSet {
   issue?: { repo: string; number: number; url: string }
   /** Approved, and merging as each pull request is ready: those it's waiting on, and for what. */
   waiting?: { prId: string; why: string }[]
+  /** When it went for review, was approved, merged and shipped (on every last environment): the timeline's stages. */
+  reviewAt?: string
+  approvedAt?: string
+  mergedAt?: string
+  shippedAt?: string
   /** Its debrief and Challenge: of all its pull requests together. A Challenge's findings also go to each one's card. */
   debrief?: Debrief
   challenge?: Challenge
@@ -521,7 +532,25 @@ export interface Environment {
   order?: number
   /** Found on GitHub, or set up by a person. */
   by?: 'github' | 'person'
+  /** Since when it has been deploying, while it is. */
+  deployingSince?: string
+  /** Its last deploys, newest first (at most 20): what landed when and how long it took, for the timeline's forecasts. */
+  deploys?: Deploy[]
 }
+
+/** A deploy to an environment, as GitHub reported it. */
+export interface Deploy {
+  version: string
+  sha?: string
+  /** When it started (GitHub's deployment), when it landed (its status), and the seconds between. */
+  startedAt?: string
+  at: string
+  seconds?: number
+  pullIds?: string[]
+}
+
+/** The most deploys an environment keeps. */
+export const deploysKept = 20
 
 /** An environment's id: its repo and its name, in lower case, so GitHub's capitals and a person's are the same one. */
 export const environmentId = (repo: string, name: string) => `${repo.trim().toLowerCase()}#${name.trim().toLowerCase()}`

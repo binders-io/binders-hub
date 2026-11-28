@@ -33,7 +33,7 @@ afterEach(() => {
 describe('the sidebar', () => {
   it('follows the work: the board is called Board, and the Brain has its place', async () => {
     await open('#/home')
-    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Terminals', 'Settings'])
+    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Timeline', 'Delivery', 'Agents', 'Terminals', 'Settings'])
     expect(sidebar().getByRole('link', { name: /^Board/ }).getAttribute('href')).toBe('#/flow')
     expect(sidebar().getByRole('link', { name: /^Brain/ }).getAttribute('href')).toBe('#/brain')
     expect(sidebar().queryByRole('link', { name: /^Work/ })).toBeNull()

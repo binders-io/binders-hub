@@ -53,6 +53,34 @@ async function setUp(extra: Change[] = []) {
   return { github, hub, actions, webhooks, deployed, env, connection, close: () => github.close() }
 }
 
+describe('a deploy, timed', () => {
+  it('keeps since when an environment has been deploying, and each deploy with its start, landing and length', async () => {
+    const { hub, webhooks, env, close } = await setUp()
+    const report = (state: string, statusAt: string, sha = 'abc1234def5678') => webhooks.handle('deployment_status', {
+      deployment_status: { state, created_at: statusAt },
+      deployment: { environment: 'staging', ref: 'main', sha, created_at: '2026-11-28T10:00:00Z' },
+      repository: { full_name: 'acme/web' },
+    })
+    try {
+      await report('in_progress', '2026-11-28T10:01:00Z')
+      assert.equal(env('acme/web#staging').state, 'deploying')
+      assert.equal(env('acme/web#staging').deployingSince, '2026-11-28T10:00:00Z', 'from the deployment’s start')
+      await report('success', '2026-11-28T10:06:30Z')
+      const landed = env('acme/web#staging')
+      assert.equal(landed.deployingSince, undefined)
+      assert.deepEqual(landed.deploys?.map((d) => [d.sha, d.startedAt, d.at, d.seconds]), [['abc1234def5678', '2026-11-28T10:00:00Z', '2026-11-28T10:06:30Z', 390]])
+      // The same word again (a webhook and a look) keeps one.
+      await report('success', '2026-11-28T10:06:30Z')
+      assert.equal(env('acme/web#staging').deploys?.length, 1)
+      await report('success', '2026-11-28T11:00:00Z', 'def5678abc1234')
+      assert.deepEqual(env('acme/web#staging').deploys?.map((d) => d.sha), ['def5678abc1234', 'abc1234def5678'], 'newest first')
+      assert.ok(hub.state.environments.length)
+    } finally {
+      await close()
+    }
+  })
+})
+
 describe('a new hub', () => {
   it('starts with no environments, and a welcome note that points at Settings → GitHub', () => {
     const changes = startingSeed('you')
@@ -90,7 +118,9 @@ describe('GitHub’s word on a deployment', () => {
   it('makes the environment when there is none, last in its repo’s order, with its address, and finds it again whatever the capitals', async () => {
     const { hub, deployed, env, close } = await setUp()
     assert.equal(await deployed('acme/web', 'Staging', { state: 'in_progress', status: { environment_url: 'https://staging.acme.test' } }), 'deploying')
-    assert.deepEqual({ ...env('acme/web#staging') }, {
+    const { deployingSince, ...made } = env('acme/web#staging')
+    assert.equal(typeof deployingSince, 'string', 'since when it has been deploying')
+    assert.deepEqual(made, {
       id: 'acme/web#staging', repo: 'acme/web', name: 'Staging', url: 'https://staging.acme.test', version: '', changeSetIds: [], state: 'deploying', deployedAt: '', needsApproval: false, order: 0, by: 'github', progress: 0.3,
     })
     await deployed('Acme/Web', 'STAGING', { state: 'success', ref: 'v1.0.0' })
@@ -134,6 +164,7 @@ describe('GitHub’s word on a deployment', () => {
     assert.deepEqual({ ...env('acme/web#staging') }, {
       id: 'acme/web#staging', repo: 'acme/web', name: 'staging', url: 'https://staging.acme.test', version: '2.4.0', sha: 'abc1234def5678', pullIds: [], changeSetIds: [], state: 'healthy',
       deployedAt: '2026-11-09T09:00:00Z', logUrl: 'https://github.test/acme/web/actions/runs/10', needsApproval: false, order: 0, by: 'github',
+      deploys: [{ version: '2.4.0', sha: 'abc1234def5678', at: '2026-11-09T09:00:00Z' }],
     })
     // The same word again, from a webhook and from looking, writes nothing.
     const version = hub.version

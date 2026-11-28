@@ -48,6 +48,8 @@ export interface PullInfo {
   /** The branch it merges into. */
   base: string
   headSha: string
+  /** When it was opened. */
+  createdAt?: string
   additions: number
   deletions: number
   /** The commit a merged pull request made on its base. */
@@ -264,8 +266,8 @@ export class GitHub {
   }
 
   async pull(repo: string, number: number): Promise<PullInfo> {
-    const p = await this.call<{ number: number; title: string; body: string | null; head: { ref: string; sha: string }; base?: { ref: string }; html_url: string; state: 'open' | 'closed'; merged: boolean; merge_commit_sha?: string | null; additions: number; deletions: number; mergeable: boolean | null; mergeable_state?: string }>('GET', `/repos/${repo}/pulls/${number}`)
-    return { number: p.number, title: p.title, body: p.body ?? '', branch: p.head.ref, headSha: p.head.sha, url: p.html_url, state: p.state, merged: p.merged, additions: p.additions, deletions: p.deletions, mergeable: p.mergeable, mergeableState: p.mergeable_state ?? 'unknown', base: p.base?.ref ?? 'main', ...(p.merged && p.merge_commit_sha ? { mergeSha: p.merge_commit_sha } : {}) }
+    const p = await this.call<{ number: number; title: string; body: string | null; head: { ref: string; sha: string }; base?: { ref: string }; html_url: string; state: 'open' | 'closed'; merged: boolean; merge_commit_sha?: string | null; additions: number; deletions: number; mergeable: boolean | null; mergeable_state?: string; created_at?: string }>('GET', `/repos/${repo}/pulls/${number}`)
+    return { number: p.number, title: p.title, body: p.body ?? '', branch: p.head.ref, headSha: p.head.sha, url: p.html_url, state: p.state, merged: p.merged, additions: p.additions, deletions: p.deletions, mergeable: p.mergeable, mergeableState: p.mergeable_state ?? 'unknown', base: p.base?.ref ?? 'main', ...(p.created_at ? { createdAt: p.created_at } : {}), ...(p.merged && p.merge_commit_sha ? { mergeSha: p.merge_commit_sha } : {}) }
   }
 
   async files(repo: string, number: number): Promise<FileDiff[]> {
@@ -358,7 +360,7 @@ export function checkOf(run: CheckRunJSON): Check {
   if (run.status === 'in_progress') state = 'running'
   if (run.status === 'completed') state = run.conclusion === 'success' || run.conclusion === 'neutral' || run.conclusion === 'skipped' ? 'passed' : 'failed'
   const seconds = run.started_at && run.completed_at ? Math.round((Date.parse(run.completed_at) - Date.parse(run.started_at)) / 1000) : undefined
-  return { name: run.name, state, seconds, url: run.html_url }
+  return { name: run.name, state, seconds, url: run.html_url, ...(run.started_at ? { startedAt: run.started_at } : {}), ...(run.completed_at ? { completedAt: run.completed_at } : {}) }
 }
 
 /** "owner/repo#12", or a pull request's address, as a repo and a number. */
