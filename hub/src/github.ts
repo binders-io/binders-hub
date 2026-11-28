@@ -88,24 +88,46 @@ export class GitHub {
     this.apiUrl = apiUrl.replace(/\/$/, '')
   }
 
+  /**
+   * How long to wait before asking again when GitHub fails on its side (a 500, 502, 503 or 504), once per try: GitHub
+   * asks clients to resubmit, and on some days its Git Data API answers the binder's App so a few times an hour.
+   */
+  static retryMs = [1000, 4000]
+
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await fetch(`${this.apiUrl}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
-        'user-agent': 'binders-hub',
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(callLimitMs),
-    })
-    if (response.status === 204) return undefined as T
-    const text = await response.text()
-    const json = text ? JSON.parse(text) : undefined
-    if (!response.ok) throw new GitHubError(response.status, failure(json, response.status))
-    return json as T
+    // Asked again only where asking twice can't make two of something: reads, changes that set a thing to a value,
+    // and the Git Data API's trees, commits and blobs, which are named by what's in them.
+    const again = method !== 'POST' || /\/git\/(trees|commits|blobs)$/.test(path)
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(`${this.apiUrl}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'binders-hub',
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(callLimitMs),
+      })
+      if (response.status === 204) return undefined as T
+      const text = await response.text()
+      // A failure on GitHub's side can be a page, not JSON.
+      let json: unknown
+      try {
+        json = text ? JSON.parse(text) : undefined
+      } catch {
+        if (response.ok) throw new GitHubError(response.status, 'GitHub answered something that isn’t JSON')
+        json = undefined
+      }
+      if (response.ok) return json as T
+      if (again && [500, 502, 503, 504].includes(response.status) && attempt < GitHub.retryMs.length) {
+        await new Promise((done) => setTimeout(done, GitHub.retryMs[attempt]))
+        continue
+      }
+      throw new GitHubError(response.status, failure(json, response.status))
+    }
   }
 
   /**

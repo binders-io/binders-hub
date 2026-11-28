@@ -10,6 +10,11 @@ import Fastify from 'fastify'
 import { createHash, generateKeyPairSync, verify as verifySignature } from 'node:crypto'
 import type { Note } from '../../shared/notes.ts'
 import type { Change } from '../../shared/state.ts'
+import { GitHub } from '../src/github.ts'
+
+// GitHub failing on its side is asked again after a pause on a hub; in tests, at once, so a fake that fails for good
+// says so as quickly as before.
+GitHub.retryMs = [1, 1]
 
 /** A throwaway Redis for one test file: its own port, nothing written to disk. */
 export async function startRedis(port: number): Promise<{ url: string; stop: () => void } | undefined> {
