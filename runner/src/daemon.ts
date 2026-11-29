@@ -20,7 +20,7 @@ import { launcherFor, stopTreeArgs, taskName, taskXml } from './windows.ts'
 
 const run = promisify(execFile)
 
-export const subcommands = new Set(['add', 'join', 'list', 'ls', 'logs', 'start', 'stop', 'restart', 'remove', 'rm'])
+export const subcommands = new Set(['add', 'host', 'join', 'list', 'ls', 'logs', 'start', 'stop', 'restart', 'remove', 'rm'])
 
 const base = () => process.env.BINDERS_HOME ?? join(homedir(), '.binders')
 const agentsDir = () => join(base(), 'agents')
@@ -50,6 +50,9 @@ export interface Saved {
   kind?: 'brain'
   /** The model servers it was told of, besides the usual places it looks. */
   serve?: string[]
+  /** It hosts cloud runs too (binders host): each in a container here, up to hostMost at once. */
+  host?: boolean
+  hostMost?: number
 }
 
 /**
@@ -124,7 +127,7 @@ const bootout = (name: string) => Promise.all(domains().map((d) => run('launchct
 
 /** What the service runs: this Node, the runner file, and where to find the agent's token. */
 function command(s: Saved) {
-  if (s.kind === 'brain') return [process.execPath, runnerFile(), 'brain', '--hub', s.hub, '--token-file', tokenOf(s.name), '--name', s.name, ...(s.serve?.length ? ['--serve', s.serve.join(',')] : [])]
+  if (s.kind === 'brain') return [process.execPath, runnerFile(), 'brain', '--hub', s.hub, '--token-file', tokenOf(s.name), '--name', s.name, ...(s.serve?.length ? ['--serve', s.serve.join(',')] : []), ...(s.host ? ['--host', ...(s.hostMost ? ['--most', String(s.hostMost)] : [])] : [])]
   return [process.execPath, runnerFile(), '--hub', s.hub, '--workspace', s.workspace, '--token-file', tokenOf(s.name), '--name', s.name]
 }
 
@@ -469,14 +472,14 @@ const here: Ports = {
  * Saves an agent (or a machine that serves models) as it is on this machine and starts its service: what `binders add`
  * and `binders join` both do with a token. The same agent again is the same service, with the new token.
  */
-async function setUp(input: { hub: string; token: string; workspace: string; me: { name: string; id?: string }; named?: string; brain?: boolean; serve?: string[] }, put: Ports['install']) {
-  const { hub, token, workspace, me, brain, serve = [] } = input
+async function setUp(input: { hub: string; token: string; workspace: string; me: { name: string; id?: string }; named?: string; brain?: boolean; serve?: string[]; host?: { most?: number } }, put: Ports['install']) {
+  const { hub, token, workspace, me, brain, serve = [], host } = input
   const existing = (await saved()).find((s) => (me.id && s.agentId === me.id) || (s.agent === me.name && s.hub === hub))
   let name = existing?.name ?? (input.named !== undefined ? slug(input.named) : slug(me.name))
   if (!existing) for (let n = 2; (await saved()).some((s) => s.name === name); n++) name = `${slug(me.name)}-${n}`
   const network = serviceEnv()
   const carried = Object.keys(network)
-  const s: Saved = { name, agent: me.name, ...(me.id ? { agentId: me.id } : {}), hub, workspace, addedAt: existing?.addedAt ?? new Date().toISOString(), ...(carried.length ? { network } : {}), ...(brain ? { kind: 'brain' as const, ...(serve.length ? { serve } : {}) } : {}) }
+  const s: Saved = { name, agent: me.name, ...(me.id ? { agentId: me.id } : {}), hub, workspace, addedAt: existing?.addedAt ?? new Date().toISOString(), ...(carried.length ? { network } : {}), ...(brain ? { kind: 'brain' as const, ...(serve.length ? { serve } : {}), ...(host ? { host: true, ...(host.most ? { hostMost: host.most } : {}) } : {}) } : {}) }
   await mkdir(agentsDir(), { recursive: true, mode: 0o700 })
   await writeFile(tokenOf(name), token, { mode: 0o600 })
   await chmod(tokenOf(name), 0o600)
@@ -517,7 +520,9 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
   if (root) throw new Error(root)
   const { flags: f, rest } = flags(args)
   const all = f.all === true
-  switch (sub) {
+  // binders host: binders add for a machine of yours that hosts cloud runs as well as lending its models.
+  const hostRuns = sub === 'host' || f.host === true ? { most: Number(f.most) || undefined } : undefined
+  switch (sub === 'host' ? 'add' : sub) {
     case 'add': {
       let token = String(f.token ?? process.env.BINDERS_TOKEN ?? '')
       if (!/^bn[dwj]_/.test(token)) throw new Error('binders add needs the agent’s token: --token bnd_… (from its Start the runner on the Agents page), or the line from Settings → Brain → Your machines.')
@@ -525,6 +530,7 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
       if (!/^https?:\/\//.test(hub)) throw new Error('binders add needs the hub: --hub https://…')
       // A brain machine: no workspace, and the servers it was told of besides the usual places.
       const brain = token.startsWith('bnw_') || token.startsWith('bnj_')
+      if (hostRuns && !brain) throw new Error('binders host needs the line from Settings → Brain → Your machines (bnj_…): it hosts cloud runs for the hub as one of your machines.')
       // It links with Node's own WebSocket, from Node 22.
       if (brain && typeof WebSocket === 'undefined') throw new Error(`Serving models to the hub needs Node 22 or newer; this is ${process.version}. brew upgrade node, or https://nodejs.org`)
       // The line from Settings → Brain: this machine joins, under its own name, with a token of its own.
@@ -534,7 +540,7 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
       const workspace = brain ? homedir() : home(String(f.workspace ?? process.cwd()))
       if (!(await stat(workspace).then((x) => x.isDirectory(), () => false))) throw new Error(`${workspace} isn’t a folder.`)
       const me = joined ? { name: joined.name, ...(joined.id ? { id: joined.id } : {}) } : await whoami(hub, token)
-      const { s, existing, carried } = await setUp({ hub, token, workspace, me, named: typeof f.name === 'string' ? f.name : undefined, brain, serve }, ports.install)
+      const { s, existing, carried } = await setUp({ hub, token, workspace, me, named: typeof f.name === 'string' ? f.name : undefined, brain, serve, ...(hostRuns ? { host: hostRuns } : {}) }, ports.install)
       const name = s.name
       const logout = await ports.keepRunning()
       const wrongFolder = brain ? undefined : await folderWarning(workspace).catch(() => undefined)
@@ -543,6 +549,7 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
         for (const line of foundLines(await ports.detect(serve))) console.log(line)
         for (const line of diskLines(await ports.disk())) console.log(line)
         console.log('  Your hub uses the best of them for each job you haven’t set yourself: see Settings → Brain.')
+        if (hostRuns) console.log('  It hosts cloud runs too: each agent’s job in a container of its own here (Docker, or Apple’s container tool on a Mac), gone when the job is.')
       }
       else console.log(`✓ ${me.name} ${existing ? 'restarted' : 'is running'} in the background, in ${workspace}.`)
       console.log(`  binders list · binders logs ${name} -f · binders restart ${name} · binders remove ${name}`)
@@ -655,6 +662,9 @@ export const usage = `binders: Binders agents on this machine. Cards kept runnin
                          give the hub's brain this machine's models (Ollama, LM Studio, vLLM or NIM, MLX, whisper,
                          Kokoro and, on a Mac, its voices), in the background; the line is in Settings → Brain →
                          Your machines. --serve adds servers it doesn't find on its own
+  binders host --token bnj_… [--most N]
+                         one of your machines as a host for cloud runs: each agent's job in a container of its own
+                         here (Docker, or Apple's container tool on a Mac), gone when the job is; up to N at once
   binders list           every agent here: running or not, its process, how long up, its last log, its folder
   binders logs NAME [-f] what it's been doing (-f: follow)
   binders restart NAME   stop and start it (--all: every one)

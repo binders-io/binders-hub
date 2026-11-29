@@ -391,6 +391,11 @@ export interface RunnerOptions {
   managedMcpAllowed?: boolean
   /** Claude Code's managed settings files, to see whether they turn full access off (where Claude Code keeps them, unless set). */
   managedSettings?: string[]
+  /**
+   * A cloud run's: the agent's model, reached through the hub with the run's token, for a tool that speaks its protocol
+   * (Claude Code Anthropic's, OpenCode OpenAI's), in place of a model address the agent's settings don't give.
+   */
+  cloudModel?: { protocol: 'anthropic' | 'openai'; name?: string; anthropic: string; openai: string }
 }
 
 /** Whether version a is newer than b ("0.6.10" than "0.6.9"). */
@@ -1429,7 +1434,12 @@ export class Runner {
       this.restartBefore = asked
       this.restartWanted = me.restartAsked!.by
     }
-    const settings = me.runner
+    let settings = me.runner
+    const cloud = this.options.cloudModel
+    if (cloud && !settings.modelUrl) {
+      if (settings.tool === 'claude' && cloud.protocol === 'anthropic') settings = { ...settings, modelUrl: cloud.anthropic, model: cloud.name ?? settings.model }
+      else if (settings.tool === 'opencode' && cloud.protocol === 'openai') settings = { ...settings, modelUrl: cloud.openai, model: cloud.name ?? settings.model }
+    }
     await this.tellModels(settings)
     return settings
   }

@@ -260,7 +260,8 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
     const asked = bodyOf(bodies.cloud, request)
     let cloud: CloudSettings
     try {
-      cloud = checkedCloud({ ...existing.cloud, ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null && v !== undefined)) } as Partial<CloudSettings>, backends?.list().map((b) => b.id) ?? [])
+      // The whole of its settings, as the page sends them: what's left out is back to its default.
+      cloud = checkedCloud(Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null && v !== undefined)) as Partial<CloudSettings>, backends?.list(sp(request).id).map((b) => b.id) ?? [])
     } catch (error) {
       throw new Refused((error as Error).message)
     }

@@ -1,3 +1,5 @@
+import { engineHere, HostRuns, roomHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
+import type { spawn as spawnProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -656,7 +658,7 @@ async function replaceWith(hub: string, version: string, file: string, log: (lin
   }
 }
 
-export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string }) {
+export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string; runs?: { most?: number; engine?: Engine; spawn?: typeof spawnProcess; run?: Run } }) {
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`))
   const url = `${options.hub.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/brain/machine`
   let servers = await detect(options.extra, options.only)
@@ -671,6 +673,21 @@ export async function serve(options: { hub: string; token: string; name?: string
   }, { once: true })
   /** The link up now, if one is: for news that comes in between (a runtime started again). */
   let live: WebSocket | undefined
+  // A host of yours for cloud runs (binders host): each run in a container here, gone with its job (hosting.ts).
+  let hosting: Hosting | undefined
+  let hostRuns: HostRuns | undefined
+  if (options.runs) {
+    const engine = options.runs.engine ?? await engineHere()
+    if (!engine) log('Hosting cloud runs needs a container engine: Docker, or on a Mac Apple’s container tool (container system start). Serving models only, for now.')
+    else {
+      hosting = roomHere(engine, options.runs.most)
+      const runs = new HostRuns({ engine, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}) })
+      hostRuns = runs
+      await runs.sweep()
+      log(`Hosting cloud runs with ${engine === 'container' ? 'Apple’s container tool' : 'Docker'}: up to ${hosting.most} at once.`)
+      options.signal?.addEventListener('abort', () => void runs.stopAll(), { once: true })
+    }
+  }
   // What the hub asked to be served before, started again beside the link (mlx-audio's first start can take minutes).
   if (!options.only) {
     void startKept(log).then(async () => {
@@ -692,7 +709,7 @@ export async function serve(options: { hub: string; token: string; name?: string
           const disk = options.only ? { models: [], looked: [] } : await lookOnDisk()
           // Each model with what serves it here, or why nothing does.
           const noted = disk.models.map((m) => ({ ...m, ...(notesNow.find((n) => n.name === m.name) ?? {}) }))
-          socket.send(JSON.stringify({ type: 'hello', token: options.token, name: options.name ?? hostname(), host: options.host ?? hostname(), version: runnerVersion, platform: `${process.platform} ${process.arch}`, servers, facts: facts(), onDisk: noted, looked: disk.looked, runtimes: options.only ? [] : runtimes(), running: runningNow() }))
+          socket.send(JSON.stringify({ type: 'hello', token: options.token, name: options.name ?? hostname(), host: options.host ?? hostname(), version: runnerVersion, platform: `${process.platform} ${process.arch}`, servers, facts: facts(), onDisk: noted, looked: disk.looked, runtimes: options.only ? [] : runtimes(), running: runningNow(), ...(hosting && hostRuns ? { hosting, runs: hostRuns.ids() } : {}) }))
         })()
         const lookAgain = async () => {
           const now = await detect(options.extra, options.only)
@@ -749,6 +766,20 @@ export async function serve(options: { hub: string; token: string; name?: string
           send(reply)
           return
         }
+        // A cloud run's container, started or stopped, as the hub asks.
+        if (message.type === 'run.start' || message.type === 'run.stop') {
+          if (!hostRuns) return void send({ type: 'reply', id: message.id, ok: false, error: 'This machine doesn’t host cloud runs: binders host sets it to.' })
+          try {
+            if (message.type === 'run.start') {
+              const launch = (message.launch ?? {}) as Partial<HostLaunch>
+              await hostRuns.start({ id: String(launch.id ?? ''), image: String(launch.image ?? ''), cpus: Math.max(1, Number(launch.cpus) || 2), memoryGb: Math.max(1, Number(launch.memoryGb) || 4), env: Object.fromEntries(Object.entries(launch.env ?? {}).map(([k, v]) => [k, String(v)])) })
+            } else await hostRuns.stop(String(message.run ?? ''))
+            send({ type: 'reply', id: message.id, ok: true })
+          } catch (error) {
+            send({ type: 'reply', id: message.id, ok: false, error: (error as Error).message })
+          }
+          return
+        }
         const reply = message.type === 'http' ? await relay(message, servers, (model) => engineAddress(model, servedNow, which, log)) : message.type === 'say' ? await say(message, servers) : undefined
         if (reply) send(reply)
       })
@@ -790,6 +821,8 @@ export async function brainCommand(argv: string[]): Promise<number> {
   const extra = (value('--serve') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
   // Run as the single file the hub hands out, it keeps itself current, as an agent's runner does.
   const self = import.meta.url.endsWith('.mjs') ? fileURLToPath(import.meta.url) : undefined
-  await serve({ hub, token, name: value('--name'), extra, ...(self ? { selfUpdate: self } : {}) })
+  // binders host: it hosts cloud runs too, up to --most at once.
+  const runs = argv.includes('--host') ? { most: Number(value('--most')) || undefined } : undefined
+  await serve({ hub, token, name: value('--name'), extra, ...(self ? { selfUpdate: self } : {}), ...(runs ? { runs } : {}) })
   return 0
 }

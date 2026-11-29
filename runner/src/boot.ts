@@ -17,6 +17,8 @@ interface RunSpec {
   agent: { id: string; name: string }
   binder: string
   clones: { url: string; dir: string }[]
+  /** The agent's model, which its tool reaches through the hub: by the protocol it speaks. */
+  model?: { protocol: 'anthropic' | 'openai'; name?: string }
 }
 
 /** How often its clones' GitHub tokens are asked for again: they last an hour. */
@@ -54,7 +56,10 @@ export async function bootCommand(args: string[]): Promise<number> {
       }).catch(() => undefined)
     }, renewEvery)
     renewing.unref()
-    const runner = new Runner({ hubUrl: hub, token, workspace, workspaceGiven: true, machine: `cloud run ${spec.run.id}` })
+    // Its tool asks the agent's model through the hub, with the run's token as its key (hub/src/routes/cloudModel.ts).
+    if (spec.model) process.env.BINDERS_MODEL_KEY = token
+    const cloudModel = spec.model ? { protocol: spec.model.protocol, name: spec.model.name, anthropic: `${hub}/api/cloud/model/anthropic`, openai: `${hub}/api/cloud/model/openai/v1` } : undefined
+    const runner = new Runner({ hubUrl: hub, token, workspace, workspaceGiven: true, machine: `cloud run ${spec.run.id}`, ...(cloudModel ? { cloudModel } : {}) })
     await runner.start('job')
     if (runner.noJob) why = 'its job wasn’t there to take any more'
     else if (runner.jobFailed) why = runner.jobFailed

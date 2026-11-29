@@ -46,6 +46,10 @@ export interface MachineInfo {
   runtimes?: string[]
   /** Where it looked for downloaded models, and how many it found in each. */
   looked?: { where: string; count: number }[]
+  /** It hosts cloud runs (binders host): its container engine, the room it has, and how many runs it takes at once. */
+  hosting?: { engine: string; cpus: number; memoryGb: number; most: number }
+  /** The Binders whose agents' runs it hosts, when a hub admin said; unset, those its adder owns or admins. */
+  hostFor?: string[]
 }
 
 /** A model being downloaded on a machine, as the hub asked: where it's got to. */
@@ -118,6 +122,8 @@ export class BrainMachines {
   private live = new Map<string, WebSocket>()
   private waiting = new Map<string, Waiting>()
   private listeners: (() => void)[] = []
+  /** The cloud runs each linked host has going, as it last said: live only, so an unlinked host's are unknown. */
+  private runsOn = new Map<string, Set<string>>()
   /** Downloads asked for, by the id of the request: where each has got to. Kept a while once done. */
   private downloads = new Map<string, Download & { machine: string }>()
 
@@ -295,6 +301,8 @@ export class BrainMachines {
         return
       }
       if (message.type === 'servers') return void (await this.heard(id, message))
+      // A host's runs going now: one ends when it's no longer among them.
+      if (message.type === 'runs') return void this.runsOn.set(id, new Set((Array.isArray(message.runs) ? message.runs : []).slice(0, 100).map(String)))
       if (message.type === 'progress') {
         const download = this.downloads.get(String(message.id ?? ''))
         if (!download) return
@@ -318,6 +326,7 @@ export class BrainMachines {
       clearTimeout(hello)
       if (id && this.live.get(id) === socket) {
         this.live.delete(id)
+        this.runsOn.delete(id)
         this.changed()
       }
     })
@@ -339,6 +348,11 @@ export class BrainMachines {
     if (Array.isArray(message.running)) machine.running = (message.running as { engine?: unknown; model?: unknown }[]).slice(0, 10).map((r) => ({ engine: String(r?.engine ?? '').slice(0, 20), ...(typeof r?.model === 'string' ? { model: r.model.slice(0, 200) } : {}) }))
     if (Array.isArray(message.runtimes)) machine.runtimes = (message.runtimes as unknown[]).slice(0, 10).map((r) => String(r).slice(0, 20))
     if (Array.isArray(message.looked)) machine.looked = (message.looked as { where?: unknown; count?: unknown }[]).slice(0, 12).map((l) => ({ where: String(l?.where ?? '').slice(0, 200), count: Math.max(0, Number(l?.count) || 0) }))
+    const hosting = message.hosting as { engine?: unknown; cpus?: unknown; memoryGb?: unknown; most?: unknown } | undefined
+    if (hosting && typeof hosting === 'object' && (hosting.engine === 'docker' || hosting.engine === 'container')) {
+      machine.hosting = { engine: hosting.engine, cpus: Math.min(256, Math.max(1, Number(hosting.cpus) || 1)), memoryGb: Math.min(4096, Math.max(1, Number(hosting.memoryGb) || 1)), most: Math.min(16, Math.max(1, Number(hosting.most) || 1)) }
+    } else if (message.type === 'hello') delete machine.hosting
+    if (Array.isArray(message.runs)) this.runsOn.set(id, new Set((message.runs as unknown[]).slice(0, 100).map(String)))
     const facts = message.facts as { memoryGb?: unknown } | undefined
     if (facts && typeof facts === 'object') machine.facts = { ...(Number(facts.memoryGb) > 0 ? { memoryGb: Math.min(4096, Math.round(Number(facts.memoryGb))) } : {}) }
     machine.seenAt = new Date().toISOString()
@@ -448,6 +462,43 @@ export class BrainMachines {
       task.error = err.message
     })
     return task
+  }
+
+  // Cloud runs on a host of yours ---------------------------------------------------------------------------------------
+
+  /** How many runs a host has going, as it last said. */
+  runsOf(id: string) {
+    return this.runsOn.get(id)?.size ?? 0
+  }
+
+  /** Whether a run is still going on a host: unknown while the host isn't linked. */
+  runAlive(id: string, run: string): boolean | undefined {
+    const going = this.runsOn.get(id)
+    return going ? going.has(run) : undefined
+  }
+
+  /** A run's container started on a host: the engine may pull the image first, so it's given a while. */
+  async startRun(id: string, launch: { id: string; image: string; cpus: number; memoryGb: number; env: Record<string, string> }) {
+    const reply = await this.ask(id, { type: 'run.start', launch }, undefined, randomUUID(), 15 * 60_000)
+    if (!reply.ok) throw new Refused(reply.error ?? `${this.nameOf(id)} didn’t start it.`)
+    this.runsOn.get(id)?.add(launch.id)
+  }
+
+  /** A run's container stopped on a host. */
+  async stopRun(id: string, run: string) {
+    const reply = await this.ask(id, { type: 'run.stop', run }, undefined, randomUUID(), 60_000)
+    if (!reply.ok) throw new Refused(reply.error ?? `${this.nameOf(id)} didn’t stop it.`)
+    this.runsOn.get(id)?.delete(run)
+  }
+
+  /** The Binders a host runs agents' jobs for, as a hub admin says: none named is back to its adder's own. */
+  async setHostFor(id: string, binders: string[] | undefined) {
+    const machine = this.machines.find((m) => m.id === id)
+    if (!machine) throw new Refused('No such machine.')
+    if (binders?.length) machine.hostFor = [...new Set(binders.map((b) => b.trim()).filter(Boolean))].slice(0, 100)
+    else delete machine.hostFor
+    await this.save()
+    this.changed()
   }
 
   /** The machine's name, for labels. */

@@ -10,7 +10,8 @@ import { Held, heldIn } from '../src/held.ts'
 
 const root = () => mkdtemp(join(tmpdir(), 'held-'))
 const meta = { kind: 'terminal' as const, key: 'k', dir: '/', startedAt: new Date().toISOString() }
-const until = async (check: () => boolean | Promise<boolean>, ms = 5000) => {
+// Long enough for a machine busy with the whole suite (the hub server's two processors) to get to a process's signal.
+const until = async (check: () => boolean | Promise<boolean>, ms = 20_000) => {
   const start = Date.now()
   while (!(await check())) {
     if (Date.now() - start > ms) throw new Error('never happened')

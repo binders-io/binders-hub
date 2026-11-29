@@ -98,6 +98,14 @@ export async function brainRoutes(app: FastifyInstance, context: Context) {
     const { job, machine, url, model } = bodyOf<{ job: 'chat' | 'embeddings'; machine: string; url: string; model: string }>(bodies.useGateway, request)
     return { brain: await brainSettings.useGateway(job, machine, url, model), admin: true }
   }))
+  // Which Binders' agents a host of yours runs cloud runs for (binders host): those named, or, with none, those whoever
+  // added it owns or admins. It runs their code, so it's the hub's admins who lend it further.
+  app.put('/api/brain/machines/:id/host', act(async (request) => {
+    const body = (request.body ?? {}) as { binders?: unknown }
+    const binders = Array.isArray(body.binders) ? body.binders.filter((b): b is string => typeof b === 'string' && /^[\w.-]{1,120}$/.test(b)) : undefined
+    await admin(request, 'lend a machine to Binders').setHostFor(param(request, 'id'), binders)
+    return { ok: true }
+  }))
   app.delete('/api/brain/machines/:id', act(async (request) => {
     await admin(request, 'remove a machine').remove(param(request, 'id'))
     // What it served says it needs a machine now.

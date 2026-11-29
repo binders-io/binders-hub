@@ -40,6 +40,8 @@ export interface RunBackend {
   stop(ref: string): Promise<void>
   /** Whether its machine is still there: false once it has ended, undefined when the backend can't tell right now. */
   alive(ref: string): Promise<boolean | undefined>
+  /** Whether a Binder's agents may run on it: a host of yours runs only the Binders it's lent to. Every Binder, unsaid. */
+  allows?(binder: string): boolean
 }
 
 /** Where a cloud agent's machines may run, as people see it (GET /api/cloud). */
@@ -68,17 +70,22 @@ export class Backends {
     return this.kept.get(id)
   }
 
-  list(): BackendView[] {
-    return [...this.kept.values()].map((b) => ({ id: b.id, kind: b.kind, label: b.label, ready: b.ready() }))
+  /** Every backend, or a Binder's: those its agents may run on. */
+  list(binder?: string): BackendView[] {
+    return [...this.kept.values()].filter((b) => !binder || (b.allows?.(binder) ?? true)).map((b) => ({ id: b.id, kind: b.kind, label: b.label, ready: b.ready() }))
   }
 
-  /** The backend for an agent's next run: the one it names, when that takes runs now; any that does, when it names none. */
-  pick(id?: string): RunBackend | undefined {
+  /**
+   * The backend for a Binder's agent's next run: the one it names, when that takes runs now; any that does, when it
+   * names none. Only those the Binder may use.
+   */
+  pick(id?: string, binder?: string): RunBackend | undefined {
+    const usable = (b: RunBackend) => !binder || (b.allows?.(binder) ?? true)
     if (id) {
       const named = this.kept.get(id)
-      return named?.ready() ? named : undefined
+      return named?.ready() && usable(named) ? named : undefined
     }
-    const ready = [...this.kept.values()].filter((b) => b.ready())
+    const ready = [...this.kept.values()].filter((b) => b.ready() && usable(b))
     return ready.sort((a, b) => Backends.order.indexOf(a.kind) - Backends.order.indexOf(b.kind))[0]
   }
 }
@@ -225,7 +232,7 @@ export class CloudRuns {
       // Everything a runner takes, but shipping a tree again: the hub ships trees itself.
       const found = nextJob(this.o.hub.state, agent, { chats: true, debriefs: true, challenges: true, replies: true, briefs: true, ships: false, cards: true, busy: [...mine().map((r) => r.job), ...held] }, this.o.barred?.(agent.id) ?? [])
       if (!found) return
-      const backend = this.o.backends.pick(settings.backend)
+      const backend = this.o.backends.pick(settings.backend, this.o.space)
       if (!backend) return
       await this.launch(agent, found, backend)
     }

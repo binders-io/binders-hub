@@ -55,7 +55,7 @@ if (sub && (subcommands.has(sub) || sub === 'help')) {
     process.exit(0)
   }
   // binders add, join and remove talk to the hub from here, not from a worker: this process starts itself again to do it.
-  if (['add', 'join', 'remove', 'rm'].includes(sub) && !process.env.BINDERS_RUNNER_WORKER) {
+  if (['add', 'host', 'join', 'remove', 'rm'].includes(sub) && !process.env.BINDERS_RUNNER_WORKER) {
     const network = nodeNetwork()
     const again = spawnSync(process.execPath, [...network.args, process.argv[1], ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, ...network.env, BINDERS_RUNNER_WORKER: '1' } })
     process.exit(again.status ?? 1)

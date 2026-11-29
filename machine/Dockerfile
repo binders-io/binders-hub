@@ -1,0 +1,27 @@
+# binders-machine: the machine a cloud run boots (docs/DESIGN.md, Cloud runs). One job, then gone: the hub starts it with
+# its address and the run's token (BINDERS_URL, BINDERS_TOKEN) and nothing else secret. At boot it fetches the runner
+# the hub hands out, so it's always the hub's own version, and runs it in its one-job mode.
+#
+# Agent tools and what most work needs are here already: Claude Code, Codex, OpenCode, git, GitHub's CLI, ripgrep, a
+# compiler, Python and mise (which installs the toolchains a repo's mise.toml or .tool-versions asks for, at the run).
+
+FROM node:24-trixie-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git ca-certificates curl gnupg jq ripgrep python3 python3-venv build-essential unzip openssh-client \
+ && mkdir -p -m 755 /etc/apt/keyrings \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai && npm cache clean --force
+RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
+
+COPY machine/boot.sh /usr/local/bin/binders-boot
+RUN chmod 755 /usr/local/bin/binders-boot && useradd --create-home --uid 1001 agent
+USER agent
+WORKDIR /home/agent
+ENV BINDERS_WORKSPACE=/home/agent/work
+ENTRYPOINT ["/usr/local/bin/binders-boot"]

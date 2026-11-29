@@ -29,6 +29,7 @@ import { OptionsStore, optionsFromEnv } from './options.ts'
 import { Sandboxes } from './sandbox.ts'
 import { Backends, CloudRuns } from './cloud/runs.ts'
 import { LocalBackend } from './cloud/local.ts'
+import { syncHosts } from './cloud/host.ts'
 import { log as hubLog } from './logger.ts'
 import { BrainSettingsStore } from './brain/settings.ts'
 import { BrainMachines } from './brain/machines.ts'
@@ -357,6 +358,11 @@ spaces.dirOf = binderDir
 // hub's own machine when it says so (BINDERS_CLOUD_LOCAL=1: the agent's code then runs beside the hub).
 const cloudBackends = new Backends()
 if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: env.BINDERS_CLOUD_LOCAL_DIR ?? join(tmpdir(), 'binders-cloud-runs') }))
+// Hosts of yours (binders host): a backend for each of the hub's machines that hosts runs, kept in step as they link and
+// go. One runs the jobs of the Binders a hub admin lent it to, or else of those its adder owns or admins.
+const keepHosts = () => syncHosts(cloudBackends, brainMachines, (binder, machine) => (machine.hostFor ? machine.hostFor.includes(binder) : spaces.mayManage(binder, machine.addedBy, false)))
+brainMachines.onChange(keepHosts)
+keepHosts()
 // The hub's address as a run's machine reaches it: beside it, when they share a network, rather than out and back.
 const cloudHubUrl = (env.BINDERS_CLOUD_HUB_URL ?? publicUrl).replace(/\/+$/, '')
 

@@ -23,6 +23,7 @@ import { isModelAgent, machineModelWords, modelOnMachine, modelReady, modelWords
 import { RepoInput } from '../components/RepoInput'
 import { runnerState } from '../components/runnerState'
 import { ScheduleList } from '../components/Schedules'
+import { CloudDialog, CloudRunList } from '../components/CloudRuns'
 import { SettingsLink } from '../components/SettingsLink'
 import { Dialog, EmptyState, Field, Guided, MenuButton, More, PageHeader, Section, type GuidedOption, type GuidedStep, type MenuItem } from '../kit'
 import { useMayChangeBinder, useMayManageBinder } from './settings/access'
@@ -73,6 +74,9 @@ export function Agents() {
   const [editing, setEditing] = useState<Agent>()
   const [token, setToken] = useState<{ agent: Agent; token: string }>()
   const [starting, setStarting] = useState<Agent>()
+  // Where an agent's cloud runs run, being set.
+  const [cloudOf, setCloudOf] = useState<string>()
+  const cloudAgent = state.agents.find((a) => a.id === cloudOf && !a.revoked)
   const foundModel = state.agents.find((a) => a.id === editingModel && !a.revoked)
   const editingModelAgent = foundModel && isModelAgent(foundModel) ? foundModel : undefined
   const machineModelAgent = state.agents.find((a) => a.id === modelOf && !a.revoked && !isModelAgent(a))
@@ -102,6 +106,7 @@ export function Agents() {
                 onToken={() => void attempt(async () => setToken({ agent, token: await store.newToken(agent.id) }))}
                 onRevoke={() => void attempt(() => store.revokeAgent(agent.id))}
                 onStart={() => setStarting(agent)}
+                onCloud={() => setCloudOf(agent.id)}
               />
             ))}
           </div>
@@ -130,6 +135,7 @@ export function Agents() {
           </Dialog>
         )}
         {token && <TokenDialog key="token" agent={token.agent} token={token.token} onClose={() => setToken(undefined)} />}
+        {cloudAgent && <CloudDialog key={`cloud-${cloudAgent.id}`} agent={cloudAgent} onClose={() => setCloudOf(undefined)} />}
         {starting && (
           <Dialog key="start" title={`Start ${starting.name}`} onClose={() => setStarting(undefined)} size="large">
             <RunnerSteps agent={starting} />
@@ -181,7 +187,7 @@ function standing(agent: Agent, holding: number, asks: number): { words: string;
  * with what, and its repos). The rest is under Details, and in its edit dialog. Its actions are named; the rare ones
  * (restarting its runner, a new token, its model, revoking it) are in its menu.
  */
-function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { agent: Agent; onEdit: () => void; onModel: () => void; onToken: () => void; onRevoke: () => void; onStart: () => void }) {
+function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud }: { agent: Agent; onEdit: () => void; onModel: () => void; onToken: () => void; onRevoke: () => void; onStart: () => void; onCloud: () => void }) {
   const { state } = useStore()
   const may = useMayChangeBinder()
   const manager = useMayManageBinder()
@@ -227,6 +233,9 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { age
   // Its repos, the first two by name and the rest counted; all of them under Details when there are more.
   const repos = agent.repos.length > 2 ? `${agent.repos.slice(0, 2).join(', ')} and ${agent.repos.length - 2} more` : inWords(agent.repos)
   const takes = hosted ? takesNames(agent.endpoint.takes) : []
+  // It works in the cloud: each job on a machine the hub starts for it, so there's no runner of its own to start.
+  const cloud = !hosted && !!agent.cloud?.on
+  const runs = state.presence[agent.id]?.runs ?? []
 
   const menu = (): MenuItem[] => [
     ...(!hosted && (restartable || restarting) ? [restarting
@@ -238,6 +247,8 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { age
     // agent with none yet may be given one; one with a machine here has it taken away again the same way.
     ...(isModelAgent(agent) && manager ? [{ label: 'Give it a machine on this hub', icon: <Server size={14} />, onSelect: () => void attempt(() => call('POST', `/api/agents/${agent.id}/sandbox`, { enabled: true })) }] : []),
     ...(agent.sandbox && manager ? [{ label: 'Take its machine on this hub away', icon: <Server size={14} />, onSelect: () => void attempt(() => call('POST', `/api/agents/${agent.id}/sandbox`, { enabled: false })) }] : []),
+    // Its jobs on machines the hub starts for it, one each: its owner or the Binder's owners and admins say where.
+    ...(!hosted && !agent.sandbox && (mine || manager) ? [{ label: cloud ? 'Its cloud runs' : 'Run it in the cloud', icon: <Cloud size={14} />, onSelect: onCloud }] : []),
     ...(hosted ? [] : [{ separator: true as const }]),
     { label: 'Revoke', icon: <Trash2 size={14} />, danger: true, confirm: 'Revoke it? Press again', onSelect: onRevoke },
   ]
@@ -279,12 +290,13 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { age
             <b>{asksOf(c) ? 'Asks you' : c.stage === 'blocked' ? 'Blocked on' : 'Working on'}</b>
             <span>{asksOf(c) ?? c.doing ?? c.title}</span>
           </a>
-        )) : <span className="agent-idle">Waiting for work{done ? ` · ${done} finished` : ''}</span>}
+        )) : !runs.length && <span className="agent-idle">{cloud ? 'Nothing running: a machine starts when there’s work' : 'Waiting for work'}{done ? ` · ${done} finished` : ''}</span>}
+        <CloudRunList runs={runs} />
       </div>
 
       {notes}
 
-      {may && !hosted && (!listening || old.old) && (
+      {may && !hosted && !cloud && (!listening || old.old) && (
         <div className="agent-start">
           <p className={online && old.old ? 'runner-old' : undefined}>{online && old.old ? old.text : 'Its runner isn’t running.'}</p>
           {restartable
@@ -297,7 +309,7 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart }: { age
         <div>
           <dt>{hosted ? <Cloud size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}<span className="sr-only">Runs on</span></dt>
           <dd className="agent-where" title={[hosted ? 'This hub' : agent.runsOn, hosted ? undefined : tool.name, model].filter(Boolean).join(' · ')}>
-            {hosted ? <span>Runs on this hub</span> : agent.runsOn && <span>{agent.runsOn}</span>}
+            {hosted ? <span>Runs on this hub</span> : cloud ? <span>In the cloud{agent.cloud?.size ? `, ${agent.cloud.size}` : ''}</span> : agent.runsOn && <span>{agent.runsOn}</span>}
             {!hosted && <span>{tool.name}</span>}
             {model && <span className="mono agent-model">{model}</span>}
           </dd>

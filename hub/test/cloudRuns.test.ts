@@ -21,7 +21,7 @@ const agentWith = (cloud: CloudSettings): Agent => ({ id: 'a1', name: 'Builder',
 
 /** A backend that starts nothing: it keeps what it was asked, and its machines are there until a test ends them. */
 class FakeBackend implements RunBackend {
-  readonly kind = 'fake' as const
+  readonly kind: RunBackend['kind']
   launches: RunLaunch[] = []
   stopped: string[] = []
   alive_ = new Set<string>()
@@ -29,9 +29,14 @@ class FakeBackend implements RunBackend {
   isReady = true
   readonly id: string
   readonly label: string
-  constructor(id = 'fake', label = 'A stand-in') {
+  binders?: string[]
+  constructor(id = 'fake', label = 'A stand-in', kind: RunBackend['kind'] = 'fake') {
     this.id = id
     this.label = label
+    this.kind = kind
+  }
+  allows(binder: string) {
+    return !this.binders || this.binders.includes(binder)
   }
   ready() {
     return this.isReady
@@ -222,10 +227,14 @@ describe('cloud runs', () => {
 describe('backends', () => {
   it('give an agent the one it names when it’s ready, else a machine of yours before a cloud, and this hub’s own last', () => {
     const backends = new Backends()
-    const local = Object.assign(new FakeBackend('local', 'Here'), { kind: 'local' as const })
-    const azure = Object.assign(new FakeBackend('azure:east', 'Azure'), { kind: 'azure' as const })
-    const host = Object.assign(new FakeBackend('host:m1', 'Studio'), { kind: 'host' as const })
-    for (const b of [local, azure, host]) backends.add(b as unknown as RunBackend)
+    const local = new FakeBackend('local', 'Here', 'local')
+    const azure = new FakeBackend('azure:east', 'Azure', 'azure')
+    const host = new FakeBackend('host:m1', 'Studio', 'host')
+    host.binders = ['acme']
+    for (const b of [local, azure, host]) backends.add(b)
+    assert.equal(backends.pick(undefined, 'other')?.id, 'azure:east', 'a host lent to another Binder isn’t this one’s')
+    assert.deepEqual(backends.list('other').map((b) => b.id), ['local', 'azure:east'])
+    assert.equal(backends.pick(undefined, 'acme')?.id, 'host:m1')
     assert.equal(backends.pick()?.id, 'host:m1')
     assert.equal(backends.pick('azure:east')?.id, 'azure:east')
     host.isReady = false

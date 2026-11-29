@@ -684,13 +684,36 @@ Built so far:
   and ends. What the machine says of itself (`update_profile`) leaves the agent's own runner as it was, and it isn't
   counted as one of the agent's runners.
 
-Still to build, in this order: a host of yours as a backend (`binders host`: the daemon a machine already runs for the
-brain, starting each run in a container, then in a Firecracker microVM where there's KVM) with the machine image the
-runner is in; models through the hub (a run's Claude Code or Codex calls the hub, which asks the agent's model with its
-sealed key, or a model server on one of your machines, relayed as the brain's are); the web (where machines run, an
-agent's cloud settings, runs live); every cloud card in a tree the hub keeps, with the agent's session kept on the hub,
+- **A host of yours** (`binders host --token bnj_… [--most N]`, `runner/src/hosting.ts`): the daemon one of the hub's
+  machines runs for the brain hosts cloud runs too, when it's set up so. It finds its container engine (Apple's
+  `container` tool on a Mac, which runs each container in a lightweight virtual machine of its own; else Docker), says
+  the room it has and how many runs it takes (half its cores and memory, or `--most`), and starts each run as a
+  container of its own (`--rm`, sized as the run asks within the room it has), with the run's variables in a file only
+  its user reads rather than on the command line. It tells the hub which runs are going whenever that changes, and
+  stops containers a daemon before it left. The hub keeps a backend for each machine that hosts (`HostBackend`,
+  `hub/src/cloud/host.ts`, `host:<machine>`), ready while it's linked and has room, and starts and stops runs through
+  the machine's link, as its models are reached. A host runs the agents of the Binders a hub admin lent it to
+  (`PUT /api/brain/machines/:id/host`), or else of those its adder owns or admins.
+- **The machine** (`machine/Dockerfile`, `ghcr.io/binders-io/binders-machine`, built with each release): Node, git,
+  GitHub's CLI, ripgrep, a compiler, Python, mise for a repo's own toolchains, and Claude Code, Codex and OpenCode. It
+  fetches the runner from the hub at boot, so it's always the hub's own version, and runs `binders-runner boot`.
+
+- **Models through the hub** (`hub/src/routes/cloudModel.ts`): a run's agent tool is pointed at the hub with the run's
+  token as its key, Claude Code at `/api/cloud/model/anthropic` (Anthropic's Messages API, `count_tokens` too) and
+  OpenCode at `/api/cloud/model/openai/v1` (chat completions and responses). The hub asks the model the agent was given
+  (its card's model) with the key it keeps sealed, or a model server on one of your machines through that machine's
+  link (mlx-serve on a Mac Studio), and passes the answer back as it streams. Whatever model the tool names, the
+  agent's is asked; a tool that doesn't speak its model's protocol is told so, and a key that isn't a run that's on is
+  refused. `GET /api/cloud/run` tells the machine the agent's model, and `binders-runner boot` points the tool at the
+  hub when the agent's own settings give no model address (`Runner.cloudModel`). No model key is on a machine.
+- **On the page**: an agent's menu has Run it in the cloud (where its machines run, their size, how many at once, the
+  longest run), its card says In the cloud and lists its runs as they go (what each is doing, where, since when), and
+  it has no runner of its own to start. A machine in Settings → Brain says whether it hosts cloud runs, and how.
+
+Still to build, in this order: every cloud card in a tree the hub keeps, with the agent's session kept on the hub,
 so a run that ends mid-card loses nothing and no GitHub write token is on a machine; then the clouds: Azure Container
-Apps dynamic sessions, AWS Lambda MicroVMs and Cloudflare Containers; templates of a Binder's toolchains and caches.
+Apps dynamic sessions, AWS Lambda MicroVMs and Cloudflare Containers; Firecracker microVMs on a Linux host with KVM;
+templates of a Binder's toolchains and caches.
 
 ## Binders' own agent, for work that needs code (built)
 

@@ -8,7 +8,7 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   const { spaces, auth, sp, act, backends } = context
 
   // Where this hub can start machines, and the Binder's runs now.
-  app.get('/api/cloud', act(async (request) => ({ backends: backends?.list() ?? [], runs: sp(request).cloud?.list() ?? [] })))
+  app.get('/api/cloud', act(async (request) => ({ backends: backends?.list(sp(request).id) ?? [], runs: sp(request).cloud?.list() ?? [] })))
 
   /** The run a machine's token is for, while it's on: its Binder, its agent and the run, or nothing. */
   const runOf = async (request: FastifyRequest) => {
@@ -35,7 +35,10 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
       return reply.code(422).send({ error: (error as Error).message })
     }
     cloud.booted(run.id)
-    return { run: { id: run.id, job: run.job, title: run.title, until: run.until }, agent: { id: agent.id, name: agent.name }, binder: space.id, clones }
+    // The model its tool reaches through the hub (cloudModel.ts): the agent's own, by the protocol it speaks.
+    const endpoint = agent.endpoint
+    const model = endpoint && endpoint.kind !== 'brain' ? { protocol: endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
+    return { run: { id: run.id, job: run.job, title: run.title, until: run.until }, agent: { id: agent.id, name: agent.name }, binder: space.id, clones, ...(model ? { model } : {}) }
   })
 
   // Its clones' GitHub tokens again, as its git asks for them past the hour.

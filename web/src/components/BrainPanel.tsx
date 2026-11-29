@@ -100,7 +100,13 @@ interface Machine {
   onDisk?: { name: string; source: string; engine?: string; why?: string }[]
   looked?: { where: string; count: number }[]
   running?: { engine: string; model?: string }[]
+  /** It hosts cloud runs (binders host): its engine and how many at once. */
+  hosting?: { engine: string; cpus: number; memoryGb: number; most: number }
+  hostFor?: string[]
 }
+
+/** Whether, and how, a machine hosts cloud runs, in words. */
+const hostingLine = (m: Machine) => (m.hosting ? `Hosts cloud runs with ${m.hosting.engine === 'container' ? 'Apple’s container tool' : 'Docker'}, up to ${m.hosting.most} at once${m.hostFor?.length ? `, for ${m.hostFor.join(', ')}` : ''}` : '')
 
 /**
  * What a machine has downloaded, in words: how many it loads when asked (and with what), what's running now, and why
@@ -213,7 +219,7 @@ function machineStatus(m: Machine): { tone: Tone; words: string } {
 
 const machineColumns: Column<Machine>[] = [
   { key: 'name', header: 'Machine', cell: (m) => m.name, text: (m) => m.name, phone: 'title', width: '32%' },
-  { key: 'serves', header: 'What it serves', cell: (m) => (m.seenAt ? modelCount(m) : 'Waiting for it to link') },
+  { key: 'serves', header: 'What it serves', cell: (m) => (m.seenAt ? [modelCount(m), m.hosting && 'cloud runs'].filter(Boolean).join(' · ') : 'Waiting for it to link') },
   { key: 'state', header: 'State', cell: (m) => <Status tone={machineStatus(m).tone}>{machineStatus(m).words}</Status>, width: '150px' },
 ]
 
@@ -234,6 +240,8 @@ function MachineDialog({ machine: m, latest, onRemove, onClose }: { machine: Mac
         {old && <><dt>Its daemon</dt><dd className="option-error">{older(m.version!, '0.14.0') ? `Too old to update itself: run the line from Add on ${m.name} again.` : 'It updates itself the next time it links.'}</dd></>}
         {m.seenAt && <><dt>Serves</dt><dd>{m.servers?.length ? <ul className="machine-servers">{m.servers.map((server) => <li key={server.url + server.kind}>{serverLabel(server)}</li>)}</ul> : modelCount(m)}</dd></>}
         {diskLine(m) && <><dt>On disk</dt><dd>{diskLine(m)}</dd></>}
+        <dt>Cloud runs</dt>
+        <dd>{hostingLine(m) || <>Not hosting. To have it run agents’ jobs in containers too, run its line from Add with <code>binders host</code> in place of <code>binders add</code>.</>}</dd>
       </dl>
     </Dialog>
   )
