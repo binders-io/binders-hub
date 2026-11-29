@@ -303,3 +303,21 @@ describe('cloud runs on machines that can’t reach the hub', () => {
     }
   })
 })
+
+describe('cloud runs on machines that are removed when their run ends', () => {
+  it('remove a run’s machine once it has ended on its own, and when the hub stops it', async () => {
+    const { backend, runs } = await setUp({ on: true, most: 1 })
+    Object.assign(backend, { cleanup: true })
+    await runs.start()
+    try {
+      const first = backend.launches[0]!
+      runs.booted(first.id)
+      backend.alive_.delete(first.id)
+      await runs.tick()
+      await new Promise((done) => setTimeout(done, 10))
+      assert.ok(backend.stopped.includes(first.id), 'its machine removed once its run ended')
+    } finally {
+      await runs.stop()
+    }
+  })
+})

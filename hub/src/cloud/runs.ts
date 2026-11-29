@@ -58,6 +58,8 @@ export interface RunBackend {
   resources?(size: CloudSize): { cpus: number; memoryGb: number }
   /** Which list prices its runs are at (cost.ts). */
   pricing?: Pricing
+  /** Its machines are removed (stop) when their run ends, however it ended: a container group left would be kept. */
+  cleanup?: boolean
 }
 
 /** A run as it's kept once it's over: for what ran, how long, how it ended, and what it cost. */
@@ -367,6 +369,8 @@ export class CloudRuns {
   private async end(run: Run, why?: string, failed = false, stopped = false) {
     if (!this.runs.delete(run.id)) return
     this.o.relays?.drop(run.id)
+    const backend = this.o.backends.get(run.backend)
+    if (run.ref && backend?.cleanup && !stopped) void backend.stop(run.ref).catch((err: Error) => log.warn({ run: run.id, why: err.message }, 'A cloud run’s machine wasn’t removed'))
     await this.keep(run, stopped ? 'stopped' : failed ? 'failed' : 'done', why)
     await this.o.auth.revokeRun(run.id).catch(() => undefined)
     const card = this.o.hub.state.cards.find((c) => c.id === run.job)

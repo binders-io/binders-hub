@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Binders: cloud runs on Azure Container Apps dynamic sessions, set up from Azure Cloud Shell in one paste.
+# Binders: cloud runs on Azure, set up from Azure Cloud Shell in one paste: Container Instances, a container for each run
+# that the hub reaches (REACH=hub), or a Container Apps job whose runs reach the hub (REACH=machine).
 #
 # The hub hands this out with its address, a one-time code, the region and the machine image filled in (Settings →
-# Cloud runs → Azure), as the line itself, so a hub this shell can't reach gives it all the same. It makes, in the subscription Cloud Shell is in: a resource group, a Container Apps environment
-# (workload profiles, no log workspace), and a session pool of binders-machine with nothing kept running; gives the hub
-# the right to start sessions there (its own Azure identity when it has one, else a service principal made for it);
-# and tells the hub, which connects: or, where this shell can't reach the hub, ends with a line to paste back in it. Safe
+# Cloud runs → Azure), as the line itself, so a hub this shell can't reach gives it all the same. It makes, in the
+# subscription Cloud Shell is in: the resource group binders-runs, and either the hub's right to make container groups
+# there (Container Instances) or a job and its network (Jobs, below); its own Azure identity when it has one, else a
+# service principal made for it; and tells the hub, which connects: or, where this shell can't reach the hub, ends with a line to paste back in it. Safe
 # to run again: what's there already is kept.
 set -euo pipefail
 
@@ -24,9 +25,6 @@ HUB_ADDRESS='__HUB_ADDRESS__'
 HUB_VM='__HUB_VM__'
 
 RG=binders-runs
-ENVIRONMENT=binders-runs
-POOL=bindersruns
-ROLE='Azure ContainerApps Session Executor'
 
 # __COMMON__
 trap 'fail "It stopped at line $LINENO of the setup. Run the line again to carry on from there."' ERR
@@ -52,14 +50,13 @@ fi
 SUBSCRIPTION=$(az account show --query name -o tsv)
 say "Setting up cloud runs in $SUBSCRIPTION, $REGION"
 
-say 'Registering Container Apps in the subscription'
-az provider register --namespace Microsoft.App --wait -o none
-
 say 'Making the resource group binders-runs'
 az group create --name "$RG" --location "$REGION" -o none
 
 if [ "$REACH" = machine ]; then
   # A job, for its machines to reach the hub; nothing running between runs.
+  say 'Registering Container Apps in the subscription'
+  az provider register --namespace Microsoft.App --wait -o none
   JOBS_ENVIRONMENT=binders-jobs
   JOB=bindersjob
   SUBNET_ID="${BINDERS_SUBNET:-}"
@@ -136,31 +133,20 @@ for net in ipaddress.ip_network("10.240.0.0/12").subnets(new_prefix=24):
   exit 0
 fi
 
-if ! az containerapp env show --name "$ENVIRONMENT" --resource-group "$RG" -o none 2>/dev/null; then
-  say 'Making the Container Apps environment (a few minutes)'
-  az containerapp env create --name "$ENVIRONMENT" --resource-group "$RG" --location "$REGION" --enable-workload-profiles --logs-destination none -o none
-fi
-
-if ! az containerapp sessionpool show --name "$POOL" --resource-group "$RG" -o none 2>/dev/null; then
-  say 'Making the session pool of binders-machine'
-  pool() { az containerapp sessionpool create --name "$POOL" --resource-group "$RG" --location "$REGION" --environment "$ENVIRONMENT" \
-    --container-type CustomContainer --image "$IMAGE" --target-port 8080 --env-vars BINDERS_SESSION_PORT=8080 \
-    --cpu 2 --memory 4Gi --lifecycle-type OnContainerExit --max-alive-period 28800 --network-status EgressEnabled \
-    --max-sessions 20 --ready-sessions "$1" -o none; }
-  # Nothing kept running between jobs, where the pool allows it; else one session kept ready.
-  pool 0 2>/dev/null || pool 1
-fi
-POOL_ID=$(az containerapp sessionpool show --name "$POOL" --resource-group "$RG" --query id -o tsv)
-ENDPOINT=$(az containerapp sessionpool show --name "$POOL" --resource-group "$RG" --query properties.poolManagementEndpoint -o tsv)
-
+# Container Instances: a container group for each run, which the hub makes and removes itself, billed by the second
+# while it runs and nothing between runs. All this sets up is where (the resource group) and the hub's right to it.
+say 'Registering Container Instances in the subscription'
+az provider register --namespace Microsoft.ContainerInstance --wait -o none
+GROUP_ID=$(az group show --name "$RG" --query id -o tsv)
+GROUP_ROLE='Contributor'
 if [ -n "$HUB_PRINCIPAL" ]; then
-  say "Letting the hub's own Azure identity start sessions in the pool"
-  az role assignment create --assignee-object-id "$HUB_PRINCIPAL" --assignee-principal-type ServicePrincipal --role "$ROLE" --scope "$POOL_ID" -o none 2>/dev/null || true
-  RESULT=$(json endpoint "$ENDPOINT" identity managed region "$REGION")
+  say "Letting the hub's own Azure identity make and remove containers in binders-runs"
+  az role assignment create --assignee-object-id "$HUB_PRINCIPAL" --assignee-principal-type ServicePrincipal --role "$GROUP_ROLE" --scope "$GROUP_ID" -o none 2>/dev/null || true
+  RESULT=$(json group "$GROUP_ID" image "$IMAGE" identity managed region "$REGION")
 else
-  say 'Making a service principal for the hub, allowed to start sessions in the pool alone'
-  read -r APP SECRET TENANT < <(az ad sp create-for-rbac --name "binders-hub-runs-$CODE" --role "$ROLE" --scopes "$POOL_ID" --query '[appId, password, tenant]' -o tsv)
-  RESULT=$(json endpoint "$ENDPOINT" identity principal tenant "$TENANT" clientId "$APP" secret "$SECRET" region "$REGION")
+  say 'Making a service principal for the hub, allowed to make and remove containers in binders-runs alone'
+  read -r APP SECRET TENANT < <(az ad sp create-for-rbac --name "binders-hub-runs-$CODE" --role "$GROUP_ROLE" --scopes "$GROUP_ID" --query '[appId, password, tenant]' -o tsv)
+  RESULT=$(json group "$GROUP_ID" image "$IMAGE" identity principal tenant "$TENANT" clientId "$APP" secret "$SECRET" region "$REGION")
 fi
 
 finish "$RESULT"

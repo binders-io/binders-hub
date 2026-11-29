@@ -24,16 +24,25 @@ import { oneSpace, until } from './helpers.ts'
 // makes what the hub needs with the cloud's CLI and says each step, and the hub connects what it made; or, from a shell
 // that can't reach the hub, ends with a sealed line to paste back, which the hub opens and connects the same way.
 
-/** Azure answering the hub's check of a pool: a token, then the pool's sessions (refused `refusals` times at first). */
+/** Azure answering the hub's check of where it makes containers: a token, then the resource group's container groups (refused `refusals` times at first). */
 function azure(refusals = 0) {
   let left = refusals
   return (async (url: string | URL) => {
     const at = String(url)
-    if (at.startsWith('https://login.microsoftonline.com/')) return new Response(JSON.stringify({ access_token: 'aad', expires_in: 3600 }))
-    if (at.includes('/.management/listSessions')) return new Response('{}', { status: left-- > 0 ? 403 : 200 })
+    if (at.startsWith('https://login.microsoftonline.com/') || at.startsWith('http://169.254.169.254/metadata/identity')) return new Response(JSON.stringify({ access_token: 'aad', expires_in: 3600 }))
+    if (at.includes('/resourceGroups/binders-runs/providers/Microsoft.ContainerInstance/containerGroups?')) return new Response('{"value":[]}', { status: left-- > 0 ? 403 : 200 })
     return new Response('{}', { status: 404 })
   }) as typeof fetch
 }
+/** az's answers for Container Instances: where, and the hub's right to it. */
+const aciAz = (more = '') => `
+case "$*" in
+  "account list"*) echo "sub-enabled" ;;
+  "account show"*) echo "Contoso" ;;
+  "group show --name binders-runs --query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs" ;;
+  "ad sp create-for-rbac"*) printf 'app-1\\tsecret-from-azure-123\\ttenant-1\\n' ;;
+${more}
+esac`
 
 async function setUp(fetchImpl: typeof fetch, principal?: string) {
   const kv = new MemoryKV()
@@ -69,7 +78,7 @@ const run = (script: string, path: string) => new Promise<{ code: number; out: s
 })
 
 describe('a cloud set up in one paste', () => {
-  it('gives a line for Azure Cloud Shell, whose script makes the pool and a service principal, and connects it', { timeout: 180_000 }, async () => {
+  it('gives a line for Azure Cloud Shell, whose script lets the hub make containers and connects it', { timeout: 180_000 }, async () => {
     const set = await setUp(azure(1))
     try {
       const started = await set.setups.start('boss', 'azure', 'eastus2')
@@ -84,34 +93,25 @@ describe('a cloud set up in one paste', () => {
       assert.match(script, /REACH='hub'/)
       assert.match(script, /SEAL='[A-Za-z0-9+/=]{60}'/)
       assert.ok(!script.includes('__COMMON__') && script.includes('finish()'), 'what every setup shares is in it')
-      const az = await fakeCli('az', `
-case "$*" in
-  "account show"*) echo "Contoso Dev" ;;
-  "containerapp env show"*) exit 1 ;;
-  "containerapp sessionpool show --name bindersruns --resource-group binders-runs -o none") grep -q pool "$state" || exit 1 ;;
-  "containerapp sessionpool create"*) echo pool >> "$state" ;;
-  *"--query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/sessionPools/bindersruns" ;;
-  *"poolManagementEndpoint"*) echo "https://bindersruns.happyhill-1.eastus2.azurecontainerapps.io" ;;
-  "ad sp create-for-rbac"*) printf 'app-1\\tsecret-from-azure-123\\ttenant-1\\n' ;;
-esac`)
+      const az = await fakeCli('az', aciAz())
       const ran = await run(started.command, az.dir)
       assert.equal(ran.code, 0, ran.out)
       assert.ok(!ran.out.includes('binders-setup:'), 'the hub heard it: nothing to paste back')
       const calls = await az.calls()
-      assert.ok(calls.some((c) => c.startsWith('provider register --namespace Microsoft.App')))
-      assert.ok(calls.some((c) => c.startsWith('containerapp env create --name binders-runs --resource-group binders-runs --location eastus2 --enable-workload-profiles --logs-destination none')))
-      const pool = calls.find((c) => c.startsWith('containerapp sessionpool create'))!
-      for (const part of ['--container-type CustomContainer', '--image ghcr.io/binders-io/binders-machine:0.1.48', '--target-port 8080', '--env-vars BINDERS_SESSION_PORT=8080', '--lifecycle-type OnContainerExit', '--network-status EgressEnabled', '--ready-sessions 0']) assert.ok(pool.includes(part), part)
-      assert.ok(calls.some((c) => c.startsWith('ad sp create-for-rbac --name binders-hub-runs-') && c.includes('--role Azure ContainerApps Session Executor')))
+      assert.ok(calls.some((c) => c.startsWith('provider register --namespace Microsoft.ContainerInstance')))
+      assert.ok(calls.some((c) => c.startsWith('group create --name binders-runs --location eastus2')))
+      assert.ok(!calls.some((c) => c.startsWith('containerapp')), 'nothing made that runs between runs')
+      assert.ok(calls.some((c) => c.startsWith('ad sp create-for-rbac --name binders-hub-runs-') && c.includes('--role Contributor --scopes /subscriptions/s1/resourceGroups/binders-runs')))
       // The hub connects it, waiting through the minute a new role takes to arrive.
       await until(async () => (await set.setups.view(started.code))?.state === 'done', 60_000)
       const view = (await set.setups.view(started.code))!
       assert.equal(view.cloud, 'azure:azure-eastus2')
-      assert.ok(view.steps.some((s) => s.text === 'Making the session pool of binders-machine'))
+      assert.ok(view.steps.some((s) => s.text === 'Registering Container Instances in the subscription'))
       assert.ok(view.steps.some((s) => /Waiting for Azure to let the hub in/.test(s.text)))
       assert.ok(set.backends.get('azure:azure-eastus2')?.ready())
       assert.equal(set.backends.get('azure:azure-eastus2')?.reach, 'hub', 'the hub reaches its machines, unless asked otherwise')
-      assert.equal(set.clouds.list()[0]!.reach, 'hub')
+      assert.deepEqual([set.clouds.list()[0]!.reach, set.clouds.list()[0]!.group, set.clouds.list()[0]!.image], ['hub', '/subscriptions/s1/resourceGroups/binders-runs', 'ghcr.io/binders-io/binders-machine:0.1.48'])
+      assert.equal(set.backends.get('azure:azure-eastus2')?.label, 'Azure Container Instances (Azure eastus2)')
       assert.equal(JSON.stringify(view).includes('PRIVATE KEY'), false, 'the setup’s key isn’t shown')
     } finally {
       await set.close()
@@ -119,26 +119,15 @@ esac`)
   })
 
   it('gives the hub’s own Azure identity the role, and makes no secret, when the hub has one', { timeout: 180_000 }, async () => {
-    const managed = (async (url: string | URL) => {
-      const at = String(url)
-      if (at.startsWith('http://169.254.169.254/')) return new Response(JSON.stringify({ access_token: 'mi', expires_in: 3600 }))
-      return new Response('{}', { status: at.includes('listSessions') ? 200 : 404 })
-    }) as typeof fetch
-    const set = await setUp(managed, '11111111-2222-3333-4444-555555555555')
+    const set = await setUp(azure(), '11111111-2222-3333-4444-555555555555')
     try {
       const { code, command } = await set.setups.start('boss', 'azure', 'westeurope')
-      const az = await fakeCli('az', `
-case "$*" in
-  "account list"*) echo "sub-enabled" ;;
-  "account show"*) echo "Contoso" ;;
-  *"--query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/sessionPools/bindersruns" ;;
-  *"poolManagementEndpoint"*) echo "https://bindersruns.green-2.westeurope.azurecontainerapps.io" ;;
-esac`)
+      const az = await fakeCli('az', aciAz())
       const ran = await run(`export BINDERS_SUBSCRIPTION=contoso-dev\n${command}`, az.dir)
       assert.equal(ran.code, 0, ran.out)
       const calls = await az.calls()
       assert.equal(calls[1], 'account set --subscription sub-enabled', 'the enabled subscription of that name, before anything is made')
-      assert.ok(calls.some((c) => c.startsWith('role assignment create --assignee-object-id 11111111-2222-3333-4444-555555555555')))
+      assert.ok(calls.some((c) => c.startsWith('role assignment create --assignee-object-id 11111111-2222-3333-4444-555555555555') && c.includes('--role Contributor --scope /subscriptions/s1/resourceGroups/binders-runs')))
       assert.ok(!calls.some((c) => c.startsWith('ad sp')), 'no service principal')
       await until(async () => (await set.setups.view(code))?.state === 'done', 60_000)
       assert.deepEqual(set.clouds.list().map((c) => [c.id, c.identity, c.hasSecret, c.reach]), [['azure:azure-westeurope', 'managed', false, 'hub']])
@@ -217,13 +206,7 @@ describe('a cloud set up from a shell that can’t reach the hub', () => {
       // The shell's way to the hub goes nowhere: a hub on a private network.
       ;(set.setups as unknown as { o: { publicUrl: string } }).o.publicUrl = 'http://127.0.0.1:9'
       const { code, command } = await set.setups.start('boss', 'azure', 'eastus2')
-      const az = await fakeCli('az', `
-case "$*" in
-  "account show"*) echo "Contoso" ;;
-  *"--query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/sessionPools/bindersruns" ;;
-  *"poolManagementEndpoint"*) echo "https://bindersruns.happyhill-1.eastus2.azurecontainerapps.io" ;;
-  "ad sp create-for-rbac"*) printf 'app-1\\tsecret-from-azure-123\\ttenant-1\\n' ;;
-esac`)
+      const az = await fakeCli('az', aciAz())
       const ran = await run(command, az.dir)
       assert.equal(ran.code, 0, ran.out)
       assert.match(ran.out, /This shell can’t reach the hub/)

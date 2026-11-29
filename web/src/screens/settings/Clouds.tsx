@@ -29,7 +29,7 @@ type Kind = 'azure' | 'aws' | 'cloudflare' | 'machine'
 const kindWords: Record<string, string> = { host: 'A machine of yours', azure: 'Azure Container Apps sessions', cloudflare: 'Cloudflare Containers', aws: 'AWS Lambda MicroVMs', local: 'This hub’s own machine' }
 const kindIcon = (kind: string) => (kind === 'host' ? <Laptop size={16} /> : kind === 'local' ? <Server size={16} /> : <Cloud size={16} />)
 const tiles: { kind: Kind; title: string; line: string }[] = [
-  { kind: 'azure', title: 'Azure', line: 'Container Apps sessions: a Hyper-V sandbox for each job.' },
+  { kind: 'azure', title: 'Azure', line: 'Container Instances or Container Apps Jobs: a container for each job.' },
   { kind: 'aws', title: 'AWS', line: 'Lambda MicroVMs: a Firecracker microVM for each job.' },
   { kind: 'cloudflare', title: 'Cloudflare', line: 'Containers on Cloudflare’s network.' },
   { kind: 'machine', title: 'A machine of yours', line: 'A Mac or Linux box with Docker.' },
@@ -292,7 +292,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
         </select>
       </label>
       <ReachChoice value={reach} onChange={(next) => { setReach(next); setLine(undefined) }} hubUrl={hubUrl} disabled={!!line && setup?.state !== 'failed'} address={address} onAddress={setAddress}
-        hubWords={kind === 'azure' ? 'A session pool, for a hub they can’t reach. Costly: Azure keeps a 16-core node running for its ready session, about $37 a day even with nothing to do.' : undefined}
+        hubWords={kind === 'azure' ? 'Container Instances: a container for each job, billed by the second and nothing between jobs, for a hub they can’t reach. The hub reaches each over HTTPS it pins. A start takes a minute or two.' : undefined}
         machineWords={kind === 'azure' ? 'A Container Apps job: nothing runs between jobs. On a network peered with the hub’s, when the hub is on Azure (it checks the hub’s firewall lets them in).' : 'From the hub’s own VPC, when the hub is on EC2 (it gives them a security group the hub’s may let in).'} />
       {!line ? (
         <button type="button" className="button primary" onClick={begin} disabled={!region}><ExternalLink size={14} aria-hidden="true" /> Open {name}</button>
@@ -310,7 +310,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
           {(!setup || setup.state === 'waiting') && <PasteBack code={line.code} />}
         </>
       )}
-      <p className="faint">{kind === 'azure' ? `It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: ${reach === 'machine' ? 'a network peered with the hub’s, a Container Apps environment in it and a job of binders-machine' : 'a Container Apps environment and a session pool of binders-machine, which keeps a 16-core node running (about $1.55 an hour)'}.` : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
+      <p className="faint">{kind === 'azure' ? `It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: ${reach === 'machine' ? 'a network peered with the hub’s, a Container Apps environment in it and a job of binders-machine' : 'and lets the hub make and remove containers in it'}.` : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
     </div>
   )
 }

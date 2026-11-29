@@ -5,14 +5,14 @@ somewhere for them to run from **Settings → Cloud runners → Connect**, in on
 
 | | You do | The hub then |
 |---|---|---|
-| **Azure** | choose a region, click **Open Azure Cloud Shell**, paste the line (it's on your clipboard) | the line makes a resource group `binders-runs` with a Container Apps environment and a session pool of binders-machine (Azure keeps one session of it ready), lets the hub start sessions there (its own Azure identity, or a service principal made for it), and connects |
+| **Azure** | choose a region, click **Open Azure Cloud Shell**, paste the line (it's on your clipboard) | the line makes a resource group `binders-runs` and lets the hub make a container there for each run (Container Instances: billed by the second, nothing between runs; or, its machines reaching the hub, a Container Apps job), and connects |
 | **AWS** | choose a region, click **Open AWS CloudShell**, paste the line | the line makes a bucket, a MicroVM image of binders-machine, a way out to the internet, and an IAM user that can only start and stop those MicroVMs, and connects |
 | **Cloudflare** | click **Create the token** (its permissions ticked), paste it | copies binders-machine into your Cloudflare registry, deploys its Worker, makes its container application, turns on its address, and connects |
 | **A machine of yours** | click **Make the line**, run it on the machine | the machine links and hosts each job in a container (`binders host`) |
 
 What runs cost: Settings → Cloud runners shows what's running now, each month's runs, their time and estimated cost by
 cloud, agent and Binder, and each run with how it ended, at each cloud's list prices or the ones you give it (Prices).
-Mind Azure's session pools: they keep a 16-core node running between runs (`cloud/azure/README.md`).
+Mind a session pool on Azure, if you set one up before: it keeps a 16-core node running between runs (`cloud/azure/README.md`).
 
 Each line is good for an hour and for one setup, and safe to paste again if it stops partway: it carries on. The line
 is the whole script (gzipped, in base64; **See what it runs** shows it), so the shell needs nothing from the hub to run

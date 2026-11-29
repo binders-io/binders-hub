@@ -4,6 +4,7 @@ import type { Sealer } from '../secrets.ts'
 import { readHistory, type Backends, type RunBackend } from './runs.ts'
 import { AzureSessions, CloudflareContainers, LambdaMicroVMs } from './sessions.ts'
 import { AzureJobs } from './jobs.ts'
+import { AzureInstances } from './aci.ts'
 import { ratesFrom, type Rates } from './cost.ts'
 
 // The clouds a hub's admins set up from its Settings (Cloud runs), beside any its environment sets: each a backend for
@@ -20,6 +21,8 @@ export interface CloudConfig {
   endpoint?: string
   /** Azure Container Apps Jobs: the job's resource id (its machines reach the hub; nothing runs between runs). */
   job?: string
+  /** Azure Container Instances: the resource group the hub makes a container group in for each run. */
+  group?: string
   /** Where its machines reach the hub, when not at the hub's own address: its private one, from a network of its own. */
   hubUrl?: string
   /** Azure: how the hub signs in, as its VM's own identity or a service principal. */
@@ -59,6 +62,7 @@ export function backendOf(config: CloudConfig, secret: string | undefined, fetch
   const reach = config.reach ?? 'machine'
   if (config.kind === 'azure') {
     const auth = config.identity === 'managed' ? { managed: true as const, ...(config.clientId ? { clientId: config.clientId } : {}) } : { tenant: config.tenant!, clientId: config.clientId!, secret: secret ?? '' }
+    if (config.group) return withId(new AzureInstances({ group: config.group, region: config.region ?? 'eastus', auth, name: config.name, ...(config.image ? { image: config.image } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
     if (config.job) return withId(new AzureJobs({ job: config.job, auth, name: config.name, ...(config.hubUrl ? { hubUrl: config.hubUrl } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
     return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, reach, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   }
@@ -111,11 +115,17 @@ export function cloudFrom(input: Record<string, unknown>, by: string): { config:
     return found
   }
   if (kind === 'azure') {
-    // A Container Apps job (its resource id) or a session pool (its management endpoint).
+    // Container Instances (a resource group), a Container Apps job (its resource id) or a session pool (its endpoint).
+    const group = text(input.group, 300)
+    if (group && !/^\/subscriptions\/[\w-]+\/resourceGroups\/[\w.()-]+$/i.test(group)) throw new Refused('That isn’t a resource group’s id.')
+    const region = text(input.region, 40)
+    if (group && (!region || !/^[a-z0-9]+$/.test(region))) throw new Refused('Say which Azure region its containers run in, such as eastus2.')
+    const image = text(input.image, 300)
+    if (image && !/^[\w.-]+(:\d+)?\/[\w./-]+(@sha256:[0-9a-f]{64}|:[\w.-]+)$/.test(image)) throw new Refused('That isn’t an image’s name.')
     const job = text(input.job, 400)
     if (job && !/^\/subscriptions\/[\w-]+\/resourceGroups\/[\w.()-]+\/providers\/Microsoft\.App\/jobs\/[\w-]+$/i.test(job)) throw new Refused('That isn’t a Container Apps job’s resource id.')
     if (job && reach) throw new Refused('A Container Apps job takes no requests: its machines reach the hub, so the hub can’t reach them.')
-    const place = job ? { job } : { endpoint: https(input.endpoint, 'the session pool’s management endpoint', /\.azurecontainerapps\.io$/) }
+    const place = group ? { group, region, ...(image ? { image } : {}) } : job ? { job } : { endpoint: https(input.endpoint, 'the session pool’s management endpoint', /\.azurecontainerapps\.io$/) }
     if (input.identity === 'managed') return { config: { ...base, ...place, identity: 'managed', ...(text(input.clientId, 80) ? { clientId: text(input.clientId, 80) } : {}) } }
     const tenant = text(input.tenant, 80)
     const clientId = text(input.clientId, 80)

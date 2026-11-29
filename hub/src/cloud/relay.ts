@@ -12,7 +12,8 @@ import { isRelayFrame, relayBacklog, relayChunk, relayHeaders, relayResponseHead
 
 /** A channel to a machine: a WebSocket, or an exchange of POSTs, with the headers its cloud's way in wants. */
 export type RelayChannel =
-  | { kind: 'ws'; url: string; headers: Record<string, string> }
+  /** `ca`: the one certificate trusted for it, a run's own (a machine on a public address), whatever its address. */
+  | { kind: 'ws'; url: string; headers: Record<string, string>; ca?: string }
   | { kind: 'exchange'; url: string; headers: Record<string, string> }
 
 /** The paths a machine asks of the hub: the runner it fetches, its run's own, its models, its MCP, its live links. */
@@ -254,7 +255,7 @@ class Keeper {
   /** The channel as a WebSocket, until it closes: how long it was open. */
   private overSocket(channel: Extract<RelayChannel, { kind: 'ws' }>): Promise<number> {
     return new Promise((done) => {
-      const socket = new WebSocket(channel.url, { headers: channel.headers, maxPayload: 64 * 1024 * 1024, handshakeTimeout: 30_000 })
+      const socket = new WebSocket(channel.url, { headers: channel.headers, maxPayload: 64 * 1024 * 1024, handshakeTimeout: 30_000, ...(channel.ca ? { ca: channel.ca, checkServerIdentity: () => undefined } : {}) })
       this.socket = socket
       let opened = 0
       const session = new RelaySession(this.id, this.o.target, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), () => socket.bufferedAmount)

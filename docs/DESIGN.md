@@ -820,6 +820,15 @@ Built so far:
   kept ready between runs, and each run with how it ended; an agent's card shows its month. At Azure's list prices, a
   session pool's ready session keeps a 16-core node running: about $37 a day idle.
 
+- **Azure Container Instances, for the hub reaching Azure's machines** (`hub/src/cloud/aci.ts`): a session pool kept a
+  16-core node for its ready session (about $37 a day idle), so Azure's way for a hub its machines can't reach is now a
+  container group for each run, made through Azure's resource manager when the run starts and removed when it ends
+  (`RunBackend.cleanup`), billed by the second. Its public address is the hub's alone: the hub makes a certificate for
+  the run (`selfSigned.ts`, an EC P-256 key, written as DER since Node only signs), gives it and a session key to the
+  container as secrets, and pins the certificate for the run's start (`pinnedFetch`) and the relay's WebSocket; the
+  machine's session server (`machine/session.mjs`) serves HTTPS with it and answers nothing but its health without the
+  key, and the run never sees either. Azure's setup line makes the resource group and gives the hub Contributor on it.
+
 Cloud runs are built. What's left: running the private-network routes, AWS and Cloudflare against live accounts.
 
 ## Binders' own agent, for work that needs code (built)
