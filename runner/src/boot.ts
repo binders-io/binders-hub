@@ -59,7 +59,7 @@ export async function bootCommand(args: string[]): Promise<number> {
     // Its tool asks the agent's model through the hub, with the run's token as its key (hub/src/routes/cloudModel.ts).
     if (spec.model) process.env.BINDERS_MODEL_KEY = token
     const cloudModel = spec.model ? { protocol: spec.model.protocol, name: spec.model.name, anthropic: `${hub}/api/cloud/model/anthropic`, openai: `${hub}/api/cloud/model/openai/v1` } : undefined
-    const runner = new Runner({ hubUrl: hub, token, workspace, workspaceGiven: true, machine: `cloud run ${spec.run.id}`, ...(cloudModel ? { cloudModel } : {}) })
+    const runner = new Runner({ hubUrl: hub, token, workspace, workspaceGiven: true, machine: `cloud run ${spec.run.id}`, cloud: true, ...(cloudModel ? { cloudModel } : {}) })
     await runner.start('job')
     if (runner.noJob) why = 'its job wasn’t there to take any more'
     else if (runner.jobFailed) why = runner.jobFailed

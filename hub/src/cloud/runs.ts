@@ -345,4 +345,17 @@ export class CloudRuns {
   list(): Run[] {
     return [...this.runs.values()]
   }
+
+  /**
+   * An agent's conversation on a card, as a run that left the card unfinished kept it (Claude Code's transcript), for
+   * the next run on it to carry on in, on whatever machine it gets. Kept a month, in the Binder's own store.
+   */
+  async keepSession(agentId: string, cardId: string, kept: { session: string; transcript: string }) {
+    await this.o.kv.set(`cloud-session:${agentId}:${cardId}`, JSON.stringify(kept), 30 * 86_400)
+  }
+
+  async sessionOf(agentId: string, cardId: string): Promise<{ session: string; transcript: string } | undefined> {
+    const kept = await this.o.kv.get(`cloud-session:${agentId}:${cardId}`).catch(() => null)
+    return kept ? (JSON.parse(kept) as { session: string; transcript: string }) : undefined
+  }
 }

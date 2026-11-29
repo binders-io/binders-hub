@@ -148,7 +148,7 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
     // who-am-I takes the machine's own token.
     // An agent on a machine asking the hub for a step of its model says who it is with its own token, as its tools do.
     // A cloud run's machine says who it is with its run's token, as its tools do.
-    if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end'].includes(request.url.split('?')[0])) return
+    if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end', '/api/cloud/run/session'].includes(request.url.split('?')[0])) return
     // Its agent tool asking for a step of its model through the hub, with the run's token as its key.
     if (request.url.startsWith('/api/cloud/model/')) return
     // An app's person token. A browser only sends this header when a page sets it, and no other site's page may (no

@@ -724,9 +724,20 @@ Built so far:
   Firecracker microVM of its own (`--runtime kata-fc`, where the machine has KVM), else Kata's other VMs, else gVisor
   (`runsc`); the hub shows which.
 
-Still to build: every cloud card in a tree the hub keeps, with the agent's session kept on the hub, so a run that ends
-mid-card loses nothing and no GitHub write token is on a machine; a cloud set up from the hub's Settings rather than
-its environment; templates of a Binder's toolchains and caches; Codex through the hub.
+- **Nothing lost when a run ends mid-card** (`Runner.keepCloudWork`): a card a cloud run leaves unfinished (its agent
+  asked a person, or its time ran out) has what it changed committed and pushed to the card's own branch,
+  `binders/<card>`, and Claude Code's conversation kept on the hub (`PUT /api/cloud/run/session`, a month, in the
+  Binder's store, each run reaching its own card's alone). The next run, on whatever machine, starts its worktree from
+  that branch when it has none of its own (any runner does: `makeWorktree` fetches the card's branch from GitHub) and
+  carries on in the conversation (`--resume`), so a person's answer reaches the agent where it left off. This takes the
+  place of a one-part shared tree on the hub: a card both a tree and its only part would go live as a part and to
+  review as a tree, and the branch works for every agent tool, not Claude Code's alone.
+- **A Docker host's room** is Docker's own (its VM's cores and memory on a Mac, eight gigabytes by default), not the
+  computer's, so a run is never sized past what the engine can give it. Runner 0.22.0 carries it all, so runners and
+  daemons update themselves to it.
+
+Still to build: a cloud set up from the hub's Settings rather than its environment; templates of a Binder's toolchains
+and caches; Codex through the hub.
 
 ## Binders' own agent, for work that needs code (built)
 

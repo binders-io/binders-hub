@@ -396,6 +396,27 @@ export interface RunnerOptions {
    * (Claude Code Anthropic's, OpenCode OpenAI's), in place of a model address the agent's settings don't give.
    */
   cloudModel?: { protocol: 'anthropic' | 'openai'; name?: string; anthropic: string; openai: string }
+  /**
+   * A cloud run's machine, gone when its job is: a card it leaves unfinished has its work pushed to its branch and its
+   * agent's conversation kept on the hub, for the next run, on another machine, to carry on from (keepCloudWork).
+   */
+  cloud?: boolean
+}
+
+/** The most of a conversation a cloud run keeps on the hub, base64: past it, the next run starts from the card. */
+const cloudTranscriptMost = 24 * 1024 * 1024
+
+/** Claude Code's folder for a working directory's conversations: its path with every other character a dash. */
+export const claudeProject = (dir: string) => dir.replace(/[^A-Za-z0-9]/g, '-')
+
+/** Where Claude Code keeps a conversation, by its id: in whichever project folder it's in. */
+async function claudeTranscript(session: string) {
+  const root = join(homedir(), '.claude', 'projects')
+  for (const folder of await readdir(root).catch(() => [] as string[])) {
+    const file = join(root, folder, `${session}.jsonl`)
+    if (existsSync(file)) return file
+  }
+  return undefined
 }
 
 /** Whether version a is newer than b ("0.6.10" than "0.6.9"). */
@@ -921,6 +942,61 @@ export class Runner {
     }
     return messages
   }
+  // A cloud run's work, kept past its machine -----------------------------------------------------------------------
+
+  /** The hub's address for what a cloud run keeps of a card. */
+  private cloudSessionUrl(cardId: string) {
+    return `${this.options.hubUrl}/api/cloud/run/session?card=${encodeURIComponent(cardId)}`
+  }
+
+  /**
+   * A card a cloud run leaves unfinished (its agent asked a person, or ran out of time): what it changed, committed and
+   * pushed to the card's own branch, which the next run starts from (makeWorktree), and Claude Code's conversation kept
+   * on the hub, for the next run to carry on in. A card done, or in review with its pull request, has nothing to keep.
+   */
+  private async keepCloudWork(card: CardJSON, dir: string, githubEnv: Record<string, string>, settings: RunnerSettings) {
+    const now = await this.call<CardJSON>('get_task', { id: card.id }).catch(() => undefined)
+    if (!now || now.stage === 'review' || now.stage === 'done' || now.stage === 'live') return
+    const env = { ...process.env, ...githubEnv }
+    const top = await run('git', ['rev-parse', '--show-toplevel'], { cwd: dir }).then((r) => r.stdout.trim(), () => '')
+    const repos = top ? [top] : (await this.reposIn(dir)).map((name) => join(dir, name))
+    const branch = `binders/${card.id}`
+    for (const repo of repos) {
+      const git = (args: string[]) => run('git', ['-C', repo, ...args], { env })
+      const changed = (await git(['status', '--porcelain']).then((r) => r.stdout.trim(), () => '')).length > 0
+      if (changed) {
+        await git(['add', '-A'])
+        await git(['-c', 'user.name=Binders', '-c', 'user.email=binders@users.noreply.github.com', 'commit', '-q', '--no-verify', '-m', `Work in progress on “${card.title}”\n\nKept by its cloud run, for the next to carry on from.`])
+      }
+      const ahead = await git(['rev-list', '--count', '@{u}..HEAD']).then((r) => Number(r.stdout.trim()) > 0, () => true)
+      if (!changed && !ahead) continue
+      await git(['push', '-q', '-f', 'origin', `HEAD:refs/heads/${branch}`])
+      this.log(`“${card.title}”: its work so far is on ${branch} in ${basename(repo)}, for the next run.`)
+    }
+    const session = this.sessions.get(card.id)
+    if (settings.tool !== 'claude' || !session) return
+    const file = await claudeTranscript(session)
+    if (!file) return
+    const transcript = (await readFile(file)).toString('base64')
+    if (transcript.length > cloudTranscriptMost) return this.log(`“${card.title}”: its conversation is too long to keep on the hub; the next run starts from the card.`)
+    const kept = await fetch(this.cloudSessionUrl(card.id), { method: 'PUT', headers: { authorization: `Bearer ${this.options.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ session, transcript }) })
+    if (!kept.ok) throw new Error(`the hub didn’t keep its conversation (${kept.status})`)
+  }
+
+  /** A conversation a run before this one kept on the hub, put where Claude Code finds it to carry on (--resume). */
+  private async restoreCloudSession(card: CardJSON, dir: string) {
+    const answer = await fetch(this.cloudSessionUrl(card.id), { headers: { authorization: `Bearer ${this.options.token}` } })
+    if (answer.status === 404) return
+    if (!answer.ok) throw new Error(`the hub answered ${answer.status}`)
+    const kept = (await answer.json()) as { session?: string; transcript?: string }
+    if (!kept.session || !/^[\w-]{8,80}$/.test(kept.session) || !kept.transcript) return
+    const folder = join(homedir(), '.claude', 'projects', claudeProject(dir))
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(folder, `${kept.session}.jsonl`), Buffer.from(kept.transcript, 'base64'), { mode: 0o600 })
+    this.sessions.set(card.id, kept.session)
+    this.log(`“${card.title}”: carrying on in the conversation its last run kept.`)
+  }
+
   private async loadSessions() {
     const saved = await readFile(join(this.heldRoot(), 'sessions.json'), 'utf8').catch(() => undefined)
     if (!saved) return
@@ -1487,9 +1563,12 @@ export class Runner {
     }
     const github = await this.repoAccess(card.id, card.title, dir)
     if (github.refused) return this.tokenRefused(card, github.refused)
+    // A cloud run carrying on a card a run before it left: its agent's conversation, as the hub kept it.
+    if (this.options.cloud && card.resume && settings.tool === 'claude') await this.restoreCloudSession(card, dir).catch((error: Error) => this.log(`“${card.title}”: its conversation wasn’t brought back (${error.message}): it starts from the card.`))
     let left = false
     try {
       left = (await this.workIn(card, settings, tool, dir, github.env, { github: github.folder })) === 'left'
+      if (this.options.cloud && !left) await this.keepCloudWork(card, dir, github.env, settings).catch((error: Error) => this.log(`“${card.title}”: its work wasn’t kept for the next run: ${error.message}`))
     } finally {
       // Left running for the next runner, its GitHub token stays where it is, for that runner to go on renewing.
       await (left ? github.leave() : github.done())
@@ -2614,6 +2693,13 @@ export class Runner {
       if (exists) {
         // Its branch, with what was done on it so far, in a fresh folder.
         await run('git', ['-C', repo, 'worktree', 'add', dir, branch])
+        return
+      }
+      // Its branch on GitHub, from a run on another machine (a cloud run that left it unfinished): carried on from there.
+      const theirs = await run('git', ['-C', repo, 'fetch', '-q', '--depth=200', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]).then(() => true, () => false)
+      if (theirs && !from) {
+        await run('git', ['-C', repo, 'worktree', 'add', '-b', branch, dir, `origin/${branch}`])
+        this.log(`“${card.title}” carries on from its branch on GitHub, where a run before this one left its work.`)
         return
       }
       // A part of a shared tree starts from the tree's commit, whatever its default branch has had since.

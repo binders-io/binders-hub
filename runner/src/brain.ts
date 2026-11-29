@@ -1,4 +1,4 @@
-import { engineHere, HostRuns, roomHere, runtimeHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
+import { dockerRoom, engineHere, HostRuns, roomHere, runtimeHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
 import type { spawn as spawnProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -682,7 +682,7 @@ export async function serve(options: { hub: string; token: string; name?: string
     else {
       // The strongest isolation Docker has here: a Firecracker microVM per run (Kata Containers on KVM), or gVisor.
       const runtime = options.runs.runtime === null ? undefined : options.runs.runtime ?? await runtimeHere(engine)
-      hosting = roomHere(engine, options.runs.most, runtime)
+      hosting = roomHere(engine, options.runs.most, runtime, engine === 'docker' ? await dockerRoom(options.runs.run) : undefined)
       const runs = new HostRuns({ engine, runtime, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}) })
       hostRuns = runs
       await runs.sweep()

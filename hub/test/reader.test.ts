@@ -320,7 +320,7 @@ const notAPersonsRequest = [
   // An agent's own token asks for a step of its model: no person is signed in.
   'POST /api/agent/step',
   // A cloud run's machine says it's done, and asks its model, with its run's token: no person is signed in.
-  'POST /api/cloud/run/end', 'POST /api/cloud/model/anthropic/v1/messages', 'POST /api/cloud/model/anthropic/v1/messages/count_tokens',
+  'POST /api/cloud/run/end', 'PUT /api/cloud/run/session', 'POST /api/cloud/model/anthropic/v1/messages', 'POST /api/cloud/model/anthropic/v1/messages/count_tokens',
   'POST /api/cloud/model/openai/v1/chat/completions', 'POST /api/cloud/model/openai/v1/responses',
 ]
 /** Leaving is the one address with a person in it: taking yourself out is allowed, taking another isn’t. */

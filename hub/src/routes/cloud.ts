@@ -52,6 +52,26 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
     }
   })
 
+  // The agent's conversation on its run's card: kept by a run that left the card unfinished, and asked for by the next.
+  app.put('/api/cloud/run/session', { bodyLimit: 32 * 1024 * 1024 }, async (request, reply) => {
+    const found = await runOf(request)
+    if (!found) return reply.code(401).send(unknown)
+    const card = String((request.query as { card?: string }).card ?? '')
+    if (card !== found.run.job) return reply.code(403).send({ error: 'A run keeps only its own card’s conversation.' })
+    const body = (request.body ?? {}) as { session?: unknown; transcript?: unknown }
+    if (typeof body.session !== 'string' || !/^[\w-]{8,80}$/.test(body.session) || typeof body.transcript !== 'string' || body.transcript.length > 24 * 1024 * 1024) return reply.code(422).send({ error: 'A conversation is its id and its transcript, up to 24 MB.' })
+    await found.cloud.keepSession(found.agent.id, card, { session: body.session, transcript: body.transcript })
+    return reply.code(204).send()
+  })
+  app.get('/api/cloud/run/session', async (request, reply) => {
+    const found = await runOf(request)
+    if (!found) return reply.code(401).send(unknown)
+    const card = String((request.query as { card?: string }).card ?? '')
+    if (card !== found.run.job) return reply.code(403).send({ error: 'A run reads only its own card’s conversation.' })
+    const kept = await found.cloud.sessionOf(found.agent.id, card)
+    return kept ?? reply.code(404).send({ error: 'No conversation kept for it.' })
+  })
+
   // A machine done, with its job done or not, and why.
   app.post('/api/cloud/run/end', async (request, reply) => {
     const found = await runOf(request)

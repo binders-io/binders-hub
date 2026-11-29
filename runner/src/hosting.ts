@@ -72,10 +72,20 @@ export async function runtimeHere(engine: Engine, run: Run = runCommand): Promis
 /** A runtime in words, for the hub to show. */
 export const isolationOf = (engine: Engine, runtime?: string) => (runtime === 'kata-fc' ? 'firecracker' : runtime?.startsWith('kata') ? 'kata' : runtime === 'runsc' ? 'gvisor' : engine === 'container' ? 'vm' : 'container')
 
+/**
+ * The room Docker has: on a Mac or Windows its own virtual machine's cores and memory (Docker Desktop's, eight
+ * gigabytes by default), not the computer's. Undefined when it doesn't say.
+ */
+export async function dockerRoom(run: Run = runCommand): Promise<{ cpus: number; memoryGb: number } | undefined> {
+  const info = await run('docker', ['info', '--format', '{{.NCPU}} {{.MemTotal}}'])
+  const [cores, bytes] = info.out.trim().split(/\s+/).map(Number)
+  return info.code === 0 && cores! > 0 && bytes! > 0 ? { cpus: cores!, memoryGb: Math.max(1, Math.floor(bytes! / 1024 ** 3)) } : undefined
+}
+
 /** The room a host offers: its cores and memory, less what this machine keeps for itself, and how many runs that fits. */
-export function roomHere(engine: Engine, most?: number, runtime?: string): Hosting {
-  const cores = cpus().length
-  const memoryGb = Math.round(totalmem() / 1024 ** 3)
+export function roomHere(engine: Engine, most?: number, runtime?: string, room?: { cpus: number; memoryGb: number }): Hosting {
+  const cores = room?.cpus ?? cpus().length
+  const memoryGb = room?.memoryGb ?? Math.round(totalmem() / 1024 ** 3)
   // Half of each for runs unless told: a Mac serving models keeps the rest for them.
   const fits = Math.max(1, Math.floor(Math.min(cores / 2 / 2, memoryGb / 2 / 4)))
   return { engine, cpus: cores, memoryGb, most: Math.max(1, Math.min(most ?? fits, 16)), isolation: isolationOf(engine, runtime) }
