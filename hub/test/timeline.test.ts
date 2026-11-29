@@ -83,6 +83,26 @@ describe('the timeline', () => {
     assert.deepEqual(old.segments, [], 'checks with no times: no bar, no error')
   })
 
+  it('makes one bar of a tree’s parts working side by side, and leaves out what’s before the window', () => {
+    const took = (at: number, by: string) => ({ at: iso(at), by, kind: 'claimed' as const, text: 'took it' })
+    const done = (at: number, by: string) => ({ at: iso(at), by, kind: 'completed' as const, text: 'Done' })
+    const t = timelineOf(state({
+      cards: [
+        card('tree', { stage: 'ready', sharedTree: true, agentId: undefined, activity: [{ at: iso(2000), by: 'hub', kind: 'pr', text: 'Opened an old one' }] } as Partial<Card>),
+        card('p1', { parent: 'tree', stage: 'working', activity: [took(60, 'a1'), done(40, 'a1'), took(30, 'a1')] } as Partial<Card>),
+        card('p2', { parent: 'tree', stage: 'live', activity: [took(50, 'a2'), done(35, 'a2')] } as Partial<Card>),
+      ],
+      pulls: [pull('acme/web#4', 'tree', { openedAt: iso(2000) })],
+    }), now)
+    const row = t.lanes.flatMap((l) => l.rows).find((r) => r.card.id === 'tree')!
+    const working = row.segments.filter((s) => s.phase === 'working')
+    // p1 60m to 40m ago and p2 50m to 35m ago are one bar; p1 again from 30m ago, after a gap, is the next.
+    assert.deepEqual(working.map((s) => [(now - s.from) / 60_000, (now - s.to) / 60_000, Boolean(s.open)]), [[60, 35, false], [30, 0, true]])
+    assert.equal(working[0].label, 'Working 25m')
+    assert.equal(working[1].label, 'Working 30m so far')
+    assert.equal(row.markers.some((m) => m.kind === 'opened'), false, 'opened long before the window')
+  })
+
   it('counts the middle of what came before, and says lengths as people do', () => {
     assert.equal(median([3, 1, 2]), 2)
     assert.equal(median([4, 1, 2, 3]), 2.5)

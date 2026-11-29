@@ -102,6 +102,38 @@ export function usuals(state: Pick<HubState, 'pulls' | 'changeSets' | 'environme
   }
 }
 
+/** The phases whose stretches are joined where they overlap (or nearly touch), with their words said again. */
+const joined: Partial<Record<Phase, (from: number, to: number, open: boolean) => string>> = {
+  working: (from, to, open) => `Working ${lengthWords(to - from)}${open ? ' so far' : ''}`,
+  asking: (from, to, open) => `Waiting on you ${lengthWords(to - from)}${open ? ' so far' : ''}`,
+  checks: (from, to, open) => `Checks ${lengthWords(to - from)}${open ? ' so far' : ''}`,
+  approval: (from, to, open) => `Waiting on you ${lengthWords(to - from)}${open ? ' so far' : ''}`,
+}
+
+/** A row's segments with each joinable phase's overlapping stretches made one, in time order. */
+export function merged(segments: Segment[], now: number, gap = 2 * 60_000): Segment[] {
+  const out: Segment[] = []
+  const byPhase = new Map<Phase, Segment[]>()
+  for (const s of segments) {
+    if (s.forecast || !joined[s.phase]) out.push(s)
+    else byPhase.set(s.phase, [...(byPhase.get(s.phase) ?? []), s])
+  }
+  for (const [phase, list] of byPhase) {
+    const sorted = [...list].sort((a, b) => a.from - b.from)
+    let current: Segment | undefined
+    for (const s of sorted) {
+      if (current && s.from <= current.to + gap) current = { ...current, to: Math.max(current.to, s.to), open: current.open || s.open, detail: current.detail ?? s.detail }
+      else {
+        if (current) out.push(current)
+        current = { ...s }
+      }
+    }
+    if (current) out.push(current)
+    for (const s of out) if (s.phase === phase && !s.forecast) s.label = joined[phase]!(s.from, s.open ? now : s.to, !!s.open)
+  }
+  return out.sort((a, b) => a.from - b.from || Number(!!a.forecast) - Number(!!b.forecast))
+}
+
 /** The environment a card's "deployed" line names ("On staging in v1.2"). */
 const deployedOn = (text: string) => /^On (.+?) in /.exec(text)?.[1]
 
@@ -130,26 +162,31 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
     if (stage === 'proposed' && !pulls.length) continue
     const segments: Segment[] = []
     const markers: Marker[] = []
-    // The agent's (and its parts' agents') work: from taking it, or a person's answer, to finishing or asking.
-    let working: number | undefined
-    let asking: number | undefined
-    for (const line of lines) {
-      const at = t(line.at)
-      if (line.kind === 'claimed' || (line.kind === 'comment' && line.resume) || line.kind === 'answer') {
-        if (asking !== undefined) { segments.push({ phase: 'asking', from: asking, to: at, label: 'Waiting on you' }); asking = undefined }
-        if (line.kind === 'comment' && line.resume && /checks failed/.test(line.text)) markers.push({ at, kind: 'sentBack', label: line.text.split('.')[0] })
-        working ??= at
-      } else if (line.kind === 'question') {
-        if (working !== undefined) { segments.push({ phase: 'working', from: working, to: at, label: 'Working' }); working = undefined }
-        asking = at
-        markers.push({ at, kind: 'asked', label: line.text.slice(0, 120) })
-      } else if (line.kind === 'completed' || line.kind === 'released') {
-        if (working !== undefined) { segments.push({ phase: 'working', from: working, to: at, label: 'Working' }); working = undefined }
-      }
-    }
+    // The agent's work, and each part's agent's in a tree, each on its own: from taking it, or a person's answer, to
+    // finishing or asking. Their stretches are joined afterwards (merged).
     const busy = stage === 'working' || stage === 'blocked'
-    if (working !== undefined) segments.push({ phase: 'working', from: working, to: busy ? now : working, open: busy, label: 'Working' })
-    if (asking !== undefined) segments.push({ phase: 'asking', from: asking, to: now, open: true, label: 'Waiting on you' })
+    for (const one of [card, ...parts]) {
+      const own = (one.activity ?? []).filter((a) => a.at).sort((a, b) => t(a.at) - t(b.at))
+      const going = one === card ? busy && !parts.length : one.stage === 'working' || one.stage === 'blocked'
+      let working: number | undefined
+      let asking: number | undefined
+      for (const line of own) {
+        const at = t(line.at)
+        if (line.kind === 'claimed' || (line.kind === 'comment' && line.resume) || line.kind === 'answer') {
+          if (asking !== undefined) { segments.push({ phase: 'asking', from: asking, to: at, label: 'Waiting on you' }); asking = undefined }
+          if (line.kind === 'comment' && line.resume && /checks failed/.test(line.text)) markers.push({ at, kind: 'sentBack', label: line.text.split('.')[0] })
+          working ??= at
+        } else if (line.kind === 'question') {
+          if (working !== undefined) { segments.push({ phase: 'working', from: working, to: at, label: 'Working' }); working = undefined }
+          asking = at
+          markers.push({ at, kind: 'asked', label: line.text.slice(0, 120) })
+        } else if (line.kind === 'completed' || line.kind === 'released') {
+          if (working !== undefined) { segments.push({ phase: 'working', from: working, to: at, label: 'Working' }); working = undefined }
+        }
+      }
+      if (working !== undefined) segments.push({ phase: 'working', from: working, to: going ? now : working, open: going, label: 'Working' })
+      if (asking !== undefined) segments.push({ phase: 'asking', from: asking, to: now, open: true, label: 'Waiting on you' })
+    }
     // Each pull request: opened, its checks on its latest head, red until the next push.
     let checksEnd: number | undefined
     let failing = false
@@ -235,8 +272,11 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
       }
     }
     if (!liveAt && checksLiveAt && set?.approvedAt === undefined) liveAt = undefined
+    // A tree's parts work side by side, each with its own stretches: one bar for each phase where they overlap, and
+    // nothing from before the window.
+    const shown = merged(segments, now).filter((s) => s.to >= start)
     // Where the time went in the last day.
-    for (const s of segments) if (!s.forecast) timeWent[s.phase] = (timeWent[s.phase] ?? 0) + Math.max(0, Math.min(s.to, now) - Math.max(s.from, now - 24 * 3600_000))
+    for (const s of shown) if (!s.forecast) timeWent[s.phase] = (timeWent[s.phase] ?? 0) + Math.max(0, Math.min(s.to, now) - Math.max(s.from, now - 24 * 3600_000))
     const lane: LaneId = shipping ? 'shipping'
       : set?.state === 'merging' ? 'merging'
       : card.needsYou || card.permission || stage === 'blocked' || (set && (set.state === 'review' || set.state === 'assembling') && greenAt !== undefined) || (failing && stage !== 'working') ? 'you'
@@ -257,7 +297,7 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
       : lane === 'ready' ? 'waiting for an agent'
       : lane === 'shipped' ? 'live'
       : ''
-    rows.push({ card, lane, segments, markers: markers.filter((m) => ok(m.at)), steps, pulls, set, who, next, liveAt, lastAt })
+    rows.push({ card, lane, segments: shown, markers: markers.filter((m) => ok(m.at) && m.at >= start), steps, pulls, set, who, next, liveAt, lastAt })
   }
   const lanes: Lane[] = laneOrder.map((id) => {
     const inLane = rows.filter((r) => r.lane === id).sort((a, b) => b.lastAt - a.lastAt)
