@@ -135,6 +135,11 @@ export interface CloudSettings {
   most?: number
   /** The longest one run lasts, setting up included: its machine is stopped then (its card's time limit and ten). */
   minutes?: number
+  /**
+   * A command each run's machine runs in its workspace before the job (`mise install && npm ci`): its toolchains and
+   * packages, which a host of yours keeps warm between runs in the Binder's own cache.
+   */
+  setup?: string
 }
 
 /** The most runs one agent has at once, and the longest one lasts. */
@@ -150,7 +155,9 @@ export function checkedCloud(asked: Partial<CloudSettings>, backends: string[]):
   const size = asked.size && asked.size in cloudSizes ? asked.size : undefined
   const most = Number.isFinite(asked.most) ? Math.min(cloudMost, Math.max(1, Math.round(asked.most!))) : undefined
   const minutes = Number.isFinite(asked.minutes) ? Math.min(cloudLongest, Math.max(5, Math.round(asked.minutes!))) : undefined
-  return { on, ...(backend ? { backend } : {}), ...(size ? { size } : {}), ...(most ? { most } : {}), ...(minutes ? { minutes } : {}) }
+  const setup = typeof asked.setup === 'string' && asked.setup.trim() ? asked.setup.trim() : undefined
+  if (setup && setup.length > 2000) throw new Error('A setup command is 2,000 characters at most: put a longer one in a script in the repo, and run that.')
+  return { on, ...(backend ? { backend } : {}), ...(size ? { size } : {}), ...(most ? { most } : {}), ...(minutes ? { minutes } : {}), ...(setup ? { setup } : {}) }
 }
 
 /** An agent set up to take work. Its token is kept apart, hashed, and never in the log. */

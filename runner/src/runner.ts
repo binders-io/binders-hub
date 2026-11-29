@@ -1514,7 +1514,7 @@ export class Runner {
     const cloud = this.options.cloudModel
     if (cloud && !settings.modelUrl) {
       if (settings.tool === 'claude' && cloud.protocol === 'anthropic') settings = { ...settings, modelUrl: cloud.anthropic, model: cloud.name ?? settings.model }
-      else if (settings.tool === 'opencode' && cloud.protocol === 'openai') settings = { ...settings, modelUrl: cloud.openai, model: cloud.name ?? settings.model }
+      else if ((settings.tool === 'opencode' || settings.tool === 'codex') && cloud.protocol === 'openai') settings = { ...settings, modelUrl: cloud.openai, model: cloud.name ?? settings.model }
     }
     await this.tellModels(settings)
     return settings
@@ -3415,7 +3415,11 @@ export class Runner {
         // Plugins and the user's own MCP servers stay off for another provider's model: their tools (an iMessage
         // plugin's send_message, say) can carry schemas such a provider refuses, failing the whole request.
         const off = quiet.flatMap((n) => ['-c', `mcp_servers.${/^[\w-]+$/.test(n) ? n : JSON.stringify(n)}.enabled=false`])
-        const codexModel = routed ? ['-c', `model_provider=${JSON.stringify(routed[1])}`, '-m', routed[2], '--disable', 'plugins', ...off] : model ? ['-m', model] : []
+        // A cloud run's Codex asks the agent's model through the hub (its Responses API, with the run's token as its key).
+        const viaHub = this.options.cloudModel && settings.modelUrl && settings.model
+          ? ['-c', 'model_provider="binders"', '-c', 'model_providers.binders.name="Binders hub"', '-c', `model_providers.binders.base_url=${JSON.stringify(endpointBase(settings.modelUrl) + '/v1')}`, '-c', 'model_providers.binders.env_key="BINDERS_MODEL_KEY"', '-c', 'model_providers.binders.wire_api="responses"', '-m', settings.model, '--disable', 'plugins', ...off]
+          : undefined
+        const codexModel = viaHub ?? (routed ? ['-c', `model_provider=${JSON.stringify(routed[1])}`, '-m', routed[2], '--disable', 'plugins', ...off] : model ? ['-m', model] : [])
         // The reasoning asked for (a debrief's or Challenge's), over the model's own default.
         if (effort) codexModel.push('-c', `model_reasoning_effort="${effort}"`)
         return plain('codex', ['exec', '--json', '--skip-git-repo-check', '-C', dir, ...(full ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--sandbox', 'workspace-write']), ...codexModel,
@@ -3718,5 +3722,7 @@ export async function runEnv(settings: RunnerSettings, machineKey = process.env.
   const out: Record<string, string> = {}
   for (const e of env) out[e.name] = e.value ?? (e.file ? await envFromFile(e.name, e.file) : await envFromKeychain(e.name, e.keychain!))
   if (settings.tool === 'claude' && settings.modelUrl && settings.model) Object.assign(out, claudeEndpointEnv(settings.modelUrl, settings.model, machineKey))
+  // Codex reads the key for a model server it's given (a cloud run's hub) from the variable its provider names.
+  if (settings.tool === 'codex' && settings.modelUrl && settings.model && machineKey) out.BINDERS_MODEL_KEY = machineKey
   return out
 }

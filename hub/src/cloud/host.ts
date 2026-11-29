@@ -45,7 +45,7 @@ export class HostBackend implements RunBackend {
     const machine = this.machine()
     if (!machine?.hosting) throw new Error(`${this.label} doesn’t host cloud runs now.`)
     const size = cloudSizes[launch.size]
-    await this.machines.startRun(this.machineId, { id: launch.id, image: launch.image, cpus: Math.min(size.cpus, machine.hosting.cpus), memoryGb: Math.min(size.memoryGb, machine.hosting.memoryGb), env: launch.env })
+    await this.machines.startRun(this.machineId, { id: launch.id, image: launch.image, cpus: Math.min(size.cpus, machine.hosting.cpus), memoryGb: Math.min(size.memoryGb, machine.hosting.memoryGb), env: launch.env, cache: launch.binder })
     return { ref: launch.id }
   }
 

@@ -1,7 +1,7 @@
 // Settings' sections, in the two groups the sidebar shows them in. Light on purpose: a link to a section from anywhere
 // in the app (`SettingsLink`) reads its name from here without pulling in the screen.
 
-export type SectionId = 'general' | 'people' | 'github' | 'flow' | 'listeners' | 'jira' | 'history' | 'access' | 'hubbinders' | 'brain' | 'agents' | 'status'
+export type SectionId = 'general' | 'people' | 'github' | 'flow' | 'listeners' | 'jira' | 'history' | 'access' | 'hubbinders' | 'brain' | 'agents' | 'clouds' | 'status'
 export type GroupId = 'binder' | 'hub'
 
 export interface Section {
@@ -28,6 +28,7 @@ export const sections: Section[] = [
   { id: 'hubbinders', group: 'hub', hubAdmin: true, label: 'Binders', detail: 'Every binder on this hub, and who owns it.' },
   { id: 'brain', group: 'hub', label: 'Brain', detail: 'The models the hub sums up, answers and talks with.' },
   { id: 'agents', group: 'hub', label: 'Agents', detail: 'How change sets merge, and who agents commit as.' },
+  { id: 'clouds', group: 'hub', hubAdmin: true, label: 'Cloud runs', detail: 'Where agents’ jobs run when they work in the cloud: machines of yours and clouds, each machine gone when its job is.' },
   { id: 'status', group: 'hub', label: 'Status', detail: 'How the hub is doing, and the addresses clients use to reach it.' },
 ]
 

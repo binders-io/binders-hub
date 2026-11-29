@@ -19,10 +19,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai && npm cache clean --force
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
+# Every tool's cache under one folder, which a host of yours mounts as the Binder's cache: mise's toolchains, npm's, Go's,
+# pip's, uv's, Cargo's packages, warm from one run to the next.
+ENV XDG_CACHE_HOME=/home/agent/.cache \
+    MISE_DATA_DIR=/home/agent/.cache/mise MISE_CACHE_DIR=/home/agent/.cache/mise-cache \
+    npm_config_cache=/home/agent/.cache/npm GOPATH=/home/agent/.cache/go PIP_CACHE_DIR=/home/agent/.cache/pip \
+    UV_CACHE_DIR=/home/agent/.cache/uv CARGO_HOME=/home/agent/.cache/cargo
+ENV PATH=/home/agent/.cache/mise/shims:/home/agent/.cache/go/bin:/home/agent/.cache/cargo/bin:$PATH
 COPY machine/boot.sh /usr/local/bin/binders-boot
 COPY machine/entry.sh /usr/local/bin/binders-machine
 COPY machine/session.mjs /usr/local/lib/binders/session.mjs
-RUN chmod 755 /usr/local/bin/binders-boot /usr/local/bin/binders-machine && useradd --create-home --uid 1001 agent
+RUN chmod 755 /usr/local/bin/binders-boot /usr/local/bin/binders-machine && useradd --create-home --uid 1001 agent && mkdir -p /home/agent/.cache && chown agent:agent /home/agent/.cache
 USER agent
 WORKDIR /home/agent
 ENV BINDERS_WORKSPACE=/home/agent/work

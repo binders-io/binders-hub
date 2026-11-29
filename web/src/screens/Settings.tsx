@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Bot, Boxes, Brain, ChevronLeft, ChevronRight, History as HistoryIcon, Inbox, KeyRound, Plug, Server, SlidersHorizontal, Users, Workflow } from 'lucide-react'
+import { Bot, Boxes, Brain, ChevronLeft, ChevronRight, Cloud, History as HistoryIcon, Inbox, KeyRound, Plug, Server, SlidersHorizontal, Users, Workflow } from 'lucide-react'
 import { space } from '../data/space'
 import { useStore } from '../data/store'
 import { useRoute } from '../route'
 import { More, PageHeader } from '../kit'
 import { BrainPanel } from '../components/BrainPanel'
+import { Clouds } from './settings/Clouds'
 import { Github } from '../components/Github'
 import { HubOptionsPanel } from '../components/HubOptionsPanel'
 import { People } from '../components/SpacePanel'
@@ -21,7 +22,7 @@ import { ActionPlaceProvider, NoOwnerLine } from './settings/shared'
 import { groups, hubGroupLine, isSection, rememberSection, rememberedSection, sectionHref, sections, type GroupId, type SectionId } from './settings/sections'
 
 const icons: Record<SectionId, (props: { size?: number }) => ReactNode> = {
-  general: SlidersHorizontal, people: Users, github: Github, flow: Workflow, listeners: Inbox, jira: Plug, history: HistoryIcon, access: KeyRound, hubbinders: Boxes, brain: Brain, agents: Bot, status: Server,
+  general: SlidersHorizontal, people: Users, github: Github, flow: Workflow, listeners: Inbox, jira: Plug, history: HistoryIcon, access: KeyRound, hubbinders: Boxes, brain: Brain, agents: Bot, clouds: Cloud, status: Server,
 }
 
 const titleId = 'settings-title'
@@ -121,6 +122,7 @@ export function Settings() {
               {section.id === 'hubbinders' && <HubBinders />}
               {section.id === 'brain' && <BrainPanel />}
               {section.id === 'agents' && <HubOptionsPanel part="agents" />}
+              {section.id === 'clouds' && <Clouds />}
               {section.id === 'status' && <HubStatus />}
             </ActionPlaceProvider>
           </div>

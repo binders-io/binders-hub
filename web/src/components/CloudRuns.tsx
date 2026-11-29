@@ -44,6 +44,7 @@ export function CloudDialog({ agent, onClose }: { agent: Agent; onClose: () => v
   const [most, setMost] = useState(agent.cloud?.most ?? 2)
   const usual = (agent.runner?.timeoutMinutes ?? defaultRunner.timeoutMinutes) + 10
   const [minutes, setMinutes] = useState(agent.cloud?.minutes ?? usual)
+  const [setup, setSetup] = useState(agent.cloud?.setup ?? '')
   const [problem, setProblem] = useState<string>()
   const [saving, setSaving] = useState(false)
 
@@ -56,7 +57,7 @@ export function CloudDialog({ agent, onClose }: { agent: Agent; onClose: () => v
     setSaving(true)
     setProblem(undefined)
     try {
-      await call('POST', `/api/agents/${agent.id}/cloud`, { on, backend: backend || null, size, most, minutes: minutes === usual ? null : minutes })
+      await call('POST', `/api/agents/${agent.id}/cloud`, { on, backend: backend || null, size, most, minutes: minutes === usual ? null : minutes, setup: setup.trim() || null })
       onClose()
     } catch (error) {
       setProblem((error as Error).message)
@@ -98,6 +99,9 @@ export function CloudDialog({ agent, onClose }: { agent: Agent; onClose: () => v
             </Field>
             <Field label="At once" hint="How many of its jobs run side by side, each on a machine of its own.">
               <input type="number" min={1} max={cloudMost} value={most} onChange={(e) => setMost(Math.max(1, Math.min(cloudMost, Number(e.target.value) || 1)))} />
+            </Field>
+            <Field label="Before each job" hint="A command its machine runs in the repo before the work: toolchains and packages (mise install && npm ci). A machine of yours keeps them warm between runs.">
+              <textarea rows={2} value={setup} onChange={(e) => setSetup(e.target.value)} spellCheck={false} className="mono" placeholder="mise install && npm ci" />
             </Field>
             <Field label="Longest run, in minutes" hint={`Its machine is stopped then, whatever it's doing. Usually its card's limit and ten: ${usual}.`}>
               <input type="number" min={5} max={cloudLongest} value={minutes} onChange={(e) => setMinutes(Math.max(5, Math.min(cloudLongest, Number(e.target.value) || usual)))} />

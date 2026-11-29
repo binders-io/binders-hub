@@ -635,7 +635,7 @@ and changes the code, runs its tests, commits and opens a pull request. It is Bi
 - **What it does reaches the board** as any runner's: the card claimed, its steps, the diff of its worktree and the pull
   request it opens. A card open to anyone is its to take now, as it is a machine's.
 
-## Cloud runs (building)
+## Cloud runs (built)
 
 An agent's work on machines that exist only while they work: the hub starts a microVM for one job (a card's run, a
 debrief, a Challenge, a brief) when it hands that job out, and the machine is gone when the job ends, so nothing runs,
@@ -736,8 +736,23 @@ Built so far:
   computer's, so a run is never sized past what the engine can give it. Runner 0.22.0 carries it all, so runners and
   daemons update themselves to it.
 
-Still to build: a cloud set up from the hub's Settings rather than its environment; templates of a Binder's toolchains
-and caches; Codex through the hub.
+- **Clouds from Settings** (Settings → Cloud runs, the hub's admins; `hub/src/cloud/store.ts`): where machines run,
+  with each backend's state; a line that makes one of your machines a host (Settings → Brain's, with `binders host`);
+  and a cloud added in a form (Azure sessions as the hub's VM's identity or a service principal, a Cloudflare Worker
+  and its secret, an AWS MicroVM image and role). Each is checked as it's added (Azure: a token and the pool's list of
+  sessions; Cloudflare: the Worker takes the secret, asked with a run id that can't be one so no container starts;
+  AWS: the CLI reaches the image), kept in the hub's store with its secret sealed, a backend at once, and back with the
+  hub when it starts again.
+- **Templates**: an agent's cloud settings can say what each machine runs in its workspace before the job
+  (`setup`, Before each job: `mise install && npm ci`), with its output said as it goes and a failure ending the run
+  with why. On a Docker host each Binder has a cache volume (`binders-cache-<binder>`, at the machine's
+  `~/.cache`, where binders-machine points mise's toolchains and npm's, Go's, pip's, uv's and Cargo's packages), so
+  a Binder's runs there start warm.
+- **Codex through the hub**: a cloud run's Codex asks the agent's model through the hub's Responses API
+  (`-c model_providers.binders…`, with the run's token from `BINDERS_MODEL_KEY`), as Claude Code and OpenCode do.
+
+Cloud runs are built. What's left is proving AWS Lambda MicroVMs against a live account, and Cloudflare and Azure
+against yours.
 
 ## Binders' own agent, for work that needs code (built)
 

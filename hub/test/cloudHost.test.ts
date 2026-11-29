@@ -97,6 +97,9 @@ describe('a host of yours', () => {
     assert.equal(await runtimeHere('docker', runtimesOf('{"runc":{}}')), undefined)
     assert.equal(await runtimeHere('container', runtimesOf('{"kata-fc":{}}')), undefined)
     assert.deepEqual(runArgs('docker', launch, '/tmp/env', 'kata-fc').slice(-3), ['--runtime', 'kata-fc', 'img:1'])
+    // A Binder's cache, kept between its runs on the host: a named volume at the machine's cache folder.
+    assert.deepEqual(runArgs('docker', { ...launch, cache: 'binder-AB/1' }, '/tmp/env').slice(10, 12), ['--volume', 'binders-cache-binder-ab-1:/home/agent/.cache'])
+    assert.ok(!runArgs('container', { ...launch, cache: 'b1' }, '/tmp/env').includes('--volume'), 'Docker’s alone, for now')
     assert.equal(roomHere('docker', 2, 'kata-fc').isolation, 'firecracker')
     assert.equal(roomHere('container', 2).isolation, 'vm')
     const room = roomHere('docker', 99)

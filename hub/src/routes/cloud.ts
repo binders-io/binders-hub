@@ -1,14 +1,28 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { machineClones } from '../sandbox.ts'
+import { Refused } from '../hub.ts'
 import type { Context } from './context.ts'
 
 // Cloud runs (hub/src/cloud): what people see of them, and what a run's machine asks, with its run's token (bnr_).
 
 export async function cloudRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, sp, act, backends } = context
+  const { spaces, auth, sp, act, backends, clouds, isAdmin, login } = context
 
   // Where this hub can start machines, and the Binder's runs now.
   app.get('/api/cloud', act(async (request) => ({ backends: backends?.list(sp(request).id) ?? [], runs: sp(request).cloud?.list() ?? [] })))
+
+  // The hub's admins': every backend on the hub, the clouds set up here, and adding or removing one.
+  const admin = (request: FastifyRequest, what: string) => {
+    if (!clouds) throw new Refused('This hub keeps no clouds of its own.')
+    if (!isAdmin(login(request))) throw new Refused(`Only the hub’s admins can ${what}.`)
+    return clouds
+  }
+  app.get('/api/cloud/clouds', act(async (request) => ({ clouds: admin(request, 'see its clouds').list(), backends: backends?.list() ?? [] })))
+  app.post('/api/cloud/clouds', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, act(async (request) => ({ cloud: await admin(request, 'set up a cloud').add(login(request), (request.body ?? {}) as Record<string, unknown>) })))
+  app.delete('/api/cloud/clouds/:id', act(async (request) => {
+    await admin(request, 'remove a cloud').remove(decodeURIComponent((request.params as { id: string }).id))
+    return { ok: true }
+  }))
 
   /** The run a machine's token is for, while it's on: its Binder, its agent and the run, or nothing. */
   const runOf = async (request: FastifyRequest) => {
@@ -38,7 +52,7 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
     // The model its tool reaches through the hub (cloudModel.ts): the agent's own, by the protocol it speaks.
     const endpoint = agent.endpoint
     const model = endpoint && endpoint.kind !== 'brain' ? { protocol: endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
-    return { run: { id: run.id, job: run.job, title: run.title, until: run.until }, agent: { id: agent.id, name: agent.name }, binder: space.id, clones, ...(model ? { model } : {}) }
+    return { run: { id: run.id, job: run.job, title: run.title, until: run.until }, agent: { id: agent.id, name: agent.name }, binder: space.id, clones, ...(model ? { model } : {}), ...(agent.cloud?.setup ? { setup: agent.cloud.setup } : {}) }
   })
 
   // Its clones' GitHub tokens again, as its git asks for them past the hour.

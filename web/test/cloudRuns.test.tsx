@@ -65,7 +65,38 @@ describe('an agent in the cloud', () => {
     fireEvent.change(within(dialog).getByLabelText(/Runs on/), { target: { value: 'host:m1' } })
     fireEvent.change(within(dialog).getByLabelText(/Machine size/), { target: { value: 'small' } })
     fireEvent.change(within(dialog).getByLabelText(/At once/), { target: { value: '3' } })
+    fireEvent.change(within(dialog).getByLabelText(/Before each job/), { target: { value: 'mise install && npm ci' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(saved).toEqual([{ on: true, backend: 'host:m1', size: 'small', most: 3, minutes: null }]))
+    await waitFor(() => expect(saved.at(-1)).toEqual({ on: true, backend: 'host:m1', size: 'small', most: 3, minutes: null, setup: 'mise install && npm ci' }))
+  })
+})
+
+describe('Settings → Cloud runs', () => {
+  it('lists where machines run, makes a host line, and adds a cloud', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const posted: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/cloud/clouds' && (init?.method ?? 'GET') === 'GET') return json({ clouds: [], backends: [{ id: 'host:m1', kind: 'host', label: 'Studio (your machine)', ready: true }] })
+      if (url === '/api/cloud/clouds') {
+        posted.push(JSON.parse(String(init?.body)))
+        return json({ cloud: { id: 'cloudflare:edge' } })
+      }
+      if (url === '/api/brain/machines/command') return json({ install: 'curl -fsSL https://hub.example/install | sh -s -- add --token bnj_abc' })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    expect(await screen.findByText('Studio (your machine)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Make a line for a machine' }))
+    expect(await screen.findByText('curl -fsSL https://hub.example/install | sh -s -- host --token bnj_abc')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a cloud' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cloudflare' }))
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Edge' } })
+    fireEvent.change(screen.getByLabelText(/Your Worker’s address/), { target: { value: 'https://binders.example.workers.dev' } })
+    fireEvent.change(screen.getByLabelText(/Its secret/), { target: { value: 'the-right-secret-123' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add it' }))
+    await waitFor(() => expect(posted).toEqual([{ kind: 'cloudflare', identity: 'managed', name: 'Edge', endpoint: 'https://binders.example.workers.dev', secret: 'the-right-secret-123' }]))
   })
 })

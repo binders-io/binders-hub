@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { mkdir, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -19,6 +20,33 @@ interface RunSpec {
   clones: { url: string; dir: string }[]
   /** The agent's model, which its tool reaches through the hub: by the protocol it speaks. */
   model?: { protocol: 'anthropic' | 'openai'; name?: string }
+  /** What the machine runs in its workspace before the job: toolchains and packages. */
+  setup?: string
+}
+
+/** The longest a run's setup takes before it's taken for one that won't end. */
+const setupMs = 30 * 60_000
+
+/** The agent's setup command, run in the workspace with its output said as it goes; a failure ends the run, saying why. */
+function setUp(command: string, cwd: string): Promise<void> {
+  console.log(`Setting up: ${command.split('\n')[0]!.slice(0, 200)}`)
+  return new Promise((done, fail) => {
+    const child = spawn('sh', ['-lc', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env })
+    let tail = ''
+    const keep = (chunk: Buffer) => {
+      process.stdout.write(chunk)
+      tail = (tail + chunk.toString('utf8')).slice(-1500)
+    }
+    child.stdout.on('data', keep)
+    child.stderr.on('data', keep)
+    const timer = setTimeout(() => child.kill('SIGKILL'), setupMs)
+    child.on('error', (error) => { clearTimeout(timer); fail(new Error(`Its setup didn’t start: ${error.message}`)) })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) return done()
+      fail(new Error(`Its setup failed (${code === null ? 'it ran out of time' : `exit ${code}`}): ${tail.trim().split('\n').slice(-6).join(' / ').slice(0, 600)}`))
+    })
+  })
 }
 
 /** How often its clones' GitHub tokens are asked for again: they last an hour. */
@@ -48,6 +76,8 @@ export async function bootCommand(args: string[]): Promise<number> {
     await rm(workspace, { recursive: true, force: true })
     await mkdir(workspace, { recursive: true })
     await cloneInto(spec.clones, workspace, gitDir)
+    // The agent's setup, before its job: its toolchains and packages, warm on a host that keeps the Binder's cache.
+    if (spec.setup) await setUp(spec.setup, workspace)
     // Its clones' tokens again, before the hour is up: the runner's own fetches read them from where cloneInto keeps them.
     renewing = setInterval(() => {
       void ask('/api/cloud/run/git').then(async (renewed) => {

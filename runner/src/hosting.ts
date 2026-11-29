@@ -31,6 +31,8 @@ export interface HostLaunch {
   cpus: number
   memoryGb: number
   env: Record<string, string>
+  /** The Binder whose cache it mounts (Docker's named volume, kept between runs): toolchains and packages warm. */
+  cache?: string
 }
 
 export type Run = (line: string, args: string[], ms?: number) => Promise<{ code: number | null; out: string }>
@@ -94,13 +96,18 @@ export function roomHere(engine: Engine, most?: number, runtime?: string, room?:
 /** The free memory now, for a host deciding whether one more fits. */
 export const freeGb = () => freemem() / 1024 ** 3
 
+/** A Binder's cache volume on a host: one per Binder, so its runs share toolchains and packages and no other's. */
+export const cacheVolume = (binder: string) => `binders-cache-${binder.toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 60)}`
+
 /** The name a run's container goes by: one per run, so a second start of the same run is refused by the engine. */
 export const containerName = (id: string) => `binders-${id.replace(/[^\w.-]/g, '-')}`
 
 /** The engine's arguments to start a run's container, with its variables from a file rather than the command line. */
 export function runArgs(engine: Engine, launch: HostLaunch, envFile: string, runtime?: string): string[] {
   const memory = engine === 'docker' ? `${launch.memoryGb}g` : `${launch.memoryGb}G`
-  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`, ...(runtime ? ['--runtime', runtime] : [])] : []), launch.image]
+  // A Binder's cache, on Docker: a named volume at the machine's cache folder, which mise, npm, Go, pip and the rest use.
+  const cache = engine === 'docker' && launch.cache ? ['--volume', `${cacheVolume(launch.cache)}:/home/agent/.cache`] : []
+  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...cache, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`, ...(runtime ? ['--runtime', runtime] : [])] : []), launch.image]
 }
 
 /** The runs this host has going: each container's engine process, followed to its end. */

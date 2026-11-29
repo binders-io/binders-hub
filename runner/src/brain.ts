@@ -774,7 +774,7 @@ export async function serve(options: { hub: string; token: string; name?: string
           try {
             if (message.type === 'run.start') {
               const launch = (message.launch ?? {}) as Partial<HostLaunch>
-              await hostRuns.start({ id: String(launch.id ?? ''), image: String(launch.image ?? ''), cpus: Math.max(1, Number(launch.cpus) || 2), memoryGb: Math.max(1, Number(launch.memoryGb) || 4), env: Object.fromEntries(Object.entries(launch.env ?? {}).map(([k, v]) => [k, String(v)])) })
+              await hostRuns.start({ id: String(launch.id ?? ''), image: String(launch.image ?? ''), cpus: Math.max(1, Number(launch.cpus) || 2), memoryGb: Math.max(1, Number(launch.memoryGb) || 4), env: Object.fromEntries(Object.entries(launch.env ?? {}).map(([k, v]) => [k, String(v)])), ...(typeof launch.cache === 'string' && /^[\w.-]{1,120}$/.test(launch.cache) ? { cache: launch.cache } : {}) })
             } else await hostRuns.stop(String(message.run ?? ''))
             send({ type: 'reply', id: message.id, ok: true })
           } catch (error) {

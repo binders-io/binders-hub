@@ -122,7 +122,7 @@ export const bodies = {
   newAgent: z.looseObject({ name: text, provider: maybe, repos: texts, binders: texts, skills: texts, runsOn: maybe, runner: z.looseObject({}).optional() }),
   changeAgent: z.looseObject({ name: maybe, provider: maybe, repos: texts, binders: texts, skills: texts, runsOn: maybe, runner: z.looseObject({}).optional() }),
   sandbox: z.looseObject({ enabled: flag }),
-  cloud: z.looseObject({ on: flag, backend: maybe, size: maybe, most: number, minutes: number }),
+  cloud: z.looseObject({ on: flag, backend: maybe, size: maybe, most: number, minutes: number, setup: maybe }),
   options: z.looseObject({}),
   newRepo: z.looseObject({ owner: maybe, name: maybe, private: flag, description: maybe }),
   oauth: z.looseObject({ clientId: maybe, clientSecret: maybe }),

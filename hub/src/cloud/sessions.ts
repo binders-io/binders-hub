@@ -122,6 +122,18 @@ export class AzureSessions extends SessionBackend {
     }
   }
 
+  /** Whether the hub reaches the pool with what it was given: a token, then the pool's list of sessions. */
+  async check(): Promise<string | undefined> {
+    try {
+      const answer = await this.fetchImpl(`${this.endpoint}/.management/listSessions?api-version=2025-02-02-preview&skip=0`, { method: 'POST', headers: { authorization: `Bearer ${await this.bearer()}` }, signal: AbortSignal.timeout(20_000) })
+      if (answer.status === 401 || answer.status === 403) return 'Azure turned the hub away from the pool: give the identity it signs in with the Azure ContainerApps Session Executor role on it.'
+      if (!answer.ok) return `The session pool answered ${answer.status}: is that its management endpoint?`
+      return undefined
+    } catch (error) {
+      return `The hub didn’t reach the session pool: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
   async stop(ref: string) {
     const answer = await this.fetchImpl(`${this.endpoint}/.management/stopSession?api-version=2025-02-02-preview&identifier=${encodeURIComponent(ref)}`, { method: 'POST', headers: { authorization: `Bearer ${await this.bearer()}` }, signal: AbortSignal.timeout(30_000) })
     if (!answer.ok && answer.status !== 400 && answer.status !== 404) throw new Error(`Azure didn’t stop the session (${answer.status})`)
@@ -152,6 +164,18 @@ export class CloudflareContainers extends SessionBackend {
 
   protected async way(ref: string): Promise<Way> {
     return { url: (path) => `${this.url}${path}?run=${encodeURIComponent(ref)}`, headers: async () => ({ authorization: `Bearer ${this.secret}` }) }
+  }
+
+  /** Whether the Worker takes the hub's secret: it turns a run's id that can't be one away after the secret, never before. */
+  async check(): Promise<string | undefined> {
+    try {
+      const answer = await this.fetchImpl(`${this.url}/status?run=x`, { headers: { authorization: `Bearer ${this.secret}` }, signal: AbortSignal.timeout(20_000) })
+      if (answer.status === 401) return 'The Worker turned the secret away: it isn’t the BINDERS_SECRET it holds.'
+      if (answer.status !== 400) return `The Worker answered ${answer.status}: is it Binders’ (cloud/cloudflare)?`
+      return undefined
+    } catch (error) {
+      return `The hub didn’t reach the Worker: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   async stop(ref: string) {
@@ -205,6 +229,16 @@ export class LambdaMicroVMs extends SessionBackend {
     this.aws = options.aws ?? awsCli(options.region)
     this.id = `aws:${options.name ?? options.region}`
     this.label = `AWS Lambda MicroVMs (${options.name ?? options.region})`
+  }
+
+  /** Whether the hub's AWS CLI reaches the MicroVM image with the credentials it has. */
+  async check(): Promise<string | undefined> {
+    try {
+      await this.aws(['lambda-microvms', 'get-microvm-image', '--image-identifier', this.image])
+      return undefined
+    } catch (error) {
+      return `The AWS CLI on the hub’s machine didn’t reach the MicroVM image: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   protected async make(launch: RunLaunch) {

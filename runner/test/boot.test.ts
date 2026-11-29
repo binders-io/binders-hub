@@ -80,12 +80,14 @@ describe('binders-runner boot', () => {
     const seen = join(dir, 'seen.json')
     await writeFile(script, standIn)
     try {
-      const agent = await actions.putAgent('you', { name: 'Cloudy', repos: ['acme/app'], runner: { tool: 'custom', access: 'full', timeoutMinutes: 1, worktrees: false, command: `node ${script} ${seen}` }, cloud: { on: true, backend: 'local', most: 1 } } as never)
+      const marker = join(dir, 'setup-ran')
+      const agent = await actions.putAgent('you', { name: 'Cloudy', repos: ['acme/app'], runner: { tool: 'custom', access: 'full', timeoutMinutes: 1, worktrees: false, command: `node ${script} ${seen}` }, cloud: { on: true, backend: 'local', most: 1, setup: `test -f README.md && echo ran > '${marker}'` } } as never)
       const card = await actions.createCard({ kind: 'user', login: 'you' }, { binderId: 'b1', title: 'Add a health check', meantFor: agent.id })
       await cloud.start()
       await until(() => hub.state.cards.find((c) => c.id === card.id)?.stage === 'live', 60_000)
       const seenThere = JSON.parse(await readFile(seen, 'utf8')) as { cwd: string; readme: boolean }
       assert.equal(seenThere.readme, true, 'it worked in a clone of the repo')
+      assert.equal((await readFile(marker, 'utf8')).trim(), 'ran', 'its setup ran in the clone, before the job')
       assert.match(seenThere.cwd, /run-[0-9a-f]{8}-card-/, 'in a worktree of the run’s own')
       // The machine said it was done: the run is over, and its token with it.
       await until(() => cloud.list().length === 0, 20_000)

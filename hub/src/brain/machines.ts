@@ -478,7 +478,7 @@ export class BrainMachines {
   }
 
   /** A run's container started on a host: the engine may pull the image first, so it's given a while. */
-  async startRun(id: string, launch: { id: string; image: string; cpus: number; memoryGb: number; env: Record<string, string> }) {
+  async startRun(id: string, launch: { id: string; image: string; cpus: number; memoryGb: number; env: Record<string, string>; cache?: string }) {
     const reply = await this.ask(id, { type: 'run.start', launch }, undefined, randomUUID(), 15 * 60_000)
     if (!reply.ok) throw new Refused(reply.error ?? `${this.nameOf(id)} didn’t start it.`)
     this.runsOn.get(id)?.add(launch.id)

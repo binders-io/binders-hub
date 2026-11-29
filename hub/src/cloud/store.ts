@@ -1,0 +1,168 @@
+import type { KV } from '../kv.ts'
+import { Refused } from '../hub.ts'
+import type { Sealer } from '../secrets.ts'
+import type { Backends, RunBackend } from './runs.ts'
+import { AzureSessions, CloudflareContainers, LambdaMicroVMs } from './sessions.ts'
+
+// The clouds a hub's admins set up from its Settings (Cloud runs), beside any its environment sets: each a backend for
+// cloud runs, kept in the hub's store with its secret sealed, checked when it's added, and usable at once.
+
+export type CloudKind = 'azure' | 'cloudflare' | 'aws'
+
+/** A cloud as it's kept and shown: everything but its secret. */
+export interface CloudConfig {
+  id: string
+  kind: CloudKind
+  name: string
+  /** Azure: the session pool's management endpoint. Cloudflare: the Worker's address. */
+  endpoint?: string
+  /** Azure: how the hub signs in, as its VM's own identity or a service principal. */
+  identity?: 'managed' | 'principal'
+  tenant?: string
+  clientId?: string
+  /** AWS: where, which MicroVM image and version, the role a MicroVM runs as, its way out, and its session port. */
+  region?: string
+  image?: string
+  version?: string
+  role?: string
+  connector?: string
+  port?: number
+  addedBy: string
+  addedAt: string
+}
+
+export interface CloudView extends CloudConfig {
+  ready: boolean
+  hasSecret: boolean
+}
+
+const listKey = 'cloud-clouds'
+const secretKey = (id: string) => `cloud-cloud-secret:${id}`
+const text = (value: unknown, most = 400) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, most) : undefined)
+const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'cloud'
+
+/** A cloud's backend from how it's kept, with its secret. */
+export function backendOf(config: CloudConfig, secret: string | undefined, fetchImpl?: typeof fetch): RunBackend {
+  if (config.kind === 'azure') {
+    const auth = config.identity === 'managed' ? { managed: true as const, ...(config.clientId ? { clientId: config.clientId } : {}) } : { tenant: config.tenant!, clientId: config.clientId!, secret: secret ?? '' }
+    return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  }
+  if (config.kind === 'cloudflare') return withId(new CloudflareContainers({ url: config.endpoint!, secret: secret ?? '', name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+}
+
+/** The backend under the id the store gave it, whatever the cloud would call itself. */
+function withId(backend: RunBackend, id: string): RunBackend {
+  Object.defineProperty(backend, 'id', { value: id })
+  return backend
+}
+
+/** A cloud as a hub admin asked for it, checked: its fields whole and of the right shape, or why not. */
+export function cloudFrom(input: Record<string, unknown>, by: string): { config: CloudConfig; secret?: string } {
+  const kind = input.kind
+  if (kind !== 'azure' && kind !== 'cloudflare' && kind !== 'aws') throw new Refused('Choose Azure Container Apps sessions, Cloudflare Containers or AWS Lambda MicroVMs.')
+  const name = text(input.name, 60) ?? (kind === 'azure' ? 'Azure' : kind === 'cloudflare' ? 'Cloudflare' : 'AWS')
+  const base = { id: `${kind}:${slug(name)}`, kind, name, addedBy: by, addedAt: new Date().toISOString() } as CloudConfig
+  const https = (value: unknown, what: string, host?: RegExp) => {
+    const url = text(value, 500)
+    let parsed: URL
+    try {
+      parsed = new URL(url ?? '')
+    } catch {
+      throw new Refused(`Give ${what}: an https address.`)
+    }
+    if (parsed.protocol !== 'https:' || (host && !host.test(parsed.hostname))) throw new Refused(`That isn’t ${what}.`)
+    return parsed.origin
+  }
+  const arn = (value: unknown, what: string, optional = false) => {
+    const found = text(value, 300)
+    if (!found && optional) return undefined
+    if (!found || !/^arn:aws[\w-]*:[\w-]+:[\w-]*:\d*:[\w:/.+=@-]+$/.test(found)) throw new Refused(`Give ${what}: an ARN.`)
+    return found
+  }
+  if (kind === 'azure') {
+    const endpoint = https(input.endpoint, 'the session pool’s management endpoint', /\.azurecontainerapps\.io$/)
+    if (input.identity === 'managed') return { config: { ...base, endpoint, identity: 'managed', ...(text(input.clientId, 80) ? { clientId: text(input.clientId, 80) } : {}) } }
+    const tenant = text(input.tenant, 80)
+    const clientId = text(input.clientId, 80)
+    const secret = text(input.secret, 400)
+    if (!tenant || !clientId || !secret) throw new Refused('A service principal needs its tenant, its client id and a secret: or have the hub sign in as its VM’s own identity.')
+    return { config: { ...base, endpoint, identity: 'principal', tenant, clientId }, secret }
+  }
+  if (kind === 'cloudflare') {
+    const endpoint = https(input.endpoint, 'your Worker’s address')
+    const secret = text(input.secret, 400)
+    if (!secret || secret.length < 16) throw new Refused('Give the secret your Worker holds (BINDERS_SECRET), sixteen characters at least.')
+    return { config: { ...base, endpoint }, secret }
+  }
+  const region = text(input.region, 30)
+  if (!region || !/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Refused('Give the AWS region its MicroVMs run in, such as eu-west-1.')
+  const port = Number(input.port)
+  return {
+    config: {
+      ...base, region, image: arn(input.image, 'the MicroVM image'), role: arn(input.role, 'the role its MicroVMs run as'),
+      ...(arn(input.connector, 'its network connector', true) ? { connector: arn(input.connector, 'its network connector', true) } : {}),
+      ...(text(input.version, 20) ? { version: text(input.version, 20) } : {}),
+      ...(Number.isInteger(port) && port > 0 && port < 65536 ? { port } : {}),
+    },
+  }
+}
+
+export class CloudStore {
+  private kv: KV
+  private sealer: Sealer
+  private backends: Backends
+  private clouds: CloudConfig[] = []
+  private fetchImpl?: typeof fetch
+
+  constructor(options: { kv: KV; sealer: Sealer; backends: Backends; fetch?: typeof fetch }) {
+    this.kv = options.kv
+    this.sealer = options.sealer
+    this.backends = options.backends
+    this.fetchImpl = options.fetch
+  }
+
+  private async secretOf(id: string) {
+    const sealed = await this.kv.get(secretKey(id)).catch(() => null)
+    if (!sealed) return undefined
+    try {
+      return this.sealer.open(sealed)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The clouds kept, each a backend again. */
+  async load() {
+    const kept = await this.kv.get(listKey).catch(() => null)
+    this.clouds = kept ? (JSON.parse(kept) as CloudConfig[]) : []
+    for (const config of this.clouds) this.backends.add(backendOf(config, await this.secretOf(config.id), this.fetchImpl))
+    return this
+  }
+
+  list(): CloudView[] {
+    return this.clouds.map((c) => ({ ...c, ready: this.backends.get(c.id)?.ready() ?? false, hasSecret: c.identity !== 'managed' && c.kind !== 'aws' }))
+  }
+
+  /** A cloud added: checked that the hub reaches it with what it was given, kept, and a backend at once. */
+  async add(by: string, input: Record<string, unknown>) {
+    const { config, secret } = cloudFrom(input, by)
+    if (this.clouds.some((c) => c.id === config.id) || this.backends.get(config.id)) throw new Refused(`There’s a ${config.name} already: give this one another name, or remove that one first.`)
+    const backend = backendOf(config, secret, this.fetchImpl)
+    const wrong = await (backend as RunBackend & { check?: () => Promise<string | undefined> }).check?.()
+    if (wrong) throw new Refused(wrong)
+    if (secret) await this.kv.set(secretKey(config.id), this.sealer.seal(secret))
+    this.clouds.push(config)
+    await this.kv.set(listKey, JSON.stringify(this.clouds))
+    this.backends.add(backend)
+    return config
+  }
+
+  async remove(id: string) {
+    if (!this.clouds.some((c) => c.id === id)) throw new Refused('No such cloud.')
+    this.clouds = this.clouds.filter((c) => c.id !== id)
+    await this.kv.set(listKey, JSON.stringify(this.clouds))
+    await this.kv.del(secretKey(id))
+    this.backends.remove(id)
+  }
+}
