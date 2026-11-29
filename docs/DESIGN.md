@@ -1025,8 +1025,8 @@ whether to do something on the board.
 ## Inference providers (building)
 
 Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The
-catalogue, the hub's jobs and each agent's model are built; a gateway that translates between Anthropic's and OpenAI's
-APIs follows them.
+catalogue, the hub's jobs, each agent's model and the gateway are built; translating between Anthropic's and OpenAI's
+APIs in the gateway follows them.
 
 - **The catalogue** (`hub/src/inference/catalogue.ts`, `shared/inference.ts`). Every provider of models: Anthropic and
   OpenAI by a key, Azure OpenAI or Foundry by its resource with its deployments typed in, any server that speaks
@@ -1054,6 +1054,15 @@ APIs follows them.
   run's tool reaches through the hub (named to its machine, its key kept on the hub); a cloud machine has no sign-in,
   so turning cloud runs on for Claude Code, Codex, OpenCode or Binders' own agent needs one. Until the hub translates,
   a tool is offered the models that speak its own API.
+- **The gateway** (`routes/cloudModel.ts`: `/api/model/{anthropic,openai}/v1/*`, `/api/cloud/model/*` the same for
+  runners before 0.24). Every agent's tool, anywhere, asks its models through the hub with a key that reaches models
+  and nothing else: a cloud run's (`bnr_`), the agent's own (`bnd_`), or a model key (`bnm_`, a day, made from the
+  agent's own token at `POST /api/model/token`), so no model key is ever on its machine. A request gets the catalogue
+  model it names, by id or by a name only one model has, else the agent's small model for a small job, else its own,
+  else the endpoint on its card; Local AI only holds. At most 16 of an agent's requests go at once; a quiet stream is
+  told the hub is there every 15 seconds and given up after five quiet minutes; the model's request stops when the tool
+  goes. What each request used (tokens in, out and read from a cache, read from the answer as it passes) is kept by
+  Binder, agent, model and day for 90 days (`inference/usage.ts`, `GET /api/inference/usage`).
 
 ## The hub as an iPhone's brain (phase 1, building)
 

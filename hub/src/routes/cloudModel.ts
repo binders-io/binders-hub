@@ -1,14 +1,20 @@
-import { Readable } from 'node:stream'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Space } from '../spaces.ts'
 import type { Agent } from '../../../shared/work.ts'
+import type { CatalogueModel } from '../../../shared/inference.ts'
+import { splitModelId } from '../../../shared/inference.ts'
+import { ModelUsage } from '../inference/usage.ts'
+import { log } from '../logger.ts'
 import type { Context } from './context.ts'
 
-// Models through the hub, for a cloud run's machine (docs/DESIGN.md, Cloud runs). Its agent tool is pointed at the hub,
-// with the run's token as its key: Claude Code at /api/cloud/model/anthropic (Anthropic's Messages API), OpenCode at
-// /api/cloud/model/openai/v1 (OpenAI's). The hub asks the model the agent was given, with the key it keeps sealed, or a
-// model server on one of your machines through that machine's link (mlx-serve on a Mac Studio, say), and sends back
-// what it says as it says it. No model key is on the machine, and the run's token reaches nothing past its run.
+// Models through the hub, for every agent anywhere (docs/DESIGN.md, Inference providers): its tool is pointed at the
+// hub, with a key that reaches models and nothing else, and the hub asks the model it names (any in the catalogue the
+// agent's Binder may use), else the agent's own, with the key the hub keeps sealed; or a model server on one of your
+// machines through that machine's link. What the model says goes back as it says it. No model key is ever on the
+// agent's machine. Claude Code at /api/model/anthropic (Anthropic's Messages API), OpenCode and Codex at
+// /api/model/openai/v1 (OpenAI's chat and Responses APIs); /api/cloud/model is the same, for runners before 0.24.
+//
+// Keys: a cloud run's (bnr_, while its run is on), an agent's own (bnd_), or a model key made from it (bnm_, a day).
 
 type Protocol = 'anthropic' | 'openai'
 const anthropicApi = 'https://api.anthropic.com'
@@ -18,55 +24,92 @@ const passedOn = ['anthropic-version', 'anthropic-beta', 'accept']
 const passedBack = ['content-type', 'request-id', 'x-request-id', 'retry-after', 'anthropic-ratelimit-requests-remaining', 'anthropic-ratelimit-tokens-remaining']
 /** The most one request carries: a long conversation, with pictures. */
 const bodyLimit = 64 * 1024 * 1024
+/** The most requests one agent has at the hub's models at once. */
+const mostAtOnce = 16
+/** How long a model may say nothing before the hub gives up on it. */
+const idleMs = 5 * 60_000
+/** How often a quiet stream is told the hub is still there, so a proxy in between doesn't close it. */
+const keepAliveMs = 15_000
+
+/** A model as the hub reaches it for a request: its name there, its key, its address, and how it's reached. */
+interface Target {
+  model?: string
+  /** Its catalogue id, for what it used: none for an endpoint given on the agent's card. */
+  id?: string
+  key?: string
+  base: string
+  reach: typeof fetch
+}
 
 export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
   const { spaces, auth, brainMachines, inference, brainSettings } = context
+  const usage = new ModelUsage(spaces.kv)
+  const inFlight = new Map<string, number>()
 
-  /** The run a key is for, while it's on, with its Binder and agent. Claude Code sends it as a bearer token or x-api-key. */
-  const runOf = async (request: FastifyRequest) => {
+  /**
+   * The agent a key is for, with its Binder, while the key is good: a run's while its run is on, an agent's own, or a
+   * model key while it lasts. Claude Code sends it as a bearer token or x-api-key.
+   */
+  const agentOf = async (request: FastifyRequest) => {
     const header = request.headers['x-api-key'] ?? /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? '')?.[1]
     const token = Array.isArray(header) ? header[0] : header
-    const known = await auth.agentFor(token)
-    if (!known?.run || !known.space) return undefined
+    const known = token?.startsWith('bnm_') ? await auth.modelTokenFor(token) : await auth.agentFor(token)
+    if (!known?.space) return undefined
     const space = await spaces.start(known.space)
     const agent = space?.hub.state.agents.find((a) => a.id === known.id && !a.revoked)
-    if (!space?.cloud?.run(known.run.id) || !agent) return undefined
+    if (!space || !agent) return undefined
+    const run = 'run' in known ? known.run : undefined
+    if (run && !space.cloud?.run(run.id)) return undefined
     return { space, agent }
   }
 
   /** An error as each protocol's tools read one. */
   const fail = (reply: FastifyReply, protocol: Protocol, status: number, message: string) => reply.code(status).send(protocol === 'anthropic'
-    ? { type: 'error', error: { type: status === 401 ? 'authentication_error' : status >= 500 ? 'api_error' : 'invalid_request_error', message } }
-    : { error: { message, type: status === 401 ? 'invalid_api_key' : 'invalid_request_error' } })
+    ? { type: 'error', error: { type: status === 401 ? 'authentication_error' : status === 429 ? 'rate_limit_error' : status >= 500 ? 'api_error' : 'invalid_request_error', message } }
+    : { error: { message, type: status === 401 ? 'invalid_api_key' : status === 429 ? 'rate_limit_exceeded' : 'invalid_request_error' } })
 
-  /**
-   * The agent's model from the hub's catalogue for a protocol (its small one for a tool's small jobs), with its key and
-   * how it's reached, or why it can't be. Until the hub translates, a tool reaches a model that speaks its own API.
-   */
-  const fromCatalogue = (space: Space, agent: Agent, protocol: Protocol, small: boolean) => {
-    const id = (small && agent.smallModel) || agent.model!
+  /** The catalogue's chat models the agent's Binder may use, within Local AI only. */
+  const usable = (space: Space): CatalogueModel[] => {
+    if (!inference) return []
+    const localOnly = !!brainSettings?.get().localOnly
+    return inference.list({ admin: false, binder: space.id }).models.filter((m) => m.jobs.includes('chat') && !m.hidden && (!localOnly || m.local))
+  }
+
+  /** A catalogue model as the hub reaches it for a protocol, or why it can't be. */
+  const reachOf = (space: Space, agent: Agent, id: string, protocol: Protocol): Target | string => {
     if (!inference) return 'This hub keeps no catalogue of models.'
     const found = inference.resolve(id, space.id)
     if (typeof found === 'string') return `${agent.name}’s model: ${found}`
-    if (brainSettings?.get().localOnly && !found.model.local) return `Local AI only is on, and ${agent.name}’s model, ${found.model.name}, runs outside the hub’s own network.`
+    if (brainSettings?.get().localOnly && !found.model.local) return `Local AI only is on, and ${found.model.name} runs outside the hub’s own network.`
     const speaks = found.api === 'anthropic' ? 'anthropic' : 'openai'
     if (speaks !== protocol) return protocol === 'anthropic'
-      ? `${agent.name}’s model, ${found.model.name}, speaks OpenAI’s API, which Claude Code doesn’t: give it a Claude model, or have it run OpenCode or Binders’ own agent.`
-      : `${agent.name}’s model, ${found.model.name}, is asked in Anthropic’s API, which its tool doesn’t speak: give it one that speaks OpenAI’s.`
+      ? `${found.model.name} speaks OpenAI’s API, which Claude Code doesn’t: name a Claude model, or have the agent run OpenCode or Binders’ own agent.`
+      : `${found.model.name} is asked in Anthropic’s API, which this tool doesn’t speak: name one that speaks OpenAI’s.`
     let reach: typeof fetch = fetch
     if (found.machine) {
-      if (!brainMachines?.get(found.machine)) return `The machine ${agent.name}’s model is on isn’t on this hub any more.`
+      if (!brainMachines?.get(found.machine)) return `The machine ${found.model.name} is on isn’t on this hub any more.`
       reach = brainMachines.fetchVia(found.machine)
     }
     const base = protocol === 'anthropic' ? (found.baseURL ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : found.baseURL!.replace(/\/+$/, '')
-    return { model: found.model.name, key: found.apiKey, base, reach }
+    return { model: found.model.name, id, key: found.apiKey, base, reach }
   }
 
-  /** Where the agent's model is for a protocol, with its key and how it's reached, or why it can't be. */
-  const modelFor = async (space: Space, agent: Agent, protocol: Protocol, small = false) => {
-    if (agent.model) return fromCatalogue(space, agent, protocol, small)
+  /**
+   * Which model a request gets: the catalogue model it names by id, else the one model of that name the Binder may use,
+   * else the agent's small one for a tool's small jobs (Claude Code's Haiku), else the agent's own, else the endpoint on
+   * its card. A tool's subagents name models of their own; the hub honours any it has.
+   */
+  const targetFor = async (space: Space, agent: Agent, protocol: Protocol, named: string): Promise<Target | string> => {
+    const models = usable(space)
+    const fits = (m: CatalogueModel) => (m.api === 'anthropic') === (protocol === 'anthropic')
+    if (named && splitModelId(named) && models.some((m) => m.id === named)) return reachOf(space, agent, named, protocol)
+    const byName = models.filter((m) => m.name === named && fits(m))
+    if (named && byName.length === 1) return reachOf(space, agent, byName[0]!.id, protocol)
+    const small = !!agent.smallModel && /haiku|small|mini\b/i.test(named)
+    if (small) return reachOf(space, agent, agent.smallModel!, protocol)
+    if (agent.model) return reachOf(space, agent, agent.model, protocol)
     const endpoint = agent.endpoint
-    if (!endpoint || endpoint.kind === 'brain') return `${agent.name}’s cloud runs ask the model it was given, and it has none of its own: give it one on its card (Claude by Anthropic’s API, or a server that speaks OpenAI’s).`
+    if (!endpoint || endpoint.kind === 'brain') return `${agent.name} has no model from the hub: give it one on its card (Its model → From the hub), or name one the hub has.`
     if (protocol === 'anthropic' && endpoint.kind !== 'anthropic') return `${agent.name}’s model speaks OpenAI’s API, which Claude Code doesn’t: give it a Claude model, or have it run OpenCode or Binders’ own agent.`
     if (protocol === 'openai' && endpoint.kind !== 'openai') return `${agent.name}’s model is Claude, by Anthropic’s API: Claude Code speaks it, and OpenCode needs a server that speaks OpenAI’s.`
     if (protocol === 'openai' && !endpoint.baseUrl) return `${agent.name}’s model has no address.`
@@ -79,19 +122,23 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     return { model: endpoint.model, key: await space.endpoints?.keyFor(agent.id), base, reach }
   }
 
-  /** One request to the agent's model, passed on as asked, and its answer passed back as it comes. */
+  /**
+   * One request to the model, passed on as asked, and its answer passed back as it comes: a quiet stream told the hub is
+   * there every 15 seconds, given up after five quiet minutes, and the model's request stopped when the tool goes. What
+   * it used is counted for the agent, by model and day.
+   */
   const forward = (protocol: Protocol, path: string) => async (request: FastifyRequest, reply: FastifyReply) => {
-    const found = await runOf(request)
-    if (!found) return fail(reply, protocol, 401, 'This hub has no run on for that key.')
-    const body0 = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? (request.body as Record<string, unknown>) : {}
-    // A tool's small jobs (Claude Code's Haiku, or the small model named), on the agent's small model when it has one.
-    const named = typeof body0.model === 'string' ? body0.model : ''
-    const small = !!found.agent.smallModel && (named === found.agent.smallModel || /haiku|small|mini\b/i.test(named))
-    const to = await modelFor(found.space, found.agent, protocol, small)
-    if (typeof to === 'string') return fail(reply, protocol, 422, to)
+    const found = await agentOf(request)
+    if (!found) return fail(reply, protocol, 401, 'This hub has no agent, or no run on, for that key.')
     const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? { ...(request.body as Record<string, unknown>) } : {}
-    // The run's agent was given one model: it's the one asked, whatever the tool named.
+    const named = typeof body.model === 'string' ? body.model : ''
+    const to = await targetFor(found.space, found.agent, protocol, named)
+    if (typeof to === 'string') return fail(reply, protocol, 422, to)
+    const busy = inFlight.get(found.agent.id) ?? 0
+    if (busy >= mostAtOnce) return fail(reply, protocol, 429, `${found.agent.name} has ${mostAtOnce} requests at the hub’s models already: wait for one to finish.`)
     if (to.model && 'model' in body) body.model = to.model
+    // OpenAI's chat API says what a streamed answer used only when asked.
+    if (protocol === 'openai' && path === '/chat/completions' && body.stream === true) body.stream_options = { ...(body.stream_options as object | undefined), include_usage: true }
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     for (const name of passedOn) {
       const value = request.headers[name]
@@ -101,35 +148,108 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
       headers['anthropic-version'] ??= '2023-06-01'
       if (to.key) headers['x-api-key'] = to.key
     } else if (to.key) headers.authorization = `Bearer ${to.key}`
+
+    inFlight.set(found.agent.id, busy + 1)
+    const stop = new AbortController()
+    let idle: ReturnType<typeof setTimeout> | undefined
+    const quiet = () => {
+      clearTimeout(idle)
+      idle = setTimeout(() => stop.abort(new Error('the model said nothing for five minutes')), idleMs)
+    }
+    // The tool gone: the model's request stops too, rather than run on for no one.
+    const gone = () => {
+      if (!reply.raw.writableEnded) stop.abort(new Error('the tool went away'))
+    }
+    reply.raw.once('close', gone)
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      clearTimeout(idle)
+      reply.raw.off('close', gone)
+      inFlight.set(found.agent.id, Math.max(0, (inFlight.get(found.agent.id) ?? 1) - 1))
+    }
+    quiet()
     let answer: Response
     try {
-      answer = await to.reach(`${to.base}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20 * 60_000) })
+      answer = await to.reach(`${to.base}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: stop.signal })
     } catch (error) {
+      release()
       return fail(reply, protocol, 502, `${found.agent.name}’s model wasn’t reached: ${error instanceof Error ? error.message : String(error)}`)
     }
-    reply.code(answer.status)
+    const out: Record<string, string> = {}
     for (const name of passedBack) {
       const value = answer.headers.get(name)
-      if (value) reply.header(name, value)
+      if (value) out[name] = value
     }
-    if (!answer.body) return reply.send()
-    return reply.send(Readable.fromWeb(answer.body as never))
+    const counted = usage.counter(found.space.id, found.agent.id, to.id ?? to.model ?? 'its own')
+    if (!answer.body) {
+      release()
+      return reply.code(answer.status).headers(out).send()
+    }
+    // Passed on as it comes, by hand: so a quiet stream can be told the hub is there between its events.
+    reply.hijack()
+    reply.raw.writeHead(answer.status, out)
+    const stream = (out['content-type'] ?? '').includes('event-stream')
+    let atEventEnd = true
+    const alive = stream ? setInterval(() => {
+      if (atEventEnd && !reply.raw.writableEnded) reply.raw.write(': the hub is waiting for the model\n\n')
+    }, keepAliveMs) : undefined
+    const reader = answer.body.getReader()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        quiet()
+        counted.saw(value)
+        atEventEnd = value.length >= 2 && value[value.length - 1] === 10 && value[value.length - 2] === 10
+        if (!reply.raw.write(value)) await new Promise<void>((resolve) => reply.raw.once('drain', () => resolve()))
+      }
+    } catch (error) {
+      log.info({ agent: found.agent.id, why: error instanceof Error ? error.message : String(error) }, 'A model’s answer through the hub stopped early')
+    } finally {
+      clearInterval(alive)
+      release()
+      reply.raw.end()
+      if (answer.ok) void counted.done().catch(() => undefined)
+    }
   }
 
-  /** The one model the agent has, for a tool that asks which there are (Claude Code's and the runner's check first). */
+  /**
+   * The models a tool may name: the agent's own first (its name, as its tool is told it), then every one the Binder may
+   * use that speaks the tool's API, by id. A tool asks before it starts (Claude Code's check, and the runner's).
+   */
   const models = (protocol: Protocol) => async (request: FastifyRequest, reply: FastifyReply) => {
-    const found = await runOf(request)
-    if (!found) return fail(reply, protocol, 401, 'This hub has no run on for that key.')
-    const id = found.agent.model ? found.agent.model.slice(found.agent.model.indexOf('/') + 1) : found.agent.endpoint?.model ?? 'default'
+    const found = await agentOf(request)
+    if (!found) return fail(reply, protocol, 401, 'This hub has no agent, or no run on, for that key.')
+    const own = found.agent.model ? found.agent.model.slice(found.agent.model.indexOf('/') + 1) : found.agent.endpoint?.model
+    const ids = [...new Set([...(own ? [own] : []), ...usable(found.space).filter((m) => (m.api === 'anthropic') === (protocol === 'anthropic')).map((m) => m.id)])]
+    if (!ids.length) ids.push('default')
     return protocol === 'anthropic'
-      ? { data: [{ type: 'model', id, display_name: id, created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: id, last_id: id }
-      : { object: 'list', data: [{ id, object: 'model', owned_by: 'binders' }] }
+      ? { data: ids.map((id) => ({ type: 'model', id, display_name: id, created_at: '2026-01-01T00:00:00Z' })), has_more: false, first_id: ids[0], last_id: ids.at(-1) }
+      : { object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: 'binders' })) }
   }
 
-  app.get('/api/cloud/model/anthropic/v1/models', models('anthropic'))
-  app.post('/api/cloud/model/anthropic/v1/messages', { bodyLimit }, forward('anthropic', '/v1/messages'))
-  app.post('/api/cloud/model/anthropic/v1/messages/count_tokens', { bodyLimit }, forward('anthropic', '/v1/messages/count_tokens'))
-  app.get('/api/cloud/model/openai/v1/models', models('openai'))
-  app.post('/api/cloud/model/openai/v1/chat/completions', { bodyLimit }, forward('openai', '/chat/completions'))
-  app.post('/api/cloud/model/openai/v1/responses', { bodyLimit }, forward('openai', '/responses'))
+  /**
+   * A model key for an agent's tools, made with the agent's own token: what its runner gives the tools it starts, in
+   * place of the token itself, which reaches everything the agent may do.
+   */
+  app.post('/api/model/token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const token = /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? '')?.[1]
+    const known = token?.startsWith('bnd_') ? await auth.agentFor(token) : undefined
+    const space = known?.space ? await spaces.start(known.space) : undefined
+    const agent = space?.hub.state.agents.find((a) => a.id === known!.id && !a.revoked)
+    if (!known?.space || !agent) return reply.code(401).send({ error: 'Only an agent’s own token makes a model key.' })
+    const made = await auth.issueModelToken(agent.id, known.space)
+    return { ...made, anthropic: '/api/model/anthropic', openai: '/api/model/openai/v1' }
+  })
+
+  for (const prefix of ['/api/model', '/api/cloud/model']) {
+    app.get(`${prefix}/anthropic/v1/models`, models('anthropic'))
+    app.post(`${prefix}/anthropic/v1/messages`, { bodyLimit }, forward('anthropic', '/v1/messages'))
+    app.post(`${prefix}/anthropic/v1/messages/count_tokens`, { bodyLimit }, forward('anthropic', '/v1/messages/count_tokens'))
+    app.get(`${prefix}/openai/v1/models`, models('openai'))
+    app.post(`${prefix}/openai/v1/chat/completions`, { bodyLimit }, forward('openai', '/chat/completions'))
+    app.post(`${prefix}/openai/v1/responses`, { bodyLimit }, forward('openai', '/responses'))
+  }
 }

@@ -168,14 +168,14 @@ describe('an agent’s model from the hub’s catalogue', () => {
       await small.text()
       assert.equal(set.models.seen.at(-1)!.body.model, 'claude-small')
       const listed = await (await fetch(`${set.url}/api/cloud/model/anthropic/v1/models`, { headers: { 'x-api-key': token } })).json() as { data: { id: string }[] }
-      assert.deepEqual(listed.data.map((m) => m.id), ['claude-main'])
+      assert.deepEqual(listed.data.map((m) => m.id), ['claude-main', 'lab/claude-main', 'lab/claude-small'], 'its own first, then every one its tool may name')
       // The machine is told which API its tool speaks to the hub, and the model's name.
       const given = set.hub.state.agents.find((a) => a.id === 'a1')!
       assert.deepEqual(runModelOf(given, set.inference, 'test'), { protocol: 'anthropic', name: 'claude-main' })
       assert.deepEqual(runModelOf({ ...given, model: undefined, endpoint: { kind: 'openai', model: 'gpt', baseUrl: 'https://x.example/v1', takes: { cards: true, chats: false, debriefs: false, challenges: false } } }, set.inference, 'test'), { protocol: 'openai', name: 'gpt' })
       const wrong = await ask('x', '/api/cloud/model/openai/v1/chat/completions')
       assert.equal(wrong.status, 422)
-      assert.match(((await wrong.json()) as { error: { message: string } }).error.message, /claude-main, is asked in Anthropic’s API/)
+      assert.match(((await wrong.json()) as { error: { message: string } }).error.message, /claude-main is asked in Anthropic’s API/)
     } finally {
       await set.close()
     }

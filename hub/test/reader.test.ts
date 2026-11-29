@@ -322,6 +322,10 @@ const notAPersonsRequest = [
   // A cloud run's machine says it's done, and asks its model, with its run's token: no person is signed in.
   'POST /api/cloud/run/end', 'PUT /api/cloud/run/session', 'POST /api/cloud/model/anthropic/v1/messages', 'POST /api/cloud/model/anthropic/v1/messages/count_tokens',
   'POST /api/cloud/model/openai/v1/chat/completions', 'POST /api/cloud/model/openai/v1/responses',
+  // Every agent's tool asks its models through the hub with a model key or its agent's token, and its runner makes that
+  // model key with its agent's token: no person is signed in.
+  'POST /api/model/token', 'POST /api/model/anthropic/v1/messages', 'POST /api/model/anthropic/v1/messages/count_tokens',
+  'POST /api/model/openai/v1/chat/completions', 'POST /api/model/openai/v1/responses',
   // A cloud's setup script, in its own shell, says how it's going with its one-time code.
   'POST /api/cloud/setup/:code/report',
 ]

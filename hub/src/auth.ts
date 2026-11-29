@@ -515,6 +515,26 @@ export class Auth {
     return token
   }
 
+  /**
+   * A key for an agent's tools that reaches models through the hub and nothing else (bnm_): made from the agent's own
+   * token, for a day at most, so a tool that leaks it leaks no more than models for a day. Several may be on at once
+   * (one for each of its machines). Shown once: only its hash is kept.
+   */
+  async issueModelToken(agentId: string, space: string, seconds = 24 * 3600) {
+    const token = `bnm_${randomBytes(32).toString('base64url')}`
+    await this.kv.set(`model-token:${sha(token)}`, JSON.stringify({ agent: agentId, space }), seconds)
+    return { token, expiresAt: new Date(Date.now() + seconds * 1000).toISOString() }
+  }
+
+  /** The agent a model key is for, and its Binder, while it lasts. */
+  async modelTokenFor(token: string | undefined): Promise<{ id: string; space: string } | undefined> {
+    if (!token?.startsWith('bnm_')) return undefined
+    const value = await this.kv.get(`model-token:${sha(token)}`)
+    if (!value) return undefined
+    const kept = JSON.parse(value) as { agent: string; space: string }
+    return { id: kept.agent, space: kept.space }
+  }
+
   /** A run's token stops working: the run ended, or was stopped. */
   async revokeRun(run: string) {
     const hash = await this.kv.get(`run-token-of:${run}`)

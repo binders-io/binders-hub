@@ -125,7 +125,8 @@ export async function firstSpaceIn(kv: KV) {
 }
 
 export class Spaces {
-  private kv: KV
+  /** The hub's own store, which each Binder's is kept in apart: for what spans Binders (the hub's model usage). */
+  readonly kv: KV
   private make: (id: string, info: SpaceInfo) => Promise<Space>
   /** Every Binder the hub has made, those taken off it too: their addresses stay taken. */
   private infos: SpaceInfo[] = []
