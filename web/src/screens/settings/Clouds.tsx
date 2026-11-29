@@ -3,7 +3,8 @@ import { Bot, Check, Cloud, ExternalLink, Laptop, LoaderCircle, Server, Trash2, 
 import { call } from '../../data/api'
 import { attempt } from '../../components/Toast'
 import { ConfirmButton } from '../../components/ConfirmButton'
-import { Row, Rows, Section, Status } from '../../kit'
+import { Dialog, Field, Row, Rows, Section, Status } from '../../kit'
+import { CloudMonth, CloudNow } from '../../components/CloudUsage'
 import { CopyButton } from './shared'
 import { useStore } from '../../data/store'
 import { CloudDialog } from '../../components/CloudRuns'
@@ -17,7 +18,8 @@ import { isModelAgent } from '../../components/modelAgent'
 // network, which they can't reach), or its machines the hub, at its address.
 
 interface BackendView { id: string; kind: string; label: string; ready: boolean }
-interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; addedBy: string; ready: boolean }
+interface Rates { perCpuHour?: number; perGiBHour?: number; perRunStart?: number; idlePerHour?: number }
+interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; rates?: Rates; addedBy: string; ready: boolean }
 type Reach = 'hub' | 'machine'
 interface Dialed { id: string; name: string; addresses: string[]; port: number; open: boolean }
 interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string; privateHubUrl?: { azure?: string; aws?: string } }
@@ -39,6 +41,7 @@ export function Clouds() {
   const [problem, setProblem] = useState<string>()
   const [open, setOpen] = useState<Kind>()
   const [dialed, setDialed] = useState<Dialed[]>([])
+  const [pricing, setPricing] = useState<CloudView>()
 
   const load = () => Promise.all([
     call<{ clouds?: CloudView[]; backends?: BackendView[] }>('GET', '/api/cloud/clouds').then((got) => {
@@ -60,7 +63,7 @@ export function Clouds() {
             const cloud = clouds.find((c) => c.id === b.id)
             return (
               <Row key={b.id} icon={kindIcon(b.kind)} title={b.label} meta={`${kindWords[b.kind] ?? b.kind}${cloud?.reach === 'hub' ? ' · the hub reaches its machines' : ''}${cloud ? ` · connected by @${cloud.addedBy}` : ''}`} status={<Status tone={b.ready ? 'ok' : 'waiting'}>{b.ready ? 'Ready' : 'Not now'}</Status>}
-                trailing={cloud ? <ConfirmButton className="icon-button" question="Remove it? Press again" label={`Remove ${cloud.name}`} onConfirm={() => void attempt(async () => { await call('DELETE', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}`); await load() })}><Trash2 size={14} /></ConfirmButton> : 'none'} />
+                trailing={cloud ? <span className="cloud-row-actions"><button type="button" className="button small" onClick={() => setPricing(cloud)}>Prices</button><ConfirmButton className="icon-button" question="Remove it? Press again" label={`Remove ${cloud.name}`} onConfirm={() => void attempt(async () => { await call('DELETE', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}`); await load() })}><Trash2 size={14} /></ConfirmButton></span> : 'none'} />
             )
           })}
           {backends && !backends.length && <Row icon={<Cloud size={16} />} title="Nowhere yet" meta="Connect a cloud or a machine of yours below." trailing="none" />}
@@ -74,6 +77,12 @@ export function Clouds() {
           </Rows>
         )}
       </Section>
+
+      {pricing && <PricesDialog cloud={pricing} onClose={() => setPricing(undefined)} onSaved={() => { setPricing(undefined); void load() }} />}
+
+      <CloudNow />
+
+      <CloudMonth />
 
       <CloudAgents backends={backends ?? []} />
 
@@ -91,6 +100,31 @@ export function Clouds() {
         {open === 'machine' && <MachineSetup backends={backends ?? []} onLinked={() => void load()} />}
       </Section>
     </>
+  )
+}
+
+/** A cloud's own prices (a discount, another region), or its list prices where they're left empty. */
+function PricesDialog({ cloud, onClose, onSaved }: { cloud: CloudView; onClose: () => void; onSaved: () => void }) {
+  const fields: [keyof Rates, string, string][] = [
+    ['perCpuHour', 'A core, an hour', 'US dollars'],
+    ['perGiBHour', 'A GB of memory, an hour', 'US dollars'],
+    ['perRunStart', 'Each run’s start', 'Where the cloud charges one'],
+    ['idlePerHour', 'An hour with nothing running', 'What it keeps ready between runs'],
+  ]
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(([k]) => [k, cloud.rates?.[k] === undefined ? '' : String(cloud.rates[k])])))
+  const save = () => void attempt(async () => {
+    await call('PATCH', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}/rates`, values)
+    onSaved()
+  })
+  return (
+    <Dialog title={`${cloud.name}: prices`} onClose={onClose} footer={<><button type="button" className="button" onClick={onClose}>Cancel</button><button type="button" className="button primary" onClick={save}>Save</button></>}>
+      <p className="faint">Its runs’ cost is estimated at these. Leave one empty for the cloud’s list price.</p>
+      {fields.map(([key, label, hint]) => (
+        <Field key={key} label={label} hint={hint}>
+          <input inputMode="decimal" value={values[key]} placeholder="List price" onChange={(e) => setValues({ ...values, [key]: e.target.value })} />
+        </Field>
+      ))}
+    </Dialog>
   )
 }
 
@@ -258,7 +292,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
         </select>
       </label>
       <ReachChoice value={reach} onChange={(next) => { setReach(next); setLine(undefined) }} hubUrl={hubUrl} disabled={!!line && setup?.state !== 'failed'} address={address} onAddress={setAddress}
-        hubWords={kind === 'azure' ? 'A session pool: for a hub they can’t reach, such as one on a private network. Azure keeps one session of it ready.' : undefined}
+        hubWords={kind === 'azure' ? 'A session pool, for a hub they can’t reach. Costly: Azure keeps a 16-core node running for its ready session, about $37 a day even with nothing to do.' : undefined}
         machineWords={kind === 'azure' ? 'A Container Apps job: nothing runs between jobs. On a network peered with the hub’s, when the hub is on Azure (it checks the hub’s firewall lets them in).' : 'From the hub’s own VPC, when the hub is on EC2 (it gives them a security group the hub’s may let in).'} />
       {!line ? (
         <button type="button" className="button primary" onClick={begin} disabled={!region}><ExternalLink size={14} aria-hidden="true" /> Open {name}</button>
@@ -276,7 +310,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
           {(!setup || setup.state === 'waiting') && <PasteBack code={line.code} />}
         </>
       )}
-      <p className="faint">{kind === 'azure' ? `It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: ${reach === 'machine' ? 'a network peered with the hub’s, a Container Apps environment in it and a job of binders-machine' : 'a Container Apps environment and a session pool of binders-machine'}.` : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
+      <p className="faint">{kind === 'azure' ? `It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: ${reach === 'machine' ? 'a network peered with the hub’s, a Container Apps environment in it and a job of binders-machine' : 'a Container Apps environment and a session pool of binders-machine, which keeps a 16-core node running (about $1.55 an hour)'}.` : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
     </div>
   )
 }

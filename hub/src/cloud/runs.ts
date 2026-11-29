@@ -5,9 +5,10 @@ import type { KV } from '../kv.ts'
 import { log } from '../logger.ts'
 import { mayMakeWork } from '../mcp.ts'
 import type { RelayChannel, Relays } from './relay.ts'
+import type { Pricing } from './cost.ts'
 import { jobKey, nextJob, type Found } from '../work/jobs.ts'
 import type { Entry } from '../../../shared/state.ts'
-import { cloudLongest, cloudMost, defaultRunner, type Agent, type CloudSize, type RunView } from '../../../shared/work.ts'
+import { cloudLongest, cloudMost, cloudSizes, defaultRunner, type Agent, type CloudSize, type RunView } from '../../../shared/work.ts'
 
 // Cloud runs (docs/DESIGN.md): an agent's work on machines that exist only while they work. For each agent set to work
 // in the cloud, the hub picks its next job as a runner would be given it (nextJob), starts a machine for that job alone
@@ -53,7 +54,53 @@ export interface RunBackend {
   hubUrl?: string
   /** The way to a run's machine for the relay's channel, when the hub reaches it. */
   channel?(ref: string, key: string): Promise<RelayChannel>
+  /** What a run of a size gets here, for its cost: the size's own (cloudSizes), unless the cloud gives its own. */
+  resources?(size: CloudSize): { cpus: number; memoryGb: number }
+  /** Which list prices its runs are at (cost.ts). */
+  pricing?: Pricing
 }
+
+/** A run as it's kept once it's over: for what ran, how long, how it ended, and what it cost. */
+export interface RunRecord {
+  id: string
+  binder: string
+  agent: string
+  agentName?: string
+  job: string
+  title?: string
+  backend: string
+  kind: RunBackend['kind']
+  pricing?: Pricing
+  size: CloudSize
+  cpus: number
+  memoryGb: number
+  startedAt: string
+  bootedAt?: string
+  endedAt: string
+  /** Its job done, its machine failing or ending before it, or stopped by the hub (its time up, or never booted). */
+  outcome: 'done' | 'failed' | 'stopped'
+  why?: string
+  minutes: number
+}
+
+/** The cores and memory a run of a size gets on a backend. */
+export const resourcesOf = (backend: RunBackend | undefined, size: CloudSize) => backend?.resources?.(size) ?? { cpus: cloudSizes[size].cpus, memoryGb: cloudSizes[size].memoryGb }
+/** The month a time falls in, as history is kept by. */
+export const monthOf = (at: string | number) => new Date(at).toISOString().slice(0, 7)
+const historyKey = (binder: string, month: string) => `cloud-run-history:${binder}:${month}`
+
+/** A Binder's runs kept from `from` to `to` (months, yyyy-mm), oldest first. */
+export async function readHistory(kv: KV, binder: string, from: string, to: string): Promise<RunRecord[]> {
+  const out: RunRecord[] = []
+  for (let at = new Date(`${from}-01T00:00:00Z`); monthOf(at.getTime()) <= to && out.length < 50_000; at.setUTCMonth(at.getUTCMonth() + 1)) {
+    const kept = await kv.get(historyKey(binder, monthOf(at.getTime()))).catch(() => null)
+    if (kept) out.push(...(JSON.parse(kept) as RunRecord[]))
+  }
+  return out
+}
+/** The most runs a month keeps, and how long it's kept (13 months). */
+const historyMost = 5_000
+const historyDays = 400
 
 /** Where a cloud agent's machines may run, as people see it (GET /api/cloud). */
 export interface BackendView {
@@ -118,6 +165,10 @@ export interface Run {
   until: string
   /** The relay's key, when the hub reaches its machine: the channel's opened with it. Never shown. */
   relay?: string
+  /** When its machine booted and asked for its job. */
+  bootedAt?: string
+  /** Its agent's name, as it was when it started. */
+  agentName?: string
 }
 
 /** How long a machine has to boot and ask for its job before it's taken for one that won't. */
@@ -142,6 +193,8 @@ export interface CloudRunsOptions {
   hubUrl: string
   /** The channels the hub keeps to machines it reaches (a backend whose reach is `hub`). */
   relays?: Relays
+  /** Where runs are kept once they're over: the hub's own store, so its admins see every Binder's (the Binder's, unsaid). */
+  historyKv?: KV
   /** The machine image a backend starts, with the runner in it. */
   image?: string
   /** Cards an agent was just turned away from (actions.barred). */
@@ -257,7 +310,7 @@ export class CloudRuns {
     const now = this.now()
     const settings = agent.cloud!
     const minutes = Math.min(cloudLongest, Math.max(5, settings.minutes ?? (agent.runner?.timeoutMinutes ?? defaultRunner.timeoutMinutes) + 10))
-    const run: Run = { id: `run-${randomUUID().slice(0, 8)}`, agentId: agent.id, job: jobKey(found), title: titleOf(found).slice(0, 200), backend: backend.id, size: settings.size ?? 'medium', state: 'launching', since: new Date(now).toISOString(), until: new Date(now + minutes * 60_000).toISOString() }
+    const run: Run = { id: `run-${randomUUID().slice(0, 8)}`, agentId: agent.id, agentName: agent.name, job: jobKey(found), title: titleOf(found).slice(0, 200), backend: backend.id, size: settings.size ?? 'medium', state: 'launching', since: new Date(now).toISOString(), until: new Date(now + minutes * 60_000).toISOString() }
     this.runs.set(run.id, run)
     this.publish()
     const token = await this.o.auth.issueRunToken(agent.id, this.o.space, run.id, run.job, minutes * 60)
@@ -296,7 +349,7 @@ export class CloudRuns {
     if (!backend) return this.end(run, 'its backend isn’t on this hub any more', true)
     const stop = async (why: string) => {
       if (run.ref) await backend.stop(run.ref).catch((err: Error) => log.warn({ run: run.id, why: err.message }, 'A cloud run’s machine didn’t stop'))
-      await this.end(run, why, true)
+      await this.end(run, why, true, true)
     }
     if (Date.parse(run.until) <= now) return stop('its time ran out')
     if (run.state === 'booting' && now - Date.parse(run.since) > bootMinutes * 60_000) return stop(`its machine didn’t start within ${bootMinutes} minutes`)
@@ -311,9 +364,10 @@ export class CloudRuns {
    * A run over: its token ends, a card its machine left working goes back on the board, and a job it didn't do waits a
    * while before another machine is started for it, so one that can't start doesn't start machine after machine.
    */
-  private async end(run: Run, why?: string, failed = false) {
+  private async end(run: Run, why?: string, failed = false, stopped = false) {
     if (!this.runs.delete(run.id)) return
     this.o.relays?.drop(run.id)
+    await this.keep(run, stopped ? 'stopped' : failed ? 'failed' : 'done', why)
     await this.o.auth.revokeRun(run.id).catch(() => undefined)
     const card = this.o.hub.state.cards.find((c) => c.id === run.job)
     const leftWorking = !!card && card.stage === 'working' && card.agentId === run.agentId
@@ -338,6 +392,31 @@ export class CloudRuns {
     await this.o.kv.set(runsKey, JSON.stringify([...this.runs.values()])).catch(() => undefined)
   }
 
+  /** A run kept once it's over, in its month's history: what ran, where, how long, how it ended. */
+  private async keep(run: Run, outcome: RunRecord['outcome'], why?: string) {
+    const endedAt = new Date(this.now()).toISOString()
+    const backend = this.o.backends.get(run.backend)
+    const record: RunRecord = {
+      id: run.id, binder: this.o.space, agent: run.agentId, ...(run.agentName ? { agentName: run.agentName } : {}), job: run.job, ...(run.title ? { title: run.title } : {}),
+      backend: run.backend, kind: backend?.kind ?? (run.backend.split(':')[0] as RunBackend['kind']), ...(backend?.pricing ? { pricing: backend.pricing } : {}), size: run.size, ...resourcesOf(backend, run.size),
+      startedAt: run.since, ...(run.bootedAt ? { bootedAt: run.bootedAt } : {}), endedAt, outcome, ...(why ? { why: why.slice(0, 300) } : {}),
+      minutes: Math.max(0, Math.round(((Date.parse(endedAt) - Date.parse(run.since)) / 60_000) * 100) / 100),
+    }
+    const kv = this.o.historyKv ?? this.o.kv
+    const key = historyKey(this.o.space, monthOf(endedAt))
+    try {
+      const kept = JSON.parse((await kv.get(key)) ?? '[]') as RunRecord[]
+      await kv.set(key, JSON.stringify([...kept, record].slice(-historyMost)), historyDays * 86_400)
+    } catch (error) {
+      log.warn({ run: run.id, why: (error as Error).message }, 'A cloud run’s record wasn’t kept')
+    }
+  }
+
+  /** This Binder's runs kept from `from` to `to` (months, yyyy-mm), oldest first. */
+  history(from: string, to: string): Promise<RunRecord[]> {
+    return readHistory(this.o.historyKv ?? this.o.kv, this.o.space, from, to)
+  }
+
   /** Each agent's runs, live with its presence. */
   private publish() {
     const by = new Map<string, RunView[]>()
@@ -358,6 +437,7 @@ export class CloudRuns {
     const run = this.runs.get(id)
     if (!run || run.state === 'running') return
     run.state = 'running'
+    run.bootedAt = new Date(this.now()).toISOString()
     this.publish()
     void this.save()
   }

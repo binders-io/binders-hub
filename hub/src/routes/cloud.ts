@@ -3,7 +3,8 @@ import { machineClones } from '../sandbox.ts'
 import { Refused } from '../hub.ts'
 import { awsRegions, azureRegions, type SetupKind } from '../cloud/setup.ts'
 import { accountsOf, deployCloudflare, tokenPage } from '../cloud/cloudflare.ts'
-import { defaultImage } from '../cloud/runs.ts'
+import { defaultImage, monthOf, resourcesOf, type RunBackend, type RunRecord } from '../cloud/runs.ts'
+import { idleCost, ratesFor, runCost, type Pricing } from '../cloud/cost.ts'
 import type { Context } from './context.ts'
 
 // Cloud runs (hub/src/cloud): what people see of them, and what a run's machine asks, with its run's token (bnr_).
@@ -17,6 +18,64 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   // Where this hub can start machines, and the Binder's runs now.
   app.get('/api/cloud', act(async (request) => ({ backends: backends?.list(sp(request).id) ?? [], runs: sp(request).cloud?.list() ?? [] })))
 
+  // What cloud runs are doing and have cost (cloud/cost.ts): every Binder's for the hub's admins, the Binder's own for
+  // its members. Estimates at each cloud's prices, its own where an admin gave them.
+  const byKind: Record<RunBackend['kind'], Pricing> = { azure: 'azure-jobs', aws: 'aws', cloudflare: 'cloudflare', host: 'host', local: 'local', fake: 'fake' }
+  const ratesOfRun = (backend: string, kind: RunBackend['kind'], pricing?: Pricing) => ratesFor(pricing ?? backends?.get(backend)?.pricing ?? byKind[kind], clouds?.ratesOf(backend))
+  const binderName = (id: string) => spaces.info(id)?.name ?? id
+  const label = (id: string) => backends?.get(id)?.label ?? id
+  app.get('/api/cloud/now', act(async (request) => {
+    const all = isAdmin(login(request))
+    const now = Date.now()
+    const places = all ? spaces.all() : [sp(request)]
+    const runs = places.flatMap((space) => (space.cloud?.list() ?? []).map((run) => {
+      const backend = backends?.get(run.backend)
+      const minutes = Math.max(0, (now - Date.parse(run.since)) / 60_000)
+      const got = resourcesOf(backend, run.size)
+      return {
+        id: run.id, binder: space.id, binderName: binderName(space.id), agent: run.agentId, agentName: run.agentName ?? space.hub.state.agents.find((a) => a.id === run.agentId)?.name ?? run.agentId,
+        job: run.job, title: run.title, backend: run.backend, backendLabel: label(run.backend), size: run.size, ...got, state: run.state, since: run.since, until: run.until,
+        minutes: Math.round(minutes * 10) / 10, cost: runCost({ ...got, minutes }, ratesOfRun(run.backend, backend?.kind ?? 'fake', backend?.pricing)),
+      }
+    }))
+    return { runs, all }
+  }))
+  app.get('/api/cloud/usage', act(async (request) => {
+    const query = request.query as { month?: string; all?: string }
+    const month = /^\d{4}-\d{2}$/.test(query.month ?? '') ? query.month! : monthOf(Date.now())
+    const all = query.all === '1' && isAdmin(login(request))
+    const binders = all ? spaces.list().map((s) => s.id) : [sp(request).id]
+    const records: (RunRecord & { cost: number })[] = []
+    for (const binder of binders) {
+      for (const record of (await clouds?.history(binder, month, month)) ?? []) records.push({ ...record, cost: runCost(record, ratesOfRun(record.backend, record.kind, record.pricing)) })
+    }
+    const sum = (list: typeof records) => ({ runs: list.length, minutes: Math.round(list.reduce((n, r) => n + r.minutes, 0) * 10) / 10, cost: Math.round(list.reduce((n, r) => n + r.cost, 0) * 100) / 100, failed: list.filter((r) => r.outcome !== 'done').length })
+    const group = <K extends string>(key: (r: RunRecord) => K, name: (k: K, r: RunRecord) => string) => {
+      const by = new Map<K, typeof records>()
+      for (const r of records) by.set(key(r), [...(by.get(key(r)) ?? []), r])
+      return [...by.entries()].map(([id, list]) => ({ id, name: name(id, list[0]!), ...sum(list) })).sort((a, b) => b.cost - a.cost || b.minutes - a.minutes)
+    }
+    // What a cloud costs with nothing running (a session pool's ready node), from the month's start or its setup to now.
+    const start = Date.parse(`${month}-01T00:00:00Z`)
+    const end = Math.min(Date.now(), new Date(start).setUTCMonth(new Date(start).getUTCMonth() + 1))
+    const idle = all || isAdmin(login(request)) ? (backends?.list() ?? []).flatMap((b) => {
+      const rates = ratesOfRun(b.id, b.kind, backends?.get(b.id)?.pricing)
+      if (!rates.idlePerHour) return []
+      const from = Math.max(start, Date.parse(clouds?.addedAt(b.id) ?? `${month}-01T00:00:00Z`))
+      const hours = Math.max(0, (end - from) / 3_600_000)
+      return [{ backend: b.id, label: b.label, perHour: rates.idlePerHour, hours: Math.round(hours * 10) / 10, cost: idleCost(rates, hours) }]
+    }) : []
+    return {
+      month, all,
+      totals: { ...sum(records), idle: Math.round(idle.reduce((n, i) => n + i.cost, 0) * 100) / 100 },
+      byBackend: group((r) => r.backend, (id) => label(id)),
+      byAgent: group((r) => `${r.binder}/${r.agent}`, (_id, r) => r.agentName ?? r.agent),
+      byBinder: group((r) => r.binder, (id) => binderName(id)),
+      idle,
+      recent: records.slice(-50).reverse().map((r) => ({ ...r, binderName: binderName(r.binder), backendLabel: label(r.backend) })),
+    }
+  }))
+
   // The hub's admins': every backend on the hub, the clouds set up here, and adding or removing one.
   const admin = (request: FastifyRequest, what: string) => {
     if (!clouds) throw new Refused('This hub keeps no clouds of its own.')
@@ -25,6 +84,7 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   }
   app.get('/api/cloud/clouds', act(async (request) => ({ clouds: admin(request, 'see its clouds').list(), backends: backends?.list() ?? [] })))
   app.post('/api/cloud/clouds', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, act(async (request) => ({ cloud: await admin(request, 'set up a cloud').add(login(request), (request.body ?? {}) as Record<string, unknown>) })))
+  app.patch('/api/cloud/clouds/:id/rates', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, act(async (request) => ({ cloud: await admin(request, 'set a cloud’s prices').setRates(decodeURIComponent((request.params as { id: string }).id), (request.body ?? {}) as Record<string, unknown>) })))
   app.delete('/api/cloud/clouds/:id', act(async (request) => {
     await admin(request, 'remove a cloud').remove(decodeURIComponent((request.params as { id: string }).id))
     return { ok: true }

@@ -18,6 +18,11 @@ Cloud Shell is in; `BINDERS_SUBSCRIPTION` names one without asking). Then it:
 By default the hub reaches each session through the pool (the relay, `cloud/README.md`), so a hub on a private network
 needs nothing opened to Azure.
 
+**What it costs.** Session pools of custom containers are billed on Azure's Dedicated plan, by whole E16 nodes
+(16 vCPU, 128 GiB, about $1.55 an hour in East US at list price), and a pool keeps at least one for its ready session:
+about $37 a day with nothing running. Settings → Cloud runners shows it under This month. A Container Apps job
+(**They reach the hub**) runs nothing between runs.
+
 **They reach the hub** sets up a Container Apps job instead, which runs nothing between runs: a network peered with the
 hub's VM's (or the subnet in `BINDERS_SUBNET`), the hub's firewall checked for that range on its port (the rule printed,
 and added only if you say so), an environment in that subnet, a manual job of binders-machine (8 hours at most, no

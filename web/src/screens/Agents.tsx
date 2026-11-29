@@ -1,6 +1,6 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { Bot, Check, ChevronRight, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, Clock, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import type { Agent, Provider } from '../data/model'
 import { isListening, isOnline, useStore, runnerPlaces, runnersOf } from '../data/store'
 import { agentRepos, asksOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
@@ -24,6 +24,7 @@ import { RepoInput } from '../components/RepoInput'
 import { runnerState } from '../components/runnerState'
 import { ScheduleList } from '../components/Schedules'
 import { CloudDialog, CloudRunList } from '../components/CloudRuns'
+import { dollars, duration, type Usage } from '../components/CloudUsage'
 import { SettingsLink } from '../components/SettingsLink'
 import { Dialog, EmptyState, Field, Guided, MenuButton, More, PageHeader, Section, type GuidedOption, type GuidedStep, type MenuItem } from '../kit'
 import { useMayChangeBinder, useMayManageBinder } from './settings/access'
@@ -77,6 +78,12 @@ export function Agents() {
   // Where an agent's cloud runs run, being set.
   const [cloudOf, setCloudOf] = useState<string>()
   const cloudAgent = state.agents.find((a) => a.id === cloudOf && !a.revoked)
+  // Each agent's cloud runs this month, for its card: its time and their cost, estimated.
+  const [usage, setUsage] = useState<Usage>()
+  useEffect(() => {
+    void call<Usage>('GET', '/api/cloud/usage').then((got) => { if (Array.isArray(got?.byAgent)) setUsage(got) }, () => undefined)
+  }, [])
+  const monthOf = (agent: Agent) => usage?.byAgent.find((t) => t.id.endsWith(`/${agent.id}`))
   const foundModel = state.agents.find((a) => a.id === editingModel && !a.revoked)
   const editingModelAgent = foundModel && isModelAgent(foundModel) ? foundModel : undefined
   const machineModelAgent = state.agents.find((a) => a.id === modelOf && !a.revoked && !isModelAgent(a))
@@ -107,6 +114,7 @@ export function Agents() {
                 onRevoke={() => void attempt(() => store.revokeAgent(agent.id))}
                 onStart={() => setStarting(agent)}
                 onCloud={() => setCloudOf(agent.id)}
+                month={monthOf(agent)}
               />
             ))}
           </div>
@@ -187,7 +195,7 @@ function standing(agent: Agent, holding: number, asks: number): { words: string;
  * with what, and its repos). The rest is under Details, and in its edit dialog. Its actions are named; the rare ones
  * (restarting its runner, a new token, its model, revoking it) are in its menu.
  */
-function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud }: { agent: Agent; onEdit: () => void; onModel: () => void; onToken: () => void; onRevoke: () => void; onStart: () => void; onCloud: () => void }) {
+function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud, month }: { agent: Agent; onEdit: () => void; onModel: () => void; onToken: () => void; onRevoke: () => void; onStart: () => void; onCloud: () => void; month?: { runs: number; minutes: number; cost: number } }) {
   const { state } = useStore()
   const may = useMayChangeBinder()
   const manager = useMayManageBinder()
@@ -325,6 +333,13 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
               : agent.repos.length ? repos : <span className="faint">Any repo</span>}
           </dd>
         </div>
+        {/* Its cloud runs this month: their time and cost, estimated (Settings → Cloud runners has the rest). */}
+        {month && month.runs > 0 && (
+          <div>
+            <dt><Clock size={14} aria-hidden="true" /><span className="sr-only">This month</span></dt>
+            <dd className="agent-month">This month in the cloud: {duration(month.minutes)} · about {dollars(month.cost)} · {month.runs} {month.runs === 1 ? 'run' : 'runs'}</dd>
+          </div>
+        )}
       </dl>
 
       {!hosted && (

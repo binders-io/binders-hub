@@ -7,6 +7,7 @@ import type { Backends, RunBackend, RunLaunch } from './runs.ts'
 
 export class HostBackend implements RunBackend {
   readonly kind = 'host' as const
+  readonly pricing = 'host' as const
   private machines: BrainMachines
   private machineId: string
   private allowed: (binder: string, machine: MachineView) => boolean

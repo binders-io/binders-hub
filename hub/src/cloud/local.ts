@@ -15,6 +15,7 @@ const passed = ['PATH', 'HOME', 'LANG', 'TMPDIR', 'HTTPS_PROXY', 'HTTP_PROXY', '
 export class LocalBackend implements RunBackend {
   readonly id = 'local'
   readonly kind = 'local' as const
+  readonly pricing = 'local' as const
   readonly label = 'This hub’s own machine'
   private root: string
   private runner: string

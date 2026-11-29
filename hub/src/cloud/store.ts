@@ -1,9 +1,10 @@
 import type { KV } from '../kv.ts'
 import { Refused } from '../hub.ts'
 import type { Sealer } from '../secrets.ts'
-import type { Backends, RunBackend } from './runs.ts'
+import { readHistory, type Backends, type RunBackend } from './runs.ts'
 import { AzureSessions, CloudflareContainers, LambdaMicroVMs } from './sessions.ts'
 import { AzureJobs } from './jobs.ts'
+import { ratesFrom, type Rates } from './cost.ts'
 
 // The clouds a hub's admins set up from its Settings (Cloud runs), beside any its environment sets: each a backend for
 // cloud runs, kept in the hub's store with its secret sealed, checked when it's added, and usable at once.
@@ -37,6 +38,8 @@ export interface CloudConfig {
    * or the hub reaches them, and they reach it back through the relay (`hub`).
    */
   reach?: 'machine' | 'hub'
+  /** Its prices, where an admin gave its own (a discount, another region): the list prices otherwise (cost.ts). */
+  rates?: Rates
   addedBy: string
   addedAt: string
 }
@@ -200,6 +203,37 @@ export class CloudStore {
     await this.kv.set(listKey, JSON.stringify(this.clouds))
     this.backends.add(backend)
     return config
+  }
+
+  /** A cloud's own prices, or back to the list prices (none given). */
+  async setRates(id: string, input: Record<string, unknown>) {
+    const config = this.clouds.find((c) => c.id === id)
+    if (!config) throw new Refused('That cloud was set up by the hub’s environment, or isn’t on this hub: its prices are the list prices.')
+    let rates: Rates
+    try {
+      rates = ratesFrom(input)
+    } catch (error) {
+      throw new Refused((error as Error).message)
+    }
+    if (Object.keys(rates).length) config.rates = rates
+    else delete config.rates
+    await this.kv.set(listKey, JSON.stringify(this.clouds))
+    return config
+  }
+
+  /** A Binder's runs kept from `from` to `to` (months), from the hub's store, where cloud runs keep them. */
+  history(binder: string, from: string, to: string) {
+    return readHistory(this.kv, binder, from, to)
+  }
+
+  /** When a cloud was set up here, for what it costs with nothing running since. */
+  addedAt(id: string) {
+    return this.clouds.find((c) => c.id === id)?.addedAt
+  }
+
+  /** The prices an admin gave a cloud, if any. */
+  ratesOf(id: string): Rates | undefined {
+    return this.clouds.find((c) => c.id === id)?.rates
   }
 
   async remove(id: string) {

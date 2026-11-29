@@ -34,3 +34,9 @@
 .cloud-paste input { width: 100%; }
 .cloud-address { margin-top: 4px; }
 .cloud-address input { max-width: 420px; }
+
+/* Cloud runners' telemetry: the month's totals, its tables side by side where there's room, a cloud's own prices. */
+.cloud-month input { max-width: 200px; }
+.cloud-totals { margin: 8px 0; font-size: 14px; }
+.cloud-totals-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.cloud-row-actions { display: inline-flex; align-items: center; gap: 6px; }

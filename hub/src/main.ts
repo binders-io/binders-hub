@@ -328,7 +328,7 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, jira })
   modelAgents.start()
   // Its agents' cloud runs: a machine for each job, on the hub's backends, gone when the job is (hub/src/cloud).
-  const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, relays: cloudRelays, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
+  const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, relays: cloudRelays, historyKv: kv, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
   void cloud.start().catch((error: unknown) => console.warn(`${id}: cloud runs didn’t start: ${(error as Error).message}`))
   const running: Space = {
     id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, first: firstAnswers, endpoints: modelAgents, cloud,

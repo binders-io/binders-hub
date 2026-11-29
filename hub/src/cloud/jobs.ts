@@ -24,6 +24,7 @@ interface Execution {
 
 export class AzureJobs implements RunBackend {
   readonly kind = 'azure' as const
+  readonly pricing = 'azure-jobs' as const
   readonly reach = 'machine' as const
   readonly id: string
   readonly label: string
@@ -49,6 +50,12 @@ export class AzureJobs implements RunBackend {
 
   ready() {
     return true
+  }
+
+  /** What a run of a size gets: within the Consumption profile's limits. */
+  resources(size: CloudSize) {
+    const got = sizes[size] ?? sizes.medium
+    return { cpus: got.cpu, memoryGb: Number.parseFloat(got.memory) }
   }
 
   private async arm(path: string, init: RequestInit = {}) {

@@ -138,6 +138,7 @@ export class AzureToken {
  */
 export class AzureSessions extends SessionBackend {
   readonly kind = 'azure' as const
+  readonly pricing = 'azure-sessions' as const
   readonly id: string
   readonly label: string
   private endpoint: string
@@ -145,6 +146,11 @@ export class AzureSessions extends SessionBackend {
 
   // The pool's way in isn't said to pass WebSockets or held answers through to a session: plain POSTs it is.
   protected relayKind: RelayChannel['kind'] = 'exchange'
+
+  /** Every session gets the pool's size, whatever the run asked (its setup makes 2 cores, 4 GiB). */
+  resources() {
+    return { cpus: 2, memoryGb: 4 }
+  }
 
   constructor(options: { name?: string; endpoint: string; auth: AzureAuth; reach?: Reach; fetch?: typeof fetch }) {
     super(options.fetch, options.reach)
@@ -193,6 +199,7 @@ export class AzureSessions extends SessionBackend {
  */
 export class CloudflareContainers extends SessionBackend {
   readonly kind = 'cloudflare' as const
+  readonly pricing = 'cloudflare' as const
   readonly id: string
   readonly label: string
   private url: string
@@ -209,6 +216,11 @@ export class CloudflareContainers extends SessionBackend {
 
   protected async way(ref: string): Promise<Way> {
     return { url: (path) => `${this.url}${path}?run=${encodeURIComponent(ref)}`, headers: async () => ({ authorization: `Bearer ${this.secret}` }) }
+  }
+
+  /** Every container is the application's instance type (standard-4: 4 vCPUs, 12 GiB), whatever the run asked. */
+  resources() {
+    return { cpus: 4, memoryGb: 12 }
   }
 
   /** Whether the Worker takes the hub's secret: it turns a run's id that can't be one away after the secret, never before. */
@@ -243,6 +255,7 @@ export type AwsSend = (command: RunMicrovmCommand | TerminateMicrovmCommand | Cr
  */
 export class LambdaMicroVMs extends SessionBackend {
   readonly kind = 'aws' as const
+  readonly pricing = 'aws' as const
   readonly id: string
   readonly label: string
   private image: string
@@ -270,6 +283,11 @@ export class LambdaMicroVMs extends SessionBackend {
     }
     this.id = `aws:${options.name ?? options.region}`
     this.label = `AWS Lambda MicroVMs (${options.name ?? options.region})`
+  }
+
+  /** A MicroVM of its image: 4 GB (its setup's minimum), 2 vCPUs at Lambda's 2 GB a vCPU. */
+  resources() {
+    return { cpus: 2, memoryGb: 4 }
   }
 
   /** Whether the hub reaches the MicroVM image with the keys it has. */

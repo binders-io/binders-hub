@@ -10,6 +10,10 @@ somewhere for them to run from **Settings → Cloud runners → Connect**, in on
 | **Cloudflare** | click **Create the token** (its permissions ticked), paste it | copies binders-machine into your Cloudflare registry, deploys its Worker, makes its container application, turns on its address, and connects |
 | **A machine of yours** | click **Make the line**, run it on the machine | the machine links and hosts each job in a container (`binders host`) |
 
+What runs cost: Settings → Cloud runners shows what's running now, each month's runs, their time and estimated cost by
+cloud, agent and Binder, and each run with how it ended, at each cloud's list prices or the ones you give it (Prices).
+Mind Azure's session pools: they keep a 16-core node running between runs (`cloud/azure/README.md`).
+
 Each line is good for an hour and for one setup, and safe to paste again if it stops partway: it carries on. The line
 is the whole script (gzipped, in base64; **See what it runs** shows it), so the shell needs nothing from the hub to run
 it. A shell that can't reach the hub ends with one more line, `binders-setup:…`, to paste back on the page: what it

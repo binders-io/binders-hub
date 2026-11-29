@@ -809,6 +809,17 @@ Built so far:
   MicroVMs in the hub's VPC with a group of their own. Tested against stand-ins of Azure's resource manager, `az` and
   `aws`; not yet run live.
 
+- **What cloud runs did and cost** (`hub/src/cloud/cost.ts`; `GET /api/cloud/now`, `/api/cloud/usage`,
+  `PATCH /api/cloud/clouds/:id/rates`): each run is kept when it ends (`RunRecord`: its agent, job, cloud, the cores and
+  memory it got there (`RunBackend.resources`), when it started, booted and ended, how it ended (done, failed, stopped
+  by the hub) and why, its minutes), in the hub's own store by Binder and month (13 months). Costs are estimated at each
+  cloud's list prices (`listRates`, with their date and source: Azure Container Apps Consumption for Jobs, its Dedicated
+  plan's E16 node for a session pool's ready session, Container Instances, Lambda MicroVMs with their snapshot read at
+  each start, Cloudflare Containers) or the prices a hub admin gives a cloud. Settings → Cloud runners shows what's
+  running now (every Binder's, for the hub's admins), the month's totals by cloud, agent and Binder, what a cloud costs
+  kept ready between runs, and each run with how it ended; an agent's card shows its month. At Azure's list prices, a
+  session pool's ready session keeps a 16-core node running: about $37 a day idle.
+
 Cloud runs are built. What's left: running the private-network routes, AWS and Cloudflare against live accounts.
 
 ## Binders' own agent, for work that needs code (built)
