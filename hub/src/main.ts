@@ -29,6 +29,7 @@ import { OptionsStore, optionsFromEnv } from './options.ts'
 import { Sandboxes } from './sandbox.ts'
 import { Relays } from './cloud/relay.ts'
 import { DialedMachines } from './brain/dialed.ts'
+import { Inference } from './inference/catalogue.ts'
 import { Backends, CloudRuns, defaultImage } from './cloud/runs.ts'
 import { LocalBackend } from './cloud/local.ts'
 import { syncHosts } from './cloud/host.ts'
@@ -390,7 +391,9 @@ const sandboxes = new Sandboxes({ url: env.BINDERS_SANDBOX_URL, secret: env.BIND
 // request say so (see server.ts).
 // Machines of yours the hub dials (binders host --listen), each kept and dialed again.
 const dialedMachines = await new DialedMachines({ kv, sealer, relays: cloudRelays }).load()
-const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends, clouds: cloudStore, setups: cloudSetups, dialed: dialedMachines }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
+// The hub's inference catalogue: every provider of models it has, its machines' among them.
+const inference = await new Inference({ kv, sealer, machines: () => brainMachines.list() }).load()
+const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends, clouds: cloudStore, setups: cloudSetups, dialed: dialedMachines, inference }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
 await app.listen({ port, host })
 console.log(`Binders hub listening on http://${host}:${port}; starting its Binders.`)
 

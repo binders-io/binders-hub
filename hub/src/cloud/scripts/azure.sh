@@ -16,7 +16,7 @@ REGION='__REGION__'
 IMAGE='__IMAGE__'
 # The hub's own managed identity, when it runs on Azure: given the role, and no secret is made.
 HUB_PRINCIPAL='__PRINCIPAL__'
-# Who reaches whom: the hub its machines (hub: a session pool, the hub opening the relay through it), or they the hub
+# Who reaches whom: the hub its machines (hub: Container Instances, the hub opening the relay to each), or they the hub
 # (machine: a Container Apps job, nothing running between runs, at HUB_ADDRESS, from a network peered with the hub's
 # VM's when HUB_VM says which, or from BINDERS_SUBNET). The hub's public key, to seal a paste-back.
 REACH='__REACH__'

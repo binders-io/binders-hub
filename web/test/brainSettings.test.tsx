@@ -80,7 +80,7 @@ describe('Settings → Inference providers', () => {
   it('shows anyone but an admin the same rows, saying what’s in use, with nothing to press or switch', async () => {
     brainHub(false)
     expect(await screen.findByText('Only the hub’s admins can change these.')).toBeTruthy()
-    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByRole('table', { name: 'Your machines' })).toBeNull()
     expect(screen.getByText('gpt-oss on DGX Spark')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Change it/ })).toBeNull()
     expect(screen.getAllByRole('switch').every((s) => (s as HTMLInputElement).disabled)).toBe(true)

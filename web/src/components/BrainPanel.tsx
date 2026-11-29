@@ -7,6 +7,7 @@ import { href } from '../route'
 import { ConfirmButton } from './ConfirmButton'
 import { Segmented, SettingNote, Switch } from './HubOptionsPanel'
 import { DataTable, Dialog, EmptyState, Guided, More, Row, Rows, Section, Skeleton, Status, type Column, type Tone } from '../kit'
+import { InferenceProviders } from './InferenceProviders'
 
 // The hub's brain: the model that sums up what phones and Macs capture and answers questions from the binders, the
 // embeddings that find passages by what they mean, the transcription model that writes down what phones send as audio,
@@ -379,7 +380,8 @@ const jobs: { job: Job; title: string; icon: ReactNode; detail: string; none: st
   { job: 'speech', title: 'Reading answers out', icon: <Volume2 size={16} />, detail: 'Optional. Reads the hub’s answers out on phones.', none: 'None: answers aren’t read out' },
 ]
 
-export function BrainPanel() {
+/** `manager`: you're one of this Binder's owners or admins, who add its own providers. */
+export function BrainPanel({ manager = false }: { manager?: boolean }) {
   const [brain, setBrain] = useState<BrainView>()
   const [failed, setFailed] = useState(false)
   const [admin, setAdmin] = useState(false)
@@ -744,6 +746,8 @@ export function BrainPanel() {
             empty={<EmptyState compact icon={<Server size={18} />} title="No machines yet" line="Add a Mac or a GPU box: the hub finds what it serves and uses the best of it for each job." />} />
         </Section>
       )}
+
+      <InferenceProviders admin={admin} manager={manager} />
 
       <Section title="Models" lead="What the hub uses for each job."
         more={<><p>The hub chooses from your machines, the best of what they serve for each job, until you choose one yourself.</p><p>A gateway to cloud models on one of them is yours to choose from: the hub never picks one itself.</p><p>Local AI only refuses Claude, a gateway’s cloud models and any address outside the hub’s own network, so nothing said or written leaves your machines.</p></>}>

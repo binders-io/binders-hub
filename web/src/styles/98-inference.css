@@ -1,0 +1,16 @@
+/* Settings → Inference providers: the providers, a provider's models, and the model picker (InferenceProviders.tsx). */
+.provider-deployment { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-8); margin-bottom: var(--space-8); }
+.provider-actions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin: var(--space-12) 0; }
+.provider-add-model { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: var(--space-8); }
+.model-picker { display: grid; gap: var(--space-8); }
+.model-picker-search { display: flex; align-items: center; gap: var(--space-8); padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--text-3); }
+.model-picker-search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 0; }
+.model-picker ul { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.model-picker li { display: grid; gap: 2px; padding: var(--space-8) 10px; border-bottom: 1px solid var(--line); font-size: var(--font-13); overflow-wrap: anywhere; }
+.model-picker li:last-child { border-bottom: 0; }
+.model-picker li.chosen { background: var(--focus-wash); }
+.model-picker li button { justify-self: start; border: 0; background: none; padding: 0; color: var(--text-1); font: inherit; text-align: left; cursor: pointer; }
+.model-picker li .faint { font-size: var(--font-12); }
+@media (max-width: 640px) {
+  .provider-add-model { grid-template-columns: 1fr; }
+}

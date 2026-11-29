@@ -44,6 +44,7 @@ export function Settings() {
   const here = route.screen === 'settings'
   // Sections only the hub's admins have are General to anyone else, once the hub has said who you are.
   const hubAdmin = !!state.me?.hubAdmin
+  const mayManage = state.me?.role === 'owner' || state.me?.role === 'admin'
   const barred = (id: string | undefined) => !!state.me && !hubAdmin && !!sections.find((s) => s.id === id)?.hubAdmin
   const named = here && isSection(route.id) ? route.id : undefined
   const wanted = barred(named) ? undefined : named
@@ -120,7 +121,7 @@ export function Settings() {
               {section.id === 'history' && <HistoryPart />}
               {section.id === 'access' && <HubOptionsPanel part="access" />}
               {section.id === 'hubbinders' && <HubBinders />}
-              {section.id === 'brain' && <BrainPanel />}
+              {section.id === 'brain' && <BrainPanel manager={mayManage} />}
               {section.id === 'agents' && <HubOptionsPanel part="agents" />}
               {section.id === 'clouds' && <Clouds />}
               {section.id === 'status' && <HubStatus />}

@@ -1,4 +1,6 @@
 import type { DialedMachines } from './brain/dialed.ts'
+import type { Inference } from './inference/catalogue.ts'
+import { inferenceRoutes } from './routes/inference.ts'
 import type { CloudSetups } from './cloud/setup.ts'
 import type { CloudStore } from './cloud/store.ts'
 import type { Backends } from './cloud/runs.ts'
@@ -80,7 +82,7 @@ declare module 'fastify' {
  * the one a request names with x-binders-space, or the first the person may open. Who may open which is the
  * Binder's members; the hub's admins make Binders and look after those that have no owner.
  */
-export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends; clouds?: CloudStore; setups?: CloudSetups; dialed?: DialedMachines }, options: ServerOptions) {
+export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends; clouds?: CloudStore; setups?: CloudSetups; dialed?: DialedMachines; inference?: Inference }, options: ServerOptions) {
   const context = makeContext(spaces, deps, options)
   const { auth, isAdmin, secure, signInSpace } = context
   // A Binder with no owner is looked after by the hub's admins: the Binders' roles ask who they are.
@@ -230,6 +232,7 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
   await personalRoutes(app, context)
   await machineRoutes(app, context)
   await cloudRoutes(app, context)
+  await inferenceRoutes(app, context)
   await cloudModelRoutes(app, context)
   await jiraRoutes(app, context)
   await tellRoutes(app, context)

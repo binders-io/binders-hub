@@ -1022,6 +1022,25 @@ whether to do something on the board.
   them, as with the hub's options. A hosted brain, for people without a hub of their own, would be this same hub run
   for them.
 
+## Inference providers (building)
+
+Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The first
+part, the catalogue, is built; the hub's jobs, an agent's model, and a gateway that translates between Anthropic's and
+OpenAI's APIs follow it.
+
+- **The catalogue** (`hub/src/inference/catalogue.ts`, `shared/inference.ts`). Every provider of models: Anthropic and
+  OpenAI by a key, Azure OpenAI or Foundry by its resource with its deployments typed in, any server that speaks
+  OpenAI's API by its address, and each model server or gateway on the hub's machines, found as they link rather than
+  added. Kept in the hub's store (`inference`), each key sealed and never shown. A model is `<provider>/<name>`, split at
+  the first slash, with what it's for (chat, finding by meaning, writing down audio, reading out) and, for chat, the API
+  it's asked in natively (Anthropic's, OpenAI's chat, or OpenAI's Responses).
+- **Whose it is.** The hub's admins add providers for every Binder. A Binder's owners and admins add its own, which no
+  other Binder sees or spends until a hub admin shares it. Addresses are shown to the hub's admins alone; an address on
+  the hub's own machine or network is theirs alone to give, as with an agent's model; a key never follows a changed
+  address to another host.
+- **Listing.** Anthropic's and OpenAI's `/models`, and any server's, list what they offer when a provider is added and
+  when asked again; Azure's deployments are typed in, since its list is of base models, not deployments.
+
 ## The hub as an iPhone's brain (phase 1, building)
 
 An iPhone chooses its brain: its Mac, or the hub. With the hub, it sends the very calls it sends a Mac over their link
