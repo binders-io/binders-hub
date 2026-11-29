@@ -11,7 +11,8 @@
 .tl-went-bar i { display: block; height: 100%; }
 .tl-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 
-.tl-board { position: relative; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); overflow: hidden; }
+/* The board scrolls on its own under its sticky time axis, filling what's left of the page (and at least 240px). */
+.tl-board { position: relative; flex: 1 1 auto; min-height: 240px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); }
 .tl-axis { display: flex; position: sticky; top: 0; z-index: 3; background: var(--panel); border-bottom: 1px solid var(--line); height: 34px; }
 .tl-side { flex: 0 0 var(--tl-side); min-width: 0; padding: 0 12px; display: flex; flex-direction: column; justify-content: center; }
 .tl-track { position: relative; flex: 1 1 auto; min-width: 0; }
@@ -59,7 +60,7 @@
 .tl-mark-sentBack { border-color: var(--red); }
 .tl-mark-asked { border-color: var(--amber); }
 .tl-steps { position: absolute; left: 0; right: 0; top: 32px; height: 2px; }
-.tl-steps i { position: absolute; width: 2px; height: 2px; background: var(--muted); border-radius: 1px; }
+.tl-steps i { position: absolute; width: 2px; height: 2px; background: var(--muted); border-radius: 1px; opacity: .45; }
 .tl-next { position: absolute; top: 12px; margin-left: 8px; font-size: 12px; white-space: nowrap; color: var(--muted); }
 .tl-next-shipping { color: var(--blue); }
 .tl-next-you { color: var(--amber); }

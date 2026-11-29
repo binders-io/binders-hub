@@ -134,6 +134,50 @@ export function merged(segments: Segment[], now: number, gap = 2 * 60_000): Segm
   return out.sort((a, b) => a.from - b.from || Number(!!a.forecast) - Number(!!b.forecast))
 }
 
+/** Which phase shows where a row's stretches overlap: what waits on a person first, then what's broken, then the work. */
+const railOrder: Phase[] = ['asking', 'failed', 'approval', 'working', 'checks', 'merging', 'deploying', 'live']
+
+/**
+ * A row's stretches as one rail with nothing on top of anything, for drawing: at each moment the phase that matters
+ * most (railOrder), pieces shorter than `least` folded into the piece before them (or after, at the start) unless it's
+ * where the card is now, and each piece said again with its length. Forecasts stay as they are, after it.
+ */
+export function onOneRail(segments: Segment[], now: number, least: number): Segment[] {
+  const done = segments.filter((s) => !s.forecast && s.to > s.from)
+  const cuts = [...new Set(done.flatMap((s) => [s.from, s.to]))].sort((a, b) => a - b)
+  let pieces: Segment[] = []
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const from = cuts[i]
+    const to = cuts[i + 1]
+    const over = done.filter((s) => s.from <= from && s.to >= to)
+    if (!over.length) continue
+    const top = over.reduce((a, b) => (railOrder.indexOf(b.phase) < railOrder.indexOf(a.phase) ? b : a))
+    const open = !!top.open && top.to === to
+    const last = pieces[pieces.length - 1]
+    if (last && last.phase === top.phase && last.to === from) Object.assign(last, { to, open })
+    else pieces.push({ phase: top.phase, from, to, open, label: top.label, ...(top.detail ? { detail: top.detail } : {}) })
+  }
+  // Fold what's too short to see into its neighbour, then join what that made the same.
+  const folded: Segment[] = []
+  for (const piece of pieces) {
+    const before = folded[folded.length - 1]
+    if (piece.to - piece.from < least && !piece.open && before && before.to === piece.from) before.to = piece.to
+    else if (before && before.to - before.from < least && !before.open && before.to === piece.from && folded.length === 1) Object.assign(before, { ...piece, from: before.from })
+    else folded.push({ ...piece })
+  }
+  pieces = []
+  for (const piece of folded) {
+    const last = pieces[pieces.length - 1]
+    if (last && last.phase === piece.phase && last.to === piece.from) Object.assign(last, { to: piece.to, open: piece.open })
+    else pieces.push(piece)
+  }
+  for (const piece of pieces) {
+    const words = joined[piece.phase]
+    if (words) piece.label = words(piece.from, piece.open ? now : piece.to, !!piece.open)
+  }
+  return [...pieces, ...segments.filter((s) => s.forecast)]
+}
+
 /** The environment a card's "deployed" line names ("On staging in v1.2"). */
 const deployedOn = (text: string) => /^On (.+?) in /.exec(text)?.[1]
 

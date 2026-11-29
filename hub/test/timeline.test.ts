@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import type { HubState } from '../../shared/state.ts'
-import { lengthWords, median, timelineOf } from '../../shared/timeline.ts'
+import { lengthWords, median, onOneRail, timelineOf, type Segment } from '../../shared/timeline.ts'
 import type { Card, ChangeSet, Environment, PullRequest } from '../../shared/work.ts'
 
 // The timeline: each card on its way to production as a row of stages, in the lane of where it is now, with forecasts
@@ -101,6 +101,26 @@ describe('the timeline', () => {
     assert.equal(working[0].label, 'Working 25m')
     assert.equal(working[1].label, 'Working 30m so far')
     assert.equal(row.markers.some((m) => m.kind === 'opened'), false, 'opened long before the window')
+  })
+
+  it('draws a row on one rail: what waits on a person over the work, the work over checks, specks folded away', () => {
+    const m = 60_000
+    const seg = (phase: Segment['phase'], from: number, to: number, open = false): Segment => ({ phase, from: now - from * m, to: now - to * m, open, label: phase })
+    const rail = onOneRail([
+      seg('working', 120, 30),
+      seg('checks', 100, 20),
+      seg('asking', 60, 0, true),
+      seg('working', 25, 24),
+      { phase: 'deploying', from: now, to: now + 10 * m, forecast: true, label: 'about 10m' },
+    ], now, 3 * m)
+    // working 120..60, asking 60..now (over the work and the checks); the 1-minute working speck sits under asking.
+    assert.deepEqual(rail.filter((s) => !s.forecast).map((s) => [s.phase, (now - s.from) / m, (now - s.to) / m, Boolean(s.open)]), [['working', 120, 60, false], ['asking', 60, 0, true]])
+    assert.equal(rail[0].label, 'Working 1h 00m')
+    assert.equal(rail[1].label, 'Waiting on you 1h 00m so far')
+    assert.equal(rail.at(-1)!.forecast, true)
+    // A speck of checks between two stretches of work folds into the first.
+    const specks = onOneRail([seg('working', 60, 31), seg('checks', 31, 30), seg('working', 30, 0, true)], now, 3 * m)
+    assert.deepEqual(specks.map((s) => [s.phase, (now - s.from) / m, (now - s.to) / m]), [['working', 60, 0]])
   })
 
   it('counts the middle of what came before, and says lengths as people do', () => {

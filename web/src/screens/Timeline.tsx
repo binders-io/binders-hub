@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { ChevronDown, ChevronRight, Globe, Minus, Plus, X } from 'lucide-react'
-import { lengthWords, timelineOf, type Lane, type Marker, type Phase, type Row, type Segment } from '../../../shared/timeline.ts'
+import { lengthWords, onOneRail, timelineOf, type Lane, type Marker, type Phase, type Row, type Segment } from '../../../shared/timeline.ts'
 import { useStore } from '../data/store'
 import { useUI } from '../ui'
 import { href } from '../route'
@@ -122,7 +122,8 @@ export function Timeline() {
           <div className="tl-axis">
             <div className="tl-side" />
             <div className="tl-track">
-              {ticks(start, end).map((tick) => <span key={tick} className="tl-tick" style={{ left: at(tick) }}>{clock(tick)}</span>)}
+              {/* No tick right next to now: its label would sit under now's. */}
+              {ticks(start, end).filter((tick) => Math.abs(tick - now) > (end - start) * 0.06).map((tick) => <span key={tick} className="tl-tick" style={{ left: at(tick) }}>{clock(tick)}</span>)}
               {timeline.deploys.map((d) => <span key={`${d.at}-${d.env}`} className="tl-deploy" style={{ left: at(d.at) }} title={`${d.version} on ${d.env} at ${clock(d.at)}`}><Globe size={11} aria-hidden="true" /></span>)}
               <span className="tl-now-label" style={{ left: at(now) }}>{clock(now)}</span>
             </div>
@@ -130,7 +131,7 @@ export function Timeline() {
           <div className="tl-lanes">
             <span className="tl-now" style={{ left: `calc(var(--tl-side) + (100% - var(--tl-side)) * ${(now - start) / (end - start)})` }} aria-hidden="true" />
             {timeline.lanes.map((lane) => (
-              <LaneView key={lane.id} lane={lane} now={now} at={at} folded={!!lane.folded && !open.has(lane.id)} picked={picked}
+              <LaneView key={lane.id} lane={lane} now={now} at={at} span={end - start} folded={!!lane.folded && !open.has(lane.id)} picked={picked}
                 onFold={() => setOpen((was) => { const next = new Set(was); if (next.has(lane.id)) next.delete(lane.id); else next.add(lane.id); return next })}
                 onPick={(id) => setPicked(id === picked ? undefined : id)} />
             ))}
@@ -143,7 +144,7 @@ export function Timeline() {
   )
 }
 
-function LaneView({ lane, now, at, folded, picked, onFold, onPick }: { lane: Lane; now: number; at: (ms: number) => string; folded: boolean; picked?: string; onFold: () => void; onPick: (id: string) => void }) {
+function LaneView({ lane, now, at, span, folded, picked, onFold, onPick }: { lane: Lane; now: number; at: (ms: number) => string; span: number; folded: boolean; picked?: string; onFold: () => void; onPick: (id: string) => void }) {
   return (
     <section className={`tl-lane tl-lane-${lane.id}`} aria-label={lane.title}>
       <button type="button" className="tl-lane-head" onClick={onFold} aria-expanded={!folded}>
@@ -151,13 +152,16 @@ function LaneView({ lane, now, at, folded, picked, onFold, onPick }: { lane: Lan
         <strong>{lane.title}</strong> <span className="tl-count">{lane.rows.length}</span>
         {lane.summary && <span className="tl-muted">{lane.summary}</span>}
       </button>
-      {!folded && lane.rows.map((row) => <RowView key={row.card.id} row={row} now={now} at={at} picked={row.card.id === picked} onPick={() => onPick(row.card.id)} />)}
+      {!folded && lane.rows.map((row) => <RowView key={row.card.id} row={row} now={now} at={at} span={span} picked={row.card.id === picked} onPick={() => onPick(row.card.id)} />)}
     </section>
   )
 }
 
-function RowView({ row, now, at, picked, onPick }: { row: Row; now: number; at: (ms: number) => string; picked: boolean; onPick: () => void }) {
+function RowView({ row, now, at, span, picked, onPick }: { row: Row; now: number; at: (ms: number) => string; span: number; picked: boolean; onPick: () => void }) {
   const last = Math.max(now, ...row.segments.map((s) => s.to))
+  // One rail, nothing drawn over anything: a piece under about 0.8% of the window folds into its neighbour, and words
+  // show only where there's room for them (about 7%).
+  const rail = useMemo(() => onOneRail(row.segments, now, span * 0.008), [row.segments, now, span])
   const pr = row.pulls[0]
   return (
     <div className={`tl-row${picked ? ' picked' : ''}`} onClick={onPick} role="button" tabIndex={0} aria-pressed={picked} onKeyDown={(e) => { if (e.key === 'Enter') onPick() }}>
@@ -169,7 +173,7 @@ function RowView({ row, now, at, picked, onPick }: { row: Row; now: number; at: 
         </span>
       </div>
       <div className="tl-track">
-        {row.segments.map((s, i) => <SegmentView key={i} segment={s} at={at} />)}
+        {rail.map((s, i) => <SegmentView key={i} segment={s} at={at} roomy={s.to - s.from >= span * 0.07} />)}
         {row.markers.map((m, i) => <MarkerView key={`m${i}`} marker={m} at={at} />)}
         <span className="tl-steps" aria-hidden="true">{row.steps.map((step, i) => <i key={i} style={{ left: at(step) }} />)}</span>
         {row.next && <span className={`tl-next tl-next-${row.lane}`} style={{ left: at(last) }}>{row.next}</span>}
@@ -178,11 +182,11 @@ function RowView({ row, now, at, picked, onPick }: { row: Row; now: number; at: 
   )
 }
 
-function SegmentView({ segment: s, at }: { segment: Segment; at: (ms: number) => string }) {
+function SegmentView({ segment: s, at, roomy }: { segment: Segment; at: (ms: number) => string; roomy: boolean }) {
   const left = at(s.from)
   const style: CSSProperties = { left, width: `calc(${at(s.to)} - ${left})` }
   const words = `${phaseWords[s.phase]}: ${s.label}${s.detail ? ` (${s.detail})` : ''}, ${clock(s.from)} to ${clock(s.to)}`
-  return <span className={`tl-seg tl-${s.phase}${s.open ? ' open' : ''}${s.forecast ? ' forecast' : ''}`} style={style} title={words}><span>{s.label}</span></span>
+  return <span className={`tl-seg tl-${s.phase}${s.open ? ' open' : ''}${s.forecast ? ' forecast' : ''}`} style={style} title={words}>{roomy && <span>{s.label}</span>}</span>
 }
 
 function MarkerView({ marker: m, at }: { marker: Marker; at: (ms: number) => string }) {
@@ -190,6 +194,8 @@ function MarkerView({ marker: m, at }: { marker: Marker; at: (ms: number) => str
 }
 
 function Panel({ row, now, onClose }: { row: Row; now: number; onClose: () => void }) {
+  // Its stages one after another, nothing under five minutes on its own.
+  const stages = onOneRail(row.segments, now, 5 * 60_000)
   const lines = (row.card.activity ?? []).filter((a) => a.kind !== 'step' && a.kind !== 'progress').slice(-6).reverse()
   return (
     <aside className="tl-panel" aria-label={`${row.card.title}: its way to production`}>
@@ -199,7 +205,7 @@ function Panel({ row, now, onClose }: { row: Row; now: number; onClose: () => vo
       </header>
       <p className="tl-muted">{row.next}{row.liveAt ? ` · about ${clock(row.liveAt)}` : ''}</p>
       <ol className="tl-stages">
-        {row.segments.map((s, i) => (
+        {stages.map((s, i) => (
           <li key={i} className={s.forecast ? 'forecast' : ''}>
             <i className={`tl-dot tl-${s.phase}`} aria-hidden="true" />
             <span>{phaseWords[s.phase]}</span>
