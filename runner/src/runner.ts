@@ -1108,9 +1108,11 @@ export class Runner {
 
   /**
    * Waits for work and does it until stopped: as many cards at once as the agent's settings say, each in a worktree of
-   * its own, and chats, debriefs and Challenges as they come. With `once`, one card and done.
+   * its own, and chats, debriefs and Challenges as they come. With `once`, one card and done; with 'job', the one job a
+   * cloud run's token is for, whatever its kind, and done (`binders-runner boot`).
    */
-  async start(once = false) {
+  async start(once: boolean | 'job' = false) {
+    const oneJob = once === 'job'
     if (!this.client) await this.connect()
     // Terminals its owner opens from the web app, beside the work.
     if (!once && !this.terminals) {
@@ -1194,7 +1196,14 @@ export class Runner {
         await new Promise((done) => setTimeout(done, 5000))
         continue
       }
-      if (typeof found === 'string') continue
+      if (typeof found === 'string') {
+        // A cloud run's job that isn't there to take (another took it, or it was done meanwhile): nothing to wait for.
+        if (oneJob && ++this.emptyWaits >= 2) {
+          this.noJob = true
+          return
+        }
+        continue
+      }
       const kind = 'kind' in found ? found.kind : 'card'
       const key = kind === 'debrief' || kind === 'challenge' || kind === 'replies' || kind === 'brief' || kind === 'ship' ? `${kind}:${found.id}` : found.id
       // A shared tree shipped again goes beside the briefs: one at a time, and quick.
@@ -1202,10 +1211,13 @@ export class Runner {
       const task = (kind === 'chat' ? this.chat(found as ChatJSON) : kind === 'debrief' ? this.debrief(found as DebriefJSON)
         : kind === 'challenge' ? this.challenge(found as ChallengeJSON) : kind === 'replies' ? this.replies(found as RepliesJSON)
           : kind === 'brief' ? this.brief(found as BriefJSON) : kind === 'ship' ? this.shipAgain(found as ShipJobJSON) : this.work(found as CardJSON))
-        .catch((error) => this.log(`Something went wrong with ${key}: ${(error as Error).message}`))
+        .catch((error) => {
+          this.jobFailed = (error as Error).message
+          this.log(`Something went wrong with ${key}: ${(error as Error).message}`)
+        })
         .finally(() => { into.delete(key) })
       into.set(key, task)
-      if (once && into === cards) {
+      if (oneJob || (once && into === cards)) {
         await task
         this.terminals?.stop(true)
         return
@@ -1213,6 +1225,11 @@ export class Runner {
     }
     await Promise.allSettled([...cards.values(), ...chats.values(), ...debriefs.values(), ...challenges.values(), ...replying.values(), ...briefing.values()])
   }
+
+  /** In one-job mode: how many waits came back with nothing, whether its job never came, and why the job failed if it did. */
+  private emptyWaits = 0
+  noJob = false
+  jobFailed?: string
 
   /** The terminals on this runner, for what's asked of them directly. */
   get openTerminals() {

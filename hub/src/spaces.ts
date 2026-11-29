@@ -1,3 +1,4 @@
+import type { CloudRuns } from './cloud/runs.ts'
 import type { SpaceBrain } from './brain/brain.ts'
 import type { CopyKeeper } from './copies.ts'
 import type { Actions } from './actions.ts'
@@ -85,6 +86,8 @@ export interface Space {
   feeds?: FeedReader
   /** What its Brain makes of the cards waiting on a person: drafts of answers, and cards that wait for the same thing. */
   first?: FirstAnswers
+  /** Its agents' cloud runs: a machine started for each job, ended with it (hub/src/cloud). */
+  cloud?: CloudRuns
   /** Its agents that are models with no machine: run here, by the hub. */
   endpoints?: EndpointAgents
   stop?: () => Promise<void>

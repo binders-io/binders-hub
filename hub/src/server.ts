@@ -1,3 +1,4 @@
+import type { Backends } from './cloud/runs.ts'
 import Fastify, { LogController, type FastifyBaseLogger } from 'fastify'
 import cookie from '@fastify/cookie'
 import helmet from '@fastify/helmet'
@@ -21,6 +22,7 @@ import { tellRoutes } from './routes/tell.ts'
 import { listenRoutes } from './routes/listen.ts'
 import { firstRoutes } from './routes/first.ts'
 import { agentStepRoutes } from './routes/agentStep.ts'
+import { cloudRoutes } from './routes/cloud.ts'
 import { webRoutes } from './routes/web.ts'
 import { workRoutes } from './routes/work.ts'
 import { brainRoutes } from './routes/brain.ts'
@@ -74,7 +76,7 @@ declare module 'fastify' {
  * the one a request names with x-binders-space, or the first the person may open. Who may open which is the
  * Binder's members; the hub's admins make Binders and look after those that have no owner.
  */
-export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes }, options: ServerOptions) {
+export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends }, options: ServerOptions) {
   const context = makeContext(spaces, deps, options)
   const { auth, isAdmin, secure, signInSpace } = context
   // A Binder with no owner is looked after by the hub's admins: the Binders' roles ask who they are.
@@ -144,7 +146,8 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
     // A runner's live link says who it is in its first message: its agent's token. So does a brain machine's, and its
     // who-am-I takes the machine's own token.
     // An agent on a machine asking the hub for a step of its model says who it is with its own token, as its tools do.
-    if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step'].includes(request.url.split('?')[0])) return
+    // A cloud run's machine says who it is with its run's token, as its tools do.
+    if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end'].includes(request.url.split('?')[0])) return
     // An app's person token. A browser only sends this header when a page sets it, and no other site's page may (no
     // CORS here), so it needs no x-binders header.
     const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? '')?.[1]
@@ -218,6 +221,7 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
   await githubRoutes(app, context)
   await personalRoutes(app, context)
   await machineRoutes(app, context)
+  await cloudRoutes(app, context)
   await jiraRoutes(app, context)
   await tellRoutes(app, context)
   await listenRoutes(app, context)

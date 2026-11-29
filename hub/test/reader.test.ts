@@ -319,6 +319,8 @@ const notAPersonsRequest = [
   'POST /api/machines/join', 'POST /api/brain/machines/join',
   // An agent's own token asks for a step of its model: no person is signed in.
   'POST /api/agent/step',
+  // A cloud run's machine says it's done with its run's token: no person is signed in.
+  'POST /api/cloud/run/end',
 ]
 /** Leaving is the one address with a person in it: taking yourself out is allowed, taking another isn’t. */
 const leaving = 'DELETE /api/spaces/:id/members/:login'

@@ -2055,7 +2055,7 @@ if (mode === 'permission-unanswered') {
     assert.equal(set.stored().stage, 'live')
     // They end a moment after the card does: waited for, as a slow machine takes longer over it than a fast one (the
     // hub's own, two processors running the whole suite, took more than eight seconds).
-    for (let waited = 0; inside(runner).sessions.size && waited < 30_000; waited += 50) await new Promise((done) => setTimeout(done, 50))
+    for (let waited = 0; inside(runner).sessions.size && waited < 60_000; waited += 50) await new Promise((done) => setTimeout(done, 50))
     assert.equal(inside(runner).sessions.size, 0, 'and they ended with it')
     await set.close()
   })

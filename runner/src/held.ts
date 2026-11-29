@@ -468,6 +468,12 @@ export class Held {
     await this.signal('SIGTERM')
     const until = Date.now() + ms
     while (Date.now() < until && (await this.listening())) await new Promise((done) => setTimeout(done, 50))
+    // Still there: what runs in it didn't stop when asked (a server that ignores SIGTERM, or a machine too busy to get
+    // to it in time), so it's made to, and waited for a little longer. Left running, it outlived its card.
+    if (!(await this.listening())) return
+    await this.signal('SIGKILL')
+    const killed = Date.now() + ms
+    while (Date.now() < killed && (await this.listening())) await new Promise((done) => setTimeout(done, 50))
   }
 
   async remove() {

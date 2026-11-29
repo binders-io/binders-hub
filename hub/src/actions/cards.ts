@@ -848,6 +848,8 @@ export abstract class CardService extends ActionsBase {
       endpoint: 'endpoint' in fields ? fields.endpoint : existing?.endpoint,
       // A machine the hub keeps for it: set by its own route, which starts and stops it.
       sandbox: 'sandbox' in fields ? fields.sandbox : existing?.sandbox,
+      // Its cloud runs: set by their own route, and kept through any other edit.
+      cloud: 'cloud' in fields ? fields.cloud : existing?.cloud,
     }
     // Limited to repos among its binders' own, when they name theirs: only checked when its repos or binders change.
     const reposChanged = (a: string[], b: string[] = []) => a.length !== b.length || a.some((r, i) => r.toLowerCase() !== b[i]?.toLowerCase())
@@ -865,6 +867,7 @@ export abstract class CardService extends ActionsBase {
     if (!agent.restartAsked) delete agent.restartAsked
     if (!agent.endpoint) delete agent.endpoint
     if (!agent.sandbox) delete agent.sandbox
+    if (!agent.cloud) delete agent.cloud
     if (!agent.toolModels) delete agent.toolModels
     if (!agent.runnerSeen) delete agent.runnerSeen
     if (!agent.models) delete agent.models

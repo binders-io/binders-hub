@@ -1,0 +1,341 @@
+import { randomUUID } from 'node:crypto'
+import type { Auth } from '../auth.ts'
+import type { Hub } from '../hub.ts'
+import type { KV } from '../kv.ts'
+import { log } from '../logger.ts'
+import { mayMakeWork } from '../mcp.ts'
+import { jobKey, nextJob, type Found } from '../work/jobs.ts'
+import type { Entry } from '../../../shared/state.ts'
+import { cloudLongest, cloudMost, defaultRunner, type Agent, type CloudSize, type RunView } from '../../../shared/work.ts'
+
+// Cloud runs (docs/DESIGN.md): an agent's work on machines that exist only while they work. For each agent set to work
+// in the cloud, the hub picks its next job as a runner would be given it (nextJob), starts a machine for that job alone
+// on one of its backends, with a token that reaches that job and nothing else (auth.issueRunToken, RunScope in
+// mcp.ts), and ends the run when the machine does, or when its time is up. The machine boots the Binders runner in its
+// one-job mode (`binders-runner boot`), which asks the hub for what to clone and takes the job as any runner does.
+
+/** What a backend is asked to start: one machine, for one job, booting the runner with these and nothing else secret. */
+export interface RunLaunch {
+  id: string
+  agent: { id: string; name: string }
+  binder: string
+  env: { BINDERS_URL: string; BINDERS_TOKEN: string; BINDERS_RUN: string }
+  size: CloudSize
+  /** It's stopped after this long, whatever it's doing. */
+  minutes: number
+  /** The machine image the runner is in, for a backend that starts one (binders-machine). */
+  image: string
+}
+
+/** Somewhere machines are started: this hub's own machine, a host of yours, or a cloud's microVMs. */
+export interface RunBackend {
+  /** Unique on the hub: `local`, `host:<machine>`, `azure:<name>`… */
+  id: string
+  kind: 'local' | 'host' | 'azure' | 'aws' | 'cloudflare' | 'fake'
+  /** What people call it: "Studio (your machine)", "Azure, East US 2". */
+  label: string
+  /** Whether it takes a run now: a host that's linked, a cloud whose settings are whole. */
+  ready(): boolean
+  start(launch: RunLaunch): Promise<{ ref: string }>
+  stop(ref: string): Promise<void>
+  /** Whether its machine is still there: false once it has ended, undefined when the backend can't tell right now. */
+  alive(ref: string): Promise<boolean | undefined>
+}
+
+/** Where a cloud agent's machines may run, as people see it (GET /api/cloud). */
+export interface BackendView {
+  id: string
+  kind: RunBackend['kind']
+  label: string
+  ready: boolean
+}
+
+/** The backends this hub can start machines on, for every Binder: added as hosts link and as clouds are set up. */
+export class Backends {
+  private kept = new Map<string, RunBackend>()
+  /** Which kinds are tried first for an agent that names none: a machine of yours before a cloud, this hub's own last. */
+  private static order: RunBackend['kind'][] = ['host', 'azure', 'aws', 'cloudflare', 'fake', 'local']
+
+  add(backend: RunBackend) {
+    this.kept.set(backend.id, backend)
+  }
+
+  remove(id: string) {
+    this.kept.delete(id)
+  }
+
+  get(id: string) {
+    return this.kept.get(id)
+  }
+
+  list(): BackendView[] {
+    return [...this.kept.values()].map((b) => ({ id: b.id, kind: b.kind, label: b.label, ready: b.ready() }))
+  }
+
+  /** The backend for an agent's next run: the one it names, when that takes runs now; any that does, when it names none. */
+  pick(id?: string): RunBackend | undefined {
+    if (id) {
+      const named = this.kept.get(id)
+      return named?.ready() ? named : undefined
+    }
+    const ready = [...this.kept.values()].filter((b) => b.ready())
+    return ready.sort((a, b) => Backends.order.indexOf(a.kind) - Backends.order.indexOf(b.kind))[0]
+  }
+}
+
+/** One machine for one job, as the hub keeps it (in the Binder's own store, so a hub that restarts goes on watching it). */
+export interface Run {
+  id: string
+  agentId: string
+  /** Its job's key (jobKey): a card's id, or debrief:<id>, challenge:<id>, replies:<id>, brief:<id>. */
+  job: string
+  title?: string
+  backend: string
+  /** The backend's own name for the machine, once it started one. */
+  ref?: string
+  size: CloudSize
+  state: RunView['state']
+  since: string
+  /** When it's stopped, whatever it's doing. */
+  until: string
+}
+
+/** How long a machine has to boot and ask for its job before it's taken for one that won't. */
+const bootMinutes = 10
+/** A job whose run ended without doing it waits this long before another machine is started for it: 2, 10, then 30 minutes. */
+const holdOff = [2, 10, 30].map((m) => m * 60_000)
+const runsKey = 'cloud-runs'
+
+const titleOf = (found: Found) => ('chat' in found ? `A chat` : 'debrief' in found ? `Debrief of ${found.debrief.title}` : 'challenge' in found ? `Challenge of ${found.challenge.title}` : 'replies' in found ? `Replies on ${found.replies.title}` : 'brief' in found ? `Brief of ${found.brief.repo}` : 'ship' in found ? `Shipping ${found.ship.title}` : found.card.title)
+
+/** Whether an agent works in the cloud: set to, and not revoked. Its own runner, if it has one too, takes work beside. */
+export const worksInCloud = (agent: Agent) => !agent.revoked && !!agent.cloud?.on
+
+export interface CloudRunsOptions {
+  hub: Hub
+  kv: KV
+  auth: Auth
+  /** The Binder it starts machines for. */
+  space: string
+  backends: Backends
+  /** The hub's address as a machine reaches it. */
+  hubUrl: string
+  /** The machine image a backend starts, with the runner in it. */
+  image?: string
+  /** Cards an agent was just turned away from (actions.barred). */
+  barred?: (agentId: string) => string[]
+  /** Puts a card a run left working back on the board, saying why (actions.release, as the hub). */
+  release: (agentId: string, cardId: string, why: string) => Promise<void>
+  everyMs?: number
+  now?: () => number
+}
+
+export const defaultImage = 'ghcr.io/binders-io/binders-machine:latest'
+
+/** A Binder's cloud runs: started as jobs come, watched while they run, ended with their machines. */
+export class CloudRuns {
+  private o: CloudRunsOptions
+  private runs = new Map<string, Run>()
+  /** Jobs held off after a run that didn't do them, by job key: how many times, and until when. */
+  private tries = new Map<string, { count: number; until: number }>()
+  /** The agents whose runs were last shown, so one with none left is shown with none. */
+  private shown = new Set<string>()
+  private timer?: NodeJS.Timeout
+  private soon?: NodeJS.Timeout
+  private going?: Promise<void>
+  private again = false
+  private stopped = false
+
+  constructor(options: CloudRunsOptions) {
+    this.o = options
+  }
+
+  private now() {
+    return this.o.now?.() ?? Date.now()
+  }
+
+  async start() {
+    const kept = await this.o.kv.get(runsKey).catch(() => null)
+    if (kept) {
+      try {
+        for (const run of JSON.parse(kept) as Run[]) this.runs.set(run.id, run)
+      } catch {
+        // A store that doesn't read is no runs: their machines end with their tokens' time.
+      }
+    }
+    this.o.hub.on('entries', this.follow)
+    this.timer = setInterval(() => void this.tick(), this.o.everyMs ?? 5_000)
+    this.timer.unref?.()
+    this.publish()
+    await this.tick()
+  }
+
+  /** Stops watching: the machines carry on, and the hub that starts next watches them (they're in the Binder's store). */
+  async stop() {
+    this.stopped = true
+    this.o.hub.off('entries', this.follow)
+    clearInterval(this.timer)
+    clearTimeout(this.soon)
+    await this.going?.catch(() => undefined)
+    await this.save()
+  }
+
+  /** Something that may make work happened (a card made ready, a person's answer, an agent set to the cloud): a look soon. */
+  private follow = (entries: Entry[]) => {
+    if (!entries.some((e) => mayMakeWork(e.change) || e.change.type === 'agent.put')) return
+    clearTimeout(this.soon)
+    this.soon = setTimeout(() => void this.tick(), 500)
+    this.soon.unref?.()
+  }
+
+  /** One look at a time: one asked for while another goes runs once it's done. */
+  async tick(): Promise<void> {
+    if (this.stopped) return
+    if (this.going) {
+      this.again = true
+      return this.going
+    }
+    this.going = (async () => {
+      do {
+        this.again = false
+        try {
+          await this.round()
+        } catch (err) {
+          log.warn({ space: this.o.space, why: err instanceof Error ? err.message : String(err) }, 'A look at cloud runs failed')
+        }
+      } while (this.again && !this.stopped)
+    })().finally(() => { this.going = undefined })
+    return this.going
+  }
+
+  private async round() {
+    for (const run of [...this.runs.values()]) await this.check(run)
+    for (const agent of this.o.hub.state.agents) if (worksInCloud(agent)) await this.fill(agent)
+    this.publish()
+  }
+
+  /** An agent's machines, up to how many it may have: a job each, as nextJob would hand them to a runner. */
+  private async fill(agent: Agent) {
+    const settings = agent.cloud!
+    const most = Math.min(cloudMost, Math.max(1, settings.most ?? 2))
+    const mine = () => [...this.runs.values()].filter((r) => r.agentId === agent.id)
+    while (mine().length < most && !this.stopped) {
+      const now = this.now()
+      const held = [...this.tries].filter(([, t]) => t.until > now).map(([key]) => key)
+      // Everything a runner takes, but shipping a tree again: the hub ships trees itself.
+      const found = nextJob(this.o.hub.state, agent, { chats: true, debriefs: true, challenges: true, replies: true, briefs: true, ships: false, cards: true, busy: [...mine().map((r) => r.job), ...held] }, this.o.barred?.(agent.id) ?? [])
+      if (!found) return
+      const backend = this.o.backends.pick(settings.backend)
+      if (!backend) return
+      await this.launch(agent, found, backend)
+    }
+  }
+
+  private async launch(agent: Agent, found: Found, backend: RunBackend) {
+    const now = this.now()
+    const settings = agent.cloud!
+    const minutes = Math.min(cloudLongest, Math.max(5, settings.minutes ?? (agent.runner?.timeoutMinutes ?? defaultRunner.timeoutMinutes) + 10))
+    const run: Run = { id: `run-${randomUUID().slice(0, 8)}`, agentId: agent.id, job: jobKey(found), title: titleOf(found).slice(0, 200), backend: backend.id, size: settings.size ?? 'medium', state: 'launching', since: new Date(now).toISOString(), until: new Date(now + minutes * 60_000).toISOString() }
+    this.runs.set(run.id, run)
+    this.publish()
+    const token = await this.o.auth.issueRunToken(agent.id, this.o.space, run.id, run.job, minutes * 60)
+    try {
+      const started = await backend.start({ id: run.id, agent: { id: agent.id, name: agent.name }, binder: this.o.space, env: { BINDERS_URL: this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id }, size: run.size, minutes, image: this.o.image ?? defaultImage })
+      // Ended already, while it started (a machine quicker than its own start's answer): nothing more to keep.
+      if (!this.runs.has(run.id)) return
+      run.ref = started.ref
+      if (run.state === 'launching') run.state = 'booting'
+      log.info({ space: this.o.space, run: run.id, agent: agent.name, job: run.job, backend: backend.id }, 'A cloud run started')
+    } catch (err) {
+      await this.end(run, `${backend.label} didn’t start its machine: ${err instanceof Error ? err.message : String(err)}`, true)
+    }
+    await this.save()
+  }
+
+  /** A run as its machine and its time stand: ended when its machine did, stopped when its time is up or it never booted. */
+  private async check(run: Run) {
+    if (!this.runs.has(run.id)) return
+    const now = this.now()
+    const backend = this.o.backends.get(run.backend)
+    if (!backend) return this.end(run, 'its backend isn’t on this hub any more', true)
+    const stop = async (why: string) => {
+      if (run.ref) await backend.stop(run.ref).catch((err: Error) => log.warn({ run: run.id, why: err.message }, 'A cloud run’s machine didn’t stop'))
+      await this.end(run, why, true)
+    }
+    if (Date.parse(run.until) <= now) return stop('its time ran out')
+    if (run.state === 'booting' && now - Date.parse(run.since) > bootMinutes * 60_000) return stop(`its machine didn’t start within ${bootMinutes} minutes`)
+    if (!run.ref) return
+    const alive = await backend.alive(run.ref).catch(() => undefined)
+    if (alive === false) await this.end(run, run.state === 'running' ? undefined : 'its machine ended before it asked for its job', run.state !== 'running')
+  }
+
+  /**
+   * A run over: its token ends, a card its machine left working goes back on the board, and a job it didn't do waits a
+   * while before another machine is started for it, so one that can't start doesn't start machine after machine.
+   */
+  private async end(run: Run, why?: string, failed = false) {
+    if (!this.runs.delete(run.id)) return
+    await this.o.auth.revokeRun(run.id).catch(() => undefined)
+    const card = this.o.hub.state.cards.find((c) => c.id === run.job)
+    const leftWorking = !!card && card.stage === 'working' && card.agentId === run.agentId
+    // A card left half done is a job not done, however its machine ended.
+    if (failed || leftWorking) {
+      const tried = this.tries.get(run.job) ?? { count: 0, until: 0 }
+      tried.count += 1
+      tried.until = this.now() + holdOff[Math.min(holdOff.length, tried.count) - 1]!
+      this.tries.set(run.job, tried)
+    } else {
+      this.tries.delete(run.job)
+    }
+    if (card && leftWorking) {
+      await this.o.release(run.agentId, card.id, `Its cloud run ended before its work did${why ? ` (${why})` : ''}, so it’s back on the board.`).catch((err: Error) => log.warn({ run: run.id, why: err.message }, 'A card a cloud run left working wasn’t put back'))
+    }
+    log.info({ space: this.o.space, run: run.id, job: run.job, why: why ?? 'its machine ended' }, 'A cloud run ended')
+    this.publish()
+    await this.save()
+  }
+
+  private async save() {
+    await this.o.kv.set(runsKey, JSON.stringify([...this.runs.values()])).catch(() => undefined)
+  }
+
+  /** Each agent's runs, live with its presence. */
+  private publish() {
+    const by = new Map<string, RunView[]>()
+    for (const run of this.runs.values()) by.set(run.agentId, [...(by.get(run.agentId) ?? []), { id: run.id, job: run.job, title: run.title, state: run.state, backend: run.backend, size: run.size, since: run.since }])
+    for (const id of new Set([...this.shown, ...by.keys()])) this.o.hub.setRuns(id, by.get(id) ?? [])
+    this.shown = new Set(by.keys())
+  }
+
+  // What its machines ask --------------------------------------------------------------------------------------------
+
+  /** A run that's still on, for its machine's token. */
+  run(id: string): Run | undefined {
+    return this.runs.get(id)
+  }
+
+  /** Its machine booted and asked for its job. */
+  booted(id: string) {
+    const run = this.runs.get(id)
+    if (!run || run.state === 'running') return
+    run.state = 'running'
+    this.publish()
+    void this.save()
+  }
+
+  /** Its machine says it's done: with its job done, or not (`failed`), and why. */
+  async finished(id: string, failed: boolean, why?: string) {
+    const run = this.runs.get(id)
+    if (!run) return
+    run.state = 'ending'
+    this.publish()
+    await this.end(run, why, failed)
+    // Its place may be taken by the next job at once.
+    void this.tick()
+  }
+
+  /** Every run now, for the hub's own page. */
+  list(): Run[] {
+    return [...this.runs.values()]
+  }
+}

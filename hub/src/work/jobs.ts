@@ -74,3 +74,19 @@ export function jobKey(found: Found): string {
   if ('ship' in found) return `ship:${found.ship.id}`
   return found.card.id
 }
+
+/**
+ * A cloud run's own job, while it's still to do: what nextJob would hand out, asked again past everything else it
+ * would hand out first, until it comes to this one or to nothing. Every kind of work is asked for, as the hub chose it.
+ */
+export function ownJob(state: HubState, agent: Agent, key: string, barred: string[] = []): Found | undefined {
+  const busy: string[] = []
+  for (let i = 0; i < 100; i++) {
+    const found = nextJob(state, agent, { chats: true, debriefs: true, challenges: true, replies: true, briefs: true, ships: true, cards: true, busy }, barred)
+    if (!found) return undefined
+    const its = jobKey(found)
+    if (its === key) return found
+    busy.push(its)
+  }
+  return undefined
+}

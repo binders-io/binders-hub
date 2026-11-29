@@ -11,6 +11,7 @@ import { nodeNetwork, reasonOf, settleNetwork, workerCommand } from './network.t
 import { workCommand } from './harness.ts'
 import { isPersonCommand, personCommand, personUsage } from './personCli.ts'
 import { sandboxCommand } from './sandbox.ts'
+import { bootCommand } from './boot.ts'
 
 // binders-runner: keeps one agent working on what Binders gives it.
 //
@@ -25,6 +26,9 @@ settleNetwork()
 if (process.argv[2] === 'agent') process.exit(await agentCommand(process.argv.slice(3)))
 // Binders' own agent for a card that needs code, started by the runner as it starts any tool: `binders-runner work`.
 if (process.argv[2] === 'work') process.exit(await workCommand(process.argv.slice(3)))
+
+// A cloud run's machine: one job, then done (`boot.ts`). The hub started the machine for it.
+if (process.argv[2] === 'boot') process.exit(await bootCommand(process.argv.slice(3)))
 
 // A sandbox of the hub's own: the machines it keeps for agents that have none, each a clone and a runner (`sandbox.ts`).
 if (process.argv[2] === 'sandbox') await sandboxCommand(process.argv.slice(3))

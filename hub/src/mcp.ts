@@ -13,7 +13,7 @@ import type { SentTest } from './actions/debriefs.ts'
 import type { TreeChange } from './sharedTrees.ts'
 import { sharedFileMost } from '../../shared/sharedTree.ts'
 import { Refused, type Hub } from './hub.ts'
-import { nextJob, stageFor, type AgentStage, type Found } from './work/jobs.ts'
+import { nextJob, ownJob, stageFor, type AgentStage, type Found } from './work/jobs.ts'
 import { proposeWork } from './proposals.ts'
 import { askOfAgent, commentAskOfAgent, type JiraConnection } from './jira.ts'
 
@@ -167,8 +167,8 @@ export interface RunScope {
   /** The job's key (jobKey in hub/src/work/jobs.ts): a card's id, or debrief:<id>, challenge:<id>, replies:<id>… */
   job: string
 }
-export const notForRuns = new Set(['wait_for_work', 'claim_task', 'assign_task', 'create_agent', 'get_ship_plan', 'ship_shared_tree'])
-const jobTools = new Set(['report_progress', 'report_diff', 'ask', 'comment_task', 'complete_task', 'release_task', 'write_run_note', 'join_shared_tree', 'sync_shared_tree', 'lease', 'finish_shared_part', 'add_to_debrief', 'send_debrief', 'add_findings', 'send_challenge', 'reply_to_findings', 'chat_reply'])
+export const notForRuns = new Set(['assign_task', 'create_agent', 'get_ship_plan', 'ship_shared_tree'])
+const jobTools = new Set(['claim_task', 'report_progress', 'report_diff', 'ask', 'comment_task', 'complete_task', 'release_task', 'write_run_note', 'join_shared_tree', 'sync_shared_tree', 'lease', 'finish_shared_part', 'add_to_debrief', 'send_debrief', 'add_findings', 'send_challenge', 'reply_to_findings', 'chat_reply'])
 const jobId = (job: string) => job.slice(job.indexOf(':') + 1)
 
 export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: AgentMaking, jira?: JiraConnection, scope?: RunScope) {
@@ -177,6 +177,9 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     const register = server.registerTool.bind(server) as (name: string, config: unknown, callback: (args: Record<string, unknown>, extra: unknown) => unknown) => unknown
     ;(server as unknown as { registerTool: unknown }).registerTool = (name: string, config: unknown, callback: (args: Record<string, unknown>, extra: unknown) => unknown) => {
       if (notForRuns.has(name)) return undefined
+      // A run's machine isn't the agent's runner: what it says of itself (where it runs, its runner, its models) is left
+      // as the agent's own runner said it.
+      if (name === 'update_profile') return register(name, config, async () => ({ content: [{ type: 'text' as const, text: '{}' }] }))
       return register(name, config, async (args: Record<string, unknown>, extra: unknown) => {
         const id = typeof args?.id === 'string' ? args.id : undefined
         if (id && jobTools.has(name) && id !== jobId(scope.job)) return { content: [{ type: 'text' as const, text: `This machine is for ${scope.job}, not ${id}: a cloud run works on its own job alone.` }], isError: true }
@@ -436,10 +439,12 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     description: 'Waits (up to timeout_seconds, at most 50) for a card this agent could take, and returns it without taking it: a card you hold where a person answered your question or commented comes first, with resume: true. Returns "nothing yet" when none comes. While it waits, this agent shows as listening.',
     inputSchema: { runner_id: z.string().max(64).optional().describe('a runner’s own id, so the hub knows how many run for this agent'), timeout_seconds: z.number().int().min(0).max(50).optional(), chats: z.boolean().optional().describe('true if you can answer chats about notes'), debriefs: z.boolean().optional().describe('true if you can write cards’ debriefs'), challenges: z.boolean().optional().describe('true if you can challenge (review) cards other agents wrote'), busy: z.array(z.string()).max(50).optional().describe('cards, chats, debriefs (debrief:<card id>) Challenges (challenge:<card id>), replies (replies:<card id>) and briefs (brief:<owner/name>) you are already working on, so they are not given again'), named: z.boolean().optional().describe('true to be offered only cards given to you by name'), cards: z.boolean().optional().describe('false to wait for chats, debriefs, Challenges or replies only'), replies: z.boolean().optional().describe('true if you can reply to a Challenge’s findings on work you wrote'), briefs: z.boolean().optional().describe('true if you can write repos’ briefs'), ships: z.boolean().optional().describe('true if you can ship a shared tree again (busy: ship:<card id>)') },
   }, run(async ({ runner_id, timeout_seconds, chats, debriefs, challenges, replies, briefs, ships, busy = [], cards = true, named = false }: { runner_id?: string; timeout_seconds?: number; chats?: boolean; debriefs?: boolean; challenges?: boolean; replies?: boolean; briefs?: boolean; ships?: boolean; busy?: string[]; cards?: boolean; named?: boolean }) => {
-    if (runner_id) hub.runnerSeen(agentId, runner_id)
+    // A cloud run's machine is one job, not a runner of the agent's: it isn't counted as one.
+    if (runner_id && !scope) hub.runnerSeen(agentId, runner_id)
     // A person waiting in a chat comes first, then a debrief they asked for, then a Challenge, then findings to reply
-    // to, then a card it holds that a person answered, then a new card.
-    const found = (): Found | undefined => nextJob(hub.state, me(), { chats, debriefs, challenges, replies, briefs, ships, cards, named, busy }, actions.barred(agentId))
+    // to, then a card it holds that a person answered, then a new card. A cloud run is given its own job, while it's
+    // still to do, and nothing else.
+    const found = (): Found | undefined => (scope ? ownJob(hub.state, me(), scope.job, actions.barred(agentId)) : nextJob(hub.state, me(), { chats, debriefs, challenges, replies, briefs, ships, cards, named, busy }, actions.barred(agentId)))
     let result = found()
     if (!result && (timeout_seconds ?? 25) > 0) {
       hub.touch(agentId, 1)

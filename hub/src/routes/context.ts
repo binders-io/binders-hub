@@ -1,3 +1,4 @@
+import type { Backends } from '../cloud/runs.ts'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { Refusal, type Auth } from '../auth.ts'
 import { GitHubError } from '../github.ts'
@@ -16,7 +17,7 @@ import { Terminals } from '../terminals.ts'
 
 export type Context = ReturnType<typeof makeContext>
 
-export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes }, options: ServerOptions) {
+export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends }, options: ServerOptions) {
   const { auth } = deps
   const hubOptions = deps.options
   const brainSettings = deps.brain
@@ -118,5 +119,5 @@ export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: Option
   /** A note's or card's address in the web app: the first Binder's at the hub's own, as its links have always been. */
   const webUrl = (space: string, kind: 'note' | 'card', id: string) => `${options.publicUrl}${space === spaces.list()[0]?.id ? '' : `/${space}`}/#/${kind === 'note' ? 'notes' : 'work'}/${encodeURIComponent(id)}`
 
-  return { spaces, auth, hubOptions, brainSettings, brainMachines, sandboxes: deps.sandboxes, webUrl, options, secure, callback, isLocal, terminals, backFor, sp, login, param, firstGitHub, isAdmin, namedAdmin, mayManageGitHub, signInSpace, fail, act, bodyOf, mayLink, mayLinkAll }
+  return { spaces, auth, hubOptions, brainSettings, brainMachines, sandboxes: deps.sandboxes, backends: deps.backends, webUrl, options, secure, callback, isLocal, terminals, backFor, sp, login, param, firstGitHub, isAdmin, namedAdmin, mayManageGitHub, signInSpace, fail, act, bodyOf, mayLink, mayLinkAll }
 }

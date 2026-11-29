@@ -84,7 +84,7 @@ export function splitToken(url: string): { url: string; token?: string } {
 }
 
 /** Keeps a clone's token where its git reads it: a file only this user reads. */
-async function keepToken(gitDir: string, dir: string, token: string | undefined) {
+export async function keepToken(gitDir: string, dir: string, token: string | undefined) {
   if (!token) return
   await fs.mkdir(gitDir, { recursive: true, mode: 0o700 })
   await fs.writeFile(join(gitDir, dir), token, { mode: 0o600 })
@@ -138,25 +138,7 @@ async function machine(job: Job, root: string): Promise<Running> {
   // Started again, it starts from a clone of its own: what it held before is the runner's to hand back, not to keep.
   await fs.rm(dir, { recursive: true, force: true })
   await fs.mkdir(root, { recursive: true })
-  // One repo is the machine itself; more are a folder of repos, each in a folder of its own, as a runner lays them out.
-  const one = job.clones.length === 1
-  for (const clone of job.clones) {
-    const where = one ? dir : join(dir, clone.dir)
-    if (!one) await fs.mkdir(join(dir, clone.dir), { recursive: true })
-    const made = await run('git', ['clone', '--depth', '1', ...(job.branch ? ['--branch', job.branch] : []), clone.url, where])
-    if (made.code !== 0) throw new Error(`Couldn’t clone ${clone.url.replace(/\/\/[^@]*@/, '//')}: ${made.out.trim().slice(-500).replace(/\/\/[^@\s]*@/g, '//')}`)
-    // Its remote without the token, and its git reading the token from a file the hub renews: the runner's own fetches
-    // (before a card's worktree, for a brief) work past the hour, and a card's run puts its own helper first.
-    const split = splitToken(clone.url)
-    await keepToken(gitDir, clone.dir, split.token)
-    const tokenAt = join(gitDir, clone.dir).replace(/'/g, `'\\''`)
-    const helper = `!f() { test "$1" = get || exit 0; test -r '${tokenAt}' || exit 0; echo username=x-access-token; printf 'password=%s\\n' "$(cat '${tokenAt}')"; }; f`
-    // An empty helper first clears any the machine has (a global one would answer before this one), then this one.
-    for (const args of [['remote', 'set-url', 'origin', split.url], ['config', '--replace-all', 'credential.helper', ''], ['config', '--add', 'credential.helper', helper]]) {
-      const set = await run('git', ['-C', where, ...args])
-      if (set.code !== 0) throw new Error(`Couldn’t set up ${split.url}: ${set.out.trim().slice(-300)}`)
-    }
-  }
+  await cloneInto(job.clones, dir, gitDir, job.branch)
   await fs.writeFile(tokenFile, job.token, { mode: 0o600 })
   // Whatever a command here runs reads this environment: the secret that starts machines, and the stand-in a test uses,
   // are not in it.
@@ -195,6 +177,33 @@ async function stop(id: string): Promise<boolean> {
   await fs.rm(running.tokenFile, { force: true })
   await fs.rm(running.gitDir, { recursive: true, force: true })
   return true
+}
+
+/**
+ * A machine's repos, cloned: one repo is the folder itself, more are a folder of repos, each in a folder of its own, as
+ * a runner lays them out. Each remote is left without its token, which goes in a file its git reads (keepToken), so a
+ * renewed token reaches it: for the sandbox's machines and for a cloud run's (boot.ts).
+ */
+export async function cloneInto(clones: Job['clones'], dir: string, gitDir: string, branch?: string) {
+  await fs.mkdir(dir, { recursive: true })
+  const one = clones.length === 1
+  for (const clone of clones) {
+    const where = one ? dir : join(dir, clone.dir)
+    if (!one) await fs.mkdir(join(dir, clone.dir), { recursive: true })
+    const made = await run('git', ['clone', '--depth', '1', ...(branch ? ['--branch', branch] : []), clone.url, where])
+    if (made.code !== 0) throw new Error(`Couldn’t clone ${clone.url.replace(/\/\/[^@]*@/, '//')}: ${made.out.trim().slice(-500).replace(/\/\/[^@\s]*@/g, '//')}`)
+    // Its remote without the token, and its git reading the token from a file the hub renews: the runner's own fetches
+    // (before a card's worktree, for a brief) work past the hour, and a card's run puts its own helper first.
+    const split = splitToken(clone.url)
+    await keepToken(gitDir, clone.dir, split.token)
+    const tokenAt = join(gitDir, clone.dir).replace(/'/g, `'\\''`)
+    const helper = `!f() { test "$1" = get || exit 0; test -r '${tokenAt}' || exit 0; echo username=x-access-token; printf 'password=%s\\n' "$(cat '${tokenAt}')"; }; f`
+    // An empty helper first clears any the machine has (a global one would answer before this one), then this one.
+    for (const args of [['remote', 'set-url', 'origin', split.url], ['config', '--replace-all', 'credential.helper', ''], ['config', '--add', 'credential.helper', helper]]) {
+      const set = await run('git', ['-C', where, ...args])
+      if (set.code !== 0) throw new Error(`Couldn’t set up ${split.url}: ${set.out.trim().slice(-300)}`)
+    }
+  }
 }
 
 /** What the hub calls: a job started, a job stopped, and what is here. */

@@ -3,7 +3,7 @@ import { Refused } from '../hub.ts'
 import { readerWords } from '../spaces.ts'
 import { noted } from '../history.ts'
 import { bodies } from '../schemas.ts'
-import { agentRepos, defaultRunner, runnerShown, sameRepo, type Agent, type AgentEndpoint, type Provider, type RunnerSettings } from '../../../shared/work.ts'
+import { agentRepos, checkedCloud, defaultRunner, runnerShown, sameRepo, type Agent, type CloudSettings, type AgentEndpoint, type Provider, type RunnerSettings } from '../../../shared/work.ts'
 import { findable, preferred, type AgentTool } from '../../../shared/agents.ts'
 import { hostName } from '../brain/machines.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -21,11 +21,11 @@ const providerFor = (tool: AgentTool): Provider => (tool === 'codex' ? 'openai' 
 const layoutsMost = 100_000
 
 export async function agentRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, options, terminals, sp, login, param, isAdmin, namedAdmin, act, bodyOf, mayLinkAll, brainMachines, brainSettings, sandboxes } = context
+  const { spaces, auth, options, terminals, sp, login, param, isAdmin, namedAdmin, act, bodyOf, mayLinkAll, brainMachines, brainSettings, sandboxes, backends } = context
   // Agents: set up by people, each with a token shown once.
   app.post('/api/agents', act(async (request) => {
     // A model of its own isn't set here: that has its own routes, for the Binder's owners and admins, which check its address.
-    const { endpoint: _notHere, sandbox: _notThis, ...body } = bodyOf(bodies.newAgent, request)
+    const { endpoint: _notHere, sandbox: _notThis, cloud: _notThat, ...body } = bodyOf(bodies.newAgent, request)
     await mayLinkAll(request, body.repos)
     const agent = await sp(request).actions.putAgent(login(request), body as Partial<Agent> & { name: string })
     const token = await auth.issueAgentToken(agent.id, sp(request).id)
@@ -190,7 +190,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
     if (!mayManageAgent(request, existing)) throw new Refused(`Only ${existing.name}’s owner, @${existing.owner}, or this Binder’s owners and admins can change it.`)
     // Its model, when it has one, is changed by its own route alone.
     // Nor is a machine the hub keeps for it, which its own route starts and stops.
-    const { runner, endpoint: _notHere, sandbox: _notThis, ...fields } = bodyOf(bodies.changeAgent, request)
+    const { runner, endpoint: _notHere, sandbox: _notThis, cloud: _notThat, ...fields } = bodyOf(bodies.changeAgent, request)
     // What it runs runs on its owner's machine, as them: that's theirs alone, whoever else may manage the agent. What's
     // left out of a runner goes back to its default, and the Agents page sends one with every edit, so it's what it would
     // come to that counts. Someone else's is never kept, so saving an edit can't change it either.
@@ -249,6 +249,24 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
       throw error
     }
     await noted(sp(request).hub, { kind: 'user', login: login(request) }, enabled ? `Gave the agent “${agent.name}” a machine on this hub.` : `Took the agent “${agent.name}”’s machine on this hub away.`)
+    return { agent }
+  }))
+  // Its work on machines the hub starts for it, one job each (cloud runs): they spend the backend's room and run its code
+  // there, so it's its owner or the Binder's owners and admins who say, as for its runner.
+  app.post('/api/agents/:id/cloud', act(async (request) => {
+    const existing = sp(request).hub.state.agents.find((a) => a.id === param(request, 'id') && !a.revoked)
+    if (!existing) throw new Refused('No such agent.')
+    if (!mayManageAgent(request, existing)) throw new Refused(`Only ${existing.name}’s owner, @${existing.owner}, or this Binder’s owners and admins can say where it runs.`)
+    const asked = bodyOf(bodies.cloud, request)
+    let cloud: CloudSettings
+    try {
+      cloud = checkedCloud({ ...existing.cloud, ...Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null && v !== undefined)) } as Partial<CloudSettings>, backends?.list().map((b) => b.id) ?? [])
+    } catch (error) {
+      throw new Refused((error as Error).message)
+    }
+    if (cloud.on && existing.sandbox) throw new Refused('This hub keeps a machine for it already: take that away first, as its cloud runs take its work instead.')
+    const agent = await sp(request).actions.putAgent(login(request), { ...existing, cloud } as unknown as Partial<Agent> & { name: string }, existing.id)
+    if (cloud.on !== !!existing.cloud?.on) await noted(sp(request).hub, { kind: 'user', login: login(request) }, cloud.on ? `Set the agent “${agent.name}” to work in the cloud.` : `Took the agent “${agent.name}” out of the cloud.`)
     return { agent }
   }))
   app.delete('/api/agents/:id', act(async (request) => {

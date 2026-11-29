@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { startingSeed } from '../../shared/seed.ts'
 import { Actions } from './actions.ts'
 import { Auth } from './auth.ts'
@@ -26,6 +27,8 @@ import { GitHubPoller } from './poller.ts'
 import { Teller } from './tell.ts'
 import { OptionsStore, optionsFromEnv } from './options.ts'
 import { Sandboxes } from './sandbox.ts'
+import { Backends, CloudRuns } from './cloud/runs.ts'
+import { LocalBackend } from './cloud/local.ts'
 import { log as hubLog } from './logger.ts'
 import { BrainSettingsStore } from './brain/settings.ts'
 import { BrainMachines } from './brain/machines.ts'
@@ -317,11 +320,15 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   // Agents that are a model at an address, with no machine: the hub runs them, each as an agent like any other.
   const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, jira })
   modelAgents.start()
+  // Its agents' cloud runs: a machine for each job, on the hub's backends, gone when the job is (hub/src/cloud).
+  const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
+  void cloud.start().catch((error: unknown) => console.warn(`${id}: cloud runs didn’t start: ${(error as Error).message}`))
   const running: Space = {
-    id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, first: firstAnswers, endpoints: modelAgents,
+    id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, first: firstAnswers, endpoints: modelAgents, cloud,
     stop: async () => {
       // First: the rest of stopping can take longer than a server gives it.
       await stateFile?.save().catch(() => undefined)
+      await cloud.stop()
       scheduler.stop()
       await copies.stop()
       tell.stop()
@@ -346,13 +353,20 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
 const spaces = new Spaces(kv, startSpace)
 spaces.dirOf = binderDir
 
+// Where cloud runs start machines, for every Binder: hosts of yours as they link, clouds as they're set up, and this
+// hub's own machine when it says so (BINDERS_CLOUD_LOCAL=1: the agent's code then runs beside the hub).
+const cloudBackends = new Backends()
+if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: env.BINDERS_CLOUD_LOCAL_DIR ?? join(tmpdir(), 'binders-cloud-runs') }))
+// The hub's address as a run's machine reaches it: beside it, when they share a network, rather than out and back.
+const cloudHubUrl = (env.BINDERS_CLOUD_HUB_URL ?? publicUrl).replace(/\/+$/, '')
+
 // A machine this hub keeps for an agent that has none: a sandbox service, when one is set, with the Binders runner in it.
 const sandboxes = new Sandboxes({ url: env.BINDERS_SANDBOX_URL, secret: env.BINDERS_SANDBOX_SECRET, publicUrl, hubUrl: env.BINDERS_SANDBOX_HUB_URL, auth })
 
 // Listening comes first and the Binders start after: with thousands of them that takes a while, and a server that
 // watches /health must see a hub that's busy rather than one that's gone. Until they're up, /ready and every other
 // request say so (see server.ts).
-const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
+const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
 await app.listen({ port, host })
 console.log(`Binders hub listening on http://${host}:${port}; starting its Binders.`)
 

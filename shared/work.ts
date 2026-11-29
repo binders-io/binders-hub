@@ -114,6 +114,45 @@ export const toolForProvider = (provider: Provider | undefined): AgentTool => (p
 /** An agent's runner as the Agents page shows it: what's set, or what the form starts from when nothing is. */
 export const runnerShown = (agent?: Pick<Agent, 'runner' | 'provider'>): RunnerSettings => agent?.runner ?? { ...defaultRunner, tool: toolForProvider(agent?.provider) }
 
+/** The machine a cloud run gets: cores and memory, as each backend comes closest to it. */
+export type CloudSize = 'small' | 'medium' | 'large'
+export const cloudSizes: Record<CloudSize, { cpus: number; memoryGb: number; label: string }> = {
+  small: { cpus: 2, memoryGb: 4, label: '2 cores, 4 GB' },
+  medium: { cpus: 4, memoryGb: 8, label: '4 cores, 8 GB' },
+  large: { cpus: 8, memoryGb: 16, label: '8 cores, 16 GB' },
+}
+
+/**
+ * An agent that works on machines the hub starts for it, one job each (docs/DESIGN.md, Cloud runs): nothing runs
+ * between its jobs. Set by its owner or the Binder's owners and admins.
+ */
+export interface CloudSettings {
+  on: boolean
+  /** Where its machines run: one of the hub's backends by id (GET /api/cloud), or any that can take one when unset. */
+  backend?: string
+  size?: CloudSize
+  /** How many of its jobs run at once (2), each on a machine of its own. */
+  most?: number
+  /** The longest one run lasts, setting up included: its machine is stopped then (its card's time limit and ten). */
+  minutes?: number
+}
+
+/** The most runs one agent has at once, and the longest one lasts. */
+export const cloudMost = 8
+export const cloudLongest = 8 * 60
+
+/** Cloud settings as asked for, made whole and kept within bounds; a backend that isn't on the hub is refused. */
+export function checkedCloud(asked: Partial<CloudSettings>, backends: string[]): CloudSettings {
+  const on = !!asked.on
+  const backend = typeof asked.backend === 'string' && asked.backend.trim() ? asked.backend.trim().slice(0, 120) : undefined
+  if (backend && !backends.includes(backend)) throw new Error(`There’s no backend ${backend} on this hub: ${backends.length ? `it has ${backends.join(', ')}` : 'it has none yet'}.`)
+  if (on && !backends.length) throw new Error('This hub has nowhere to start machines yet: link a machine of yours (binders host), or set up a cloud, first.')
+  const size = asked.size && asked.size in cloudSizes ? asked.size : undefined
+  const most = Number.isFinite(asked.most) ? Math.min(cloudMost, Math.max(1, Math.round(asked.most!))) : undefined
+  const minutes = Number.isFinite(asked.minutes) ? Math.min(cloudLongest, Math.max(5, Math.round(asked.minutes!))) : undefined
+  return { on, ...(backend ? { backend } : {}), ...(size ? { size } : {}), ...(most ? { most } : {}), ...(minutes ? { minutes } : {}) }
+}
+
 /** An agent set up to take work. Its token is kept apart, hashed, and never in the log. */
 export interface Agent {
   id: string
@@ -151,6 +190,8 @@ export interface Agent {
    * worked as any machine's are; the sandbox holds no Binder's data and no model key.
    */
   sandbox?: boolean
+  /** Its work on machines the hub starts for it, one job each, when it has no runner of its own to wait for work. */
+  cloud?: CloudSettings
   /**
    * A person asked its runners to restart, on the newest runner the hub has: what they're running stops (cards go back
    * on the board), and they start again. A runner acts on one asked after it started.

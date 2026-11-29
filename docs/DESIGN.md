@@ -659,6 +659,38 @@ Built so far:
   change a card, a debrief or a Challenge only for its own job; reading is as for any agent.
 - **Runs, live** (`Hub.setRuns`, `Presence.runs`): each agent's runs (job, state, backend, size, since) go out with its
   presence, never into the log.
+- **An agent set to work in the cloud** (`Agent.cloud`, `POST /api/agents/:id/cloud`, by its owner or the Binder's
+  owners and admins): on, the backend its machines run on (or any that takes one), their size (small, medium, large),
+  how many of its jobs run at once (2, at most 8), and the longest a run lasts (its card's time limit and ten minutes,
+  at most eight hours). A backend that isn't on the hub is refused, and so is turning it on with nowhere to start
+  machines.
+- **The runs** (`CloudRuns` in `hub/src/cloud/runs.ts`, one per Binder): on each change that may make work, and every
+  few seconds, it gives each cloud agent machines up to how many it may have, a job each, as `nextJob` picks them (all
+  kinds of work but shipping a tree, which the hub does). Each run gets its token, then its backend starts the machine
+  with the hub's address and that token and nothing else secret. A run ends when its machine says it's done
+  (`POST /api/cloud/run/end`), when its backend says the machine is gone, when its time is up (its machine is stopped),
+  or when its machine hasn't asked for its job within ten minutes. Its token ends with it. A card its machine left
+  working goes back on the board, saying why, and a job a run didn't do waits 2, 10, then 30 minutes before another
+  machine is started for it, so a job that can't start doesn't start machine after machine. Runs are kept in the
+  Binder's own store, so a hub that restarts goes on watching its machines.
+- **Backends** (`Backends`, `RunBackend`): where machines start. An agent that names none gets a host of yours before a
+  cloud, and the hub's own machine last. The first is the hub's own machine (`LocalBackend`, `BINDERS_CLOUD_LOCAL=1`):
+  a runner in its one-job mode as a process beside the hub, for trying cloud runs out, since the agent's code then runs
+  there with nothing between them.
+- **The machine** (`binders-runner boot`, `runner/src/boot.ts`): asks the hub for its run (`GET /api/cloud/run`: the job,
+  and the repos to clone with GitHub tokens good for an hour, renewed every 40 minutes from `GET /api/cloud/run/git`),
+  clones them as the sandbox's machines do, and runs the runner in one-job mode: it asks for work as any runner does,
+  and a run's token is given its own job (`ownJob`), while it's still to do, and nothing else; it claims it, does it,
+  and ends. What the machine says of itself (`update_profile`) leaves the agent's own runner as it was, and it isn't
+  counted as one of the agent's runners.
+
+Still to build, in this order: a host of yours as a backend (`binders host`: the daemon a machine already runs for the
+brain, starting each run in a container, then in a Firecracker microVM where there's KVM) with the machine image the
+runner is in; models through the hub (a run's Claude Code or Codex calls the hub, which asks the agent's model with its
+sealed key, or a model server on one of your machines, relayed as the brain's are); the web (where machines run, an
+agent's cloud settings, runs live); every cloud card in a tree the hub keeps, with the agent's session kept on the hub,
+so a run that ends mid-card loses nothing and no GitHub write token is on a machine; then the clouds: Azure Container
+Apps dynamic sessions, AWS Lambda MicroVMs and Cloudflare Containers; templates of a Binder's toolchains and caches.
 
 ## Binders' own agent, for work that needs code (built)
 
