@@ -24,7 +24,7 @@ A machine asks the hub for its job, its models and its tools' MCP as it works. E
 | | Use it when | How |
 |---|---|---|
 | **The hub reaches them** (the default) | the hub is on a private network, or anywhere the machines can't reach | the hub opens a channel to each run's machine, through the cloud's own way in, and everything the machine asks of the hub comes back over it (the relay, `shared/relay.ts`). Nothing of the hub is opened to the machines, and only what a machine asks of a hub gets through |
-| **They reach the hub** | the machines can reach the hub's address | each machine calls the hub at its address (`BINDERS_CLOUD_HUB_URL`, or its public one) |
+| **They reach the hub** | the machines can reach the hub's address, its public one or its private one from a network of their own | each machine calls the hub at the address the page proposes: its private one when the hub runs on Azure or EC2 (from its machine's own metadata), else `BINDERS_CLOUD_HUB_URL` or its public one. On Azure that's a **Container Apps job** (nothing runs between runs) in a network peered with the hub's, and on AWS MicroVMs in the hub's own VPC |
 
 Through the relay the machine's runner, tools and links call a proxy on the machine as their hub, and the hub answers
 each request as if it had come to it directly: a WebSocket to the machine on AWS and Cloudflare, plain POSTs on Azure,
@@ -33,7 +33,16 @@ run apart. A machine of yours works the same way: `binders host --listen 4410` (
 yours → The hub reaches it) listens for the hub on that port, gives a line to paste back on the page (where it is, and
 the key only the hub may open its channel with), and joins, links and hosts runs through the hub's channel to it. Its
 line fetches the runner from Binders' own release, as it can't reach the hub for it, and the hub keeps it current from
-then on. Container Apps Jobs on a network that reaches the hub privately are next.
+then on.
+
+A private network, on Azure: the line makes a network `binders-runs` with a range clear of the hub's network and those
+peered with it, peers it both ways with the hub's (or uses `BINDERS_SUBNET`, a subnet you have that reaches the hub),
+asks Azure whether the hub's firewall lets that range in on the hub's port (Network Watcher's IP flow check), and if it
+doesn't, prints the rule and adds it only when you say so. Then a workload-profiles environment in that subnet (internal,
+its way out Azure's own) and a manual job of binders-machine, which the hub starts an execution of for each run with the
+**Container Apps Jobs Operator** role on it. On AWS: a `binders-runs` security group in the hub's VPC (or
+`BINDERS_SUBNETS`), its MicroVMs' network connector in the hub's subnet, and the rule letting that group reach the hub,
+printed and added only when you say so.
 
 The AWS and Cloudflare setups are written from each cloud's documentation and haven't yet been run against a live
 account. Azure's has run against stand-ins of its CLI in the tests.

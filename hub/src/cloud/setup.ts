@@ -22,6 +22,8 @@ export interface SetupView {
   region?: string
   /** Who reaches whom, for the cloud it makes: the hub its machines, or they the hub. */
   reach: 'machine' | 'hub'
+  /** Where its machines reach the hub, when they do and not at its own address (its private one). */
+  hubUrl?: string
   state: SetupState
   steps: { at: string; text: string }[]
   error?: string
@@ -106,6 +108,45 @@ export function openSealed(line: string, privateKey: string): Record<string, unk
   return result as Record<string, unknown>
 }
 
+/** Where the hub runs, as its machine's own metadata says (never a credential): for a cloud's network to reach it. */
+export interface HubFacts {
+  /** An Azure VM: its resource id and private address. */
+  azure?: { vm: string; ip: string }
+  /** An EC2 instance: its VPC, subnet, security groups and private address. */
+  aws?: { vpc: string; subnet: string; groups: string[]; ip: string }
+}
+
+/** The hub's facts, asked of Azure's instance metadata, else AWS's (IMDSv2), each quickly; nothing anywhere else. */
+export async function hubFacts(fetchImpl: typeof fetch = fetch): Promise<HubFacts> {
+  const quick = { signal: AbortSignal.timeout(2_000) }
+  try {
+    const answer = await fetchImpl('http://169.254.169.254/metadata/instance?api-version=2021-02-01', { headers: { Metadata: 'true' }, ...quick })
+    if (answer.ok) {
+      const meta = (await answer.json()) as { compute?: { resourceId?: string }; network?: { interface?: { ipv4?: { ipAddress?: { privateIpAddress?: string }[] } }[] } }
+      const vm = meta.compute?.resourceId
+      const ip = meta.network?.interface?.[0]?.ipv4?.ipAddress?.[0]?.privateIpAddress
+      if (vm && ip && /^\/subscriptions\/[\w-]+\/resourceGroups\/[\w.()-]+\/providers\/Microsoft\.Compute\/virtualMachines\/[\w.-]+$/i.test(vm)) return { azure: { vm, ip } }
+    }
+  } catch {
+    // Not on Azure.
+  }
+  try {
+    const token = await (await fetchImpl('http://169.254.169.254/latest/api/token', { method: 'PUT', headers: { 'X-aws-ec2-metadata-token-ttl-seconds': '60' }, ...quick })).text()
+    const ask = async (path: string) => {
+      const answer = await fetchImpl(`http://169.254.169.254/latest/meta-data/${path}`, { headers: { 'X-aws-ec2-metadata-token': token }, signal: AbortSignal.timeout(2_000) })
+      if (!answer.ok) throw new Error(String(answer.status))
+      return (await answer.text()).trim()
+    }
+    const mac = await ask('mac')
+    const at = `network/interfaces/macs/${mac}`
+    const [vpc, subnet, groups, ip] = await Promise.all([ask(`${at}/vpc-id`), ask(`${at}/subnet-id`), ask(`${at}/security-group-ids`), ask('local-ipv4')])
+    if (/^vpc-[0-9a-f]+$/.test(vpc) && /^subnet-[0-9a-f]+$/.test(subnet)) return { aws: { vpc, subnet, groups: groups.split(/\s+/).filter((g) => /^sg-[0-9a-f]+$/.test(g)), ip } }
+  } catch {
+    // Not on AWS.
+  }
+  return {}
+}
+
 export interface CloudSetupsOptions {
   kv: KV
   clouds: CloudStore
@@ -120,6 +161,9 @@ export interface CloudSetupsOptions {
   pin?: (image: string) => Promise<string>
   /** The hub's own Azure identity, when it has one (azurePrincipal). */
   principal?: () => Promise<string | undefined>
+  /** Where the hub runs (hubFacts), and the port it listens on: for machines on a network of their own to reach it. */
+  facts?: () => Promise<HubFacts>
+  port?: number
   /** How long to keep trying a cloud that was just made, while its permissions reach it: tries, and the wait between. */
   connecting?: { tries: number; waitMs: number }
 }
@@ -151,14 +195,24 @@ export class CloudSetups {
    * A setup begun for Azure or AWS: its code, the line to paste (the whole script, so a shell that can't reach the hub
    * has it all the same), the script as it reads, and the shell to paste it in.
    */
-  async start(by: string, kind: SetupKind, region: string, reach: 'machine' | 'hub' = 'hub') {
+  async start(by: string, kind: SetupKind, region: string, reach: 'machine' | 'hub' = 'hub', hubUrl?: string) {
     if (kind !== 'azure' && kind !== 'aws') throw new Refused('Azure and AWS are set up from their own shell; Cloudflare with a token.')
     if (reach !== 'machine' && reach !== 'hub') throw new Refused('Say who reaches whom: the machines the hub, or the hub the machines.')
+    let address: string | undefined
+    if (reach === 'machine' && hubUrl) {
+      try {
+        const url = new URL(hubUrl)
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error()
+        address = url.origin
+      } catch {
+        throw new Refused('Give the hub’s address as its machines reach it: an http or https address.')
+      }
+    }
     const regions = kind === 'azure' ? azureRegions : awsRegions
     if (!regions.some(([id]) => id === region)) throw new Refused(`Choose one of the regions where ${words[kind]} has ${kind === 'azure' ? 'session pools' : 'MicroVMs'}.`)
     const code = randomBytes(18).toString('base64url')
     const pair = generateKeyPairSync('x25519')
-    const kept: Kept = { code, kind, region, reach, by, at: new Date().toISOString(), state: 'waiting', steps: [], seal: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }
+    const kept: Kept = { code, kind, region, reach, ...(address ? { hubUrl: address } : {}), by, at: new Date().toISOString(), state: 'waiting', steps: [], seal: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }
     await this.save(kept)
     const script = await this.script(kept, pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'))
     return { code, command: `echo ${gzipSync(script, { level: 9 }).toString('base64')} | base64 -d | gunzip | bash`, script, open: shellFor(kind, region) }
@@ -181,9 +235,21 @@ export class CloudSetups {
       log.warn({ image: this.o.image, why: error.message }, 'The machine image’s digest wasn’t found: the setup names it by its tag')
       return this.o.image
     }) : this.o.image
-    const values: Record<string, string> = { __HUB__: this.o.publicUrl, __CODE__: kept.code, __REGION__: kept.region ?? '', __IMAGE__: image, __PRINCIPAL__: principal, __REACH__: kept.reach, __SEAL__: seal }
+    // Where the hub is, for a network of the cloud's own to reach it: its VM (Azure) or its VPC (AWS), and its address.
+    const facts = kept.reach === 'machine' ? await this.o.facts?.().catch(() => ({}) as HubFacts) : undefined
+    const values: Record<string, string> = {
+      __HUB__: this.o.publicUrl, __CODE__: kept.code, __REGION__: kept.region ?? '', __IMAGE__: image, __PRINCIPAL__: principal, __REACH__: kept.reach, __SEAL__: seal,
+      __HUB_ADDRESS__: kept.hubUrl ?? '', __HUB_VM__: facts?.azure?.vm ?? '', __HUB_VPC__: facts?.aws?.vpc ?? '', __HUB_SUBNET__: facts?.aws?.subnet ?? '', __HUB_GROUPS__: facts?.aws?.groups.join(' ') ?? '',
+    }
     for (const value of Object.values(values)) if (/['\n\\]/.test(value)) throw new Refused('A setup value can’t go in the script as it is.')
-    return template.replace('# __COMMON__\n', common).replace(/__(HUB|CODE|REGION|IMAGE|PRINCIPAL|REACH|SEAL)__/g, (name) => values[name] ?? '')
+    return template.replace('# __COMMON__\n', common).replace(/__(HUB_ADDRESS|HUB_VM|HUB_VPC|HUB_SUBNET|HUB_GROUPS|HUB|CODE|REGION|IMAGE|PRINCIPAL|REACH|SEAL)__/g, (name) => values[name] ?? '')
+  }
+
+  /** The hub's private address, where it has one (an Azure VM, an EC2 instance), for a cloud's machines on its network. */
+  async privateAddress(): Promise<{ azure?: string; aws?: string }> {
+    const facts = await this.o.facts?.().catch(() => ({}) as HubFacts)
+    const port = this.o.port ?? 4400
+    return { ...(facts?.azure ? { azure: `http://${facts.azure.ip}:${port}` } : {}), ...(facts?.aws ? { aws: `http://${facts.aws.ip}:${port}` } : {}) }
   }
 
   /** A setup's paste-back: what its script made, sealed to its key, opened and connected as a report of it would be. */
@@ -216,7 +282,7 @@ export class CloudSetups {
   /** A cloud made by a setup, connected: added (in place of one it made before), and tried until it answers. */
   async connect(kept: Kept, result: Record<string, unknown>) {
     const { tries, waitMs } = this.o.connecting ?? { tries: 16, waitMs: 15_000 }
-    const input = { ...result, kind: kept.kind, reach: kept.reach ?? 'machine', name: `${words[kept.kind]} ${kept.region ?? ''}`.trim() }
+    const input = { ...result, kind: kept.kind, reach: kept.reach ?? 'machine', ...(kept.reach === 'machine' && kept.hubUrl ? { hubUrl: kept.hubUrl } : {}), name: `${words[kept.kind]} ${kept.region ?? ''}`.trim() }
     let why = ''
     for (let i = 0; i < tries; i++) {
       try {

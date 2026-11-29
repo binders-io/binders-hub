@@ -49,6 +49,8 @@ export interface RunBackend {
    * they ask of the hub comes back through the relay (`hub`), for a hub they can't reach.
    */
   reach?: 'machine' | 'hub'
+  /** Where its machines reach the hub, when that isn't the hub's own address: its private one, for a network of its own. */
+  hubUrl?: string
   /** The way to a run's machine for the relay's channel, when the hub reaches it. */
   channel?(ref: string, key: string): Promise<RelayChannel>
 }
@@ -265,7 +267,7 @@ export class CloudRuns {
       const relayed = backend.reach === 'hub'
       if (relayed && (!backend.channel || !this.o.relays)) throw new Error('the hub can’t relay for its machines here')
       if (relayed) run.relay = randomBytes(24).toString('base64url')
-      const env = { BINDERS_URL: this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id, ...(run.relay ? { BINDERS_RELAY_KEY: run.relay } : {}) }
+      const env = { BINDERS_URL: backend.hubUrl ?? this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id, ...(run.relay ? { BINDERS_RELAY_KEY: run.relay } : {}) }
       const started = await backend.start({ id: run.id, agent: { id: agent.id, name: agent.name }, binder: this.o.space, env, size: run.size, minutes, image: this.o.image ?? defaultImage })
       // Ended already, while it started (a machine quicker than its own start's answer): nothing more to keep.
       if (!this.runs.has(run.id)) return

@@ -797,8 +797,19 @@ Built so far:
   from the page carries the installer itself and fetches the runner from Binders' release (each release attaches
   `binders-runner.mjs`), as it can't reach the hub; runner 0.23.0.
 
-Cloud runs are built. What's left: Container Apps Jobs on a network that reaches the hub privately (Azure, nothing
-idle) and the same for AWS's VPCs, and running the AWS and Cloudflare setups against live accounts.
+- **Machines that reach the hub on a network of their own** (`hub/src/cloud/jobs.ts`, `hubFacts` in
+  `hub/src/cloud/setup.ts`): each cloud keeps the address its machines reach the hub at (`hubUrl`), which the page
+  proposes from the hub's machine's own metadata (Azure's instance metadata: its VM and private address; EC2's IMDSv2:
+  its VPC, subnet, groups and address; never a credential). On Azure that's a Container Apps job, nothing running
+  between runs (`AzureJobs`: an execution per run through Azure's resource manager, `POST {job}/start` with the whole
+  template and the run's variables, followed by `GET …/executions/{name}` and stopped by `…/stop`, as the hub's own
+  identity or a service principal with the Container Apps Jobs Operator role on the job; the job holds no secrets and no
+  identity, and the run's token in its template lasts the run). Its setup makes a network clear of the hub's and its
+  peers', peers it both ways, checks the hub's firewall with Network Watcher and adds a rule only when asked. On AWS,
+  MicroVMs in the hub's VPC with a group of their own. Tested against stand-ins of Azure's resource manager, `az` and
+  `aws`; not yet run live.
+
+Cloud runs are built. What's left: running the private-network routes, AWS and Cloudflare against live accounts.
 
 ## Binders' own agent, for work that needs code (built)
 

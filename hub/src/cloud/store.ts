@@ -3,6 +3,7 @@ import { Refused } from '../hub.ts'
 import type { Sealer } from '../secrets.ts'
 import type { Backends, RunBackend } from './runs.ts'
 import { AzureSessions, CloudflareContainers, LambdaMicroVMs } from './sessions.ts'
+import { AzureJobs } from './jobs.ts'
 
 // The clouds a hub's admins set up from its Settings (Cloud runs), beside any its environment sets: each a backend for
 // cloud runs, kept in the hub's store with its secret sealed, checked when it's added, and usable at once.
@@ -16,6 +17,10 @@ export interface CloudConfig {
   name: string
   /** Azure: the session pool's management endpoint. Cloudflare: the Worker's address. */
   endpoint?: string
+  /** Azure Container Apps Jobs: the job's resource id (its machines reach the hub; nothing runs between runs). */
+  job?: string
+  /** Where its machines reach the hub, when not at the hub's own address: its private one, from a network of its own. */
+  hubUrl?: string
   /** Azure: how the hub signs in, as its VM's own identity or a service principal. */
   identity?: 'managed' | 'principal'
   tenant?: string
@@ -51,12 +56,13 @@ export function backendOf(config: CloudConfig, secret: string | undefined, fetch
   const reach = config.reach ?? 'machine'
   if (config.kind === 'azure') {
     const auth = config.identity === 'managed' ? { managed: true as const, ...(config.clientId ? { clientId: config.clientId } : {}) } : { tenant: config.tenant!, clientId: config.clientId!, secret: secret ?? '' }
+    if (config.job) return withId(new AzureJobs({ job: config.job, auth, name: config.name, ...(config.hubUrl ? { hubUrl: config.hubUrl } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
     return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, reach, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   }
   if (config.kind === 'cloudflare') return withId(new CloudflareContainers({ url: config.endpoint!, secret: secret ?? '', name: config.name, reach, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   // Its keys, sealed as one: the IAM user its setup made for the hub.
   const keys = secret ? (JSON.parse(secret) as { accessKeyId: string; secretAccessKey: string }) : undefined
-  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, reach, ...(keys ? { credentials: keys } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, reach, ...(config.hubUrl ? { hubUrl: config.hubUrl } : {}), ...(keys ? { credentials: keys } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
 }
 
 /** The backend under the id the store gave it, whatever the cloud would call itself. */
@@ -72,7 +78,18 @@ export function cloudFrom(input: Record<string, unknown>, by: string): { config:
   const name = text(input.name, 60) ?? (kind === 'azure' ? 'Azure' : kind === 'cloudflare' ? 'Cloudflare' : 'AWS')
   if (input.reach !== undefined && input.reach !== 'machine' && input.reach !== 'hub') throw new Refused('Say who reaches whom: the machines the hub, or the hub the machines.')
   const reach = input.reach === 'hub' ? ('hub' as const) : undefined
-  const base = { id: `${kind}:${slug(name)}`, kind, name, ...(reach ? { reach } : {}), addedBy: by, addedAt: new Date().toISOString() } as CloudConfig
+  // Where its machines reach the hub, when not at its own address (a private one): http too, on a network of its own.
+  let hubUrl: string | undefined
+  if (input.hubUrl !== undefined && input.hubUrl !== '') {
+    try {
+      const url = new URL(String(input.hubUrl))
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error()
+      hubUrl = url.origin
+    } catch {
+      throw new Refused('Give the hub’s address as its machines reach it: an http or https address.')
+    }
+  }
+  const base = { id: `${kind}:${slug(name)}`, kind, name, ...(reach ? { reach } : {}), ...(hubUrl && !reach ? { hubUrl } : {}), addedBy: by, addedAt: new Date().toISOString() } as CloudConfig
   const https = (value: unknown, what: string, host?: RegExp) => {
     const url = text(value, 500)
     let parsed: URL
@@ -91,13 +108,17 @@ export function cloudFrom(input: Record<string, unknown>, by: string): { config:
     return found
   }
   if (kind === 'azure') {
-    const endpoint = https(input.endpoint, 'the session pool’s management endpoint', /\.azurecontainerapps\.io$/)
-    if (input.identity === 'managed') return { config: { ...base, endpoint, identity: 'managed', ...(text(input.clientId, 80) ? { clientId: text(input.clientId, 80) } : {}) } }
+    // A Container Apps job (its resource id) or a session pool (its management endpoint).
+    const job = text(input.job, 400)
+    if (job && !/^\/subscriptions\/[\w-]+\/resourceGroups\/[\w.()-]+\/providers\/Microsoft\.App\/jobs\/[\w-]+$/i.test(job)) throw new Refused('That isn’t a Container Apps job’s resource id.')
+    if (job && reach) throw new Refused('A Container Apps job takes no requests: its machines reach the hub, so the hub can’t reach them.')
+    const place = job ? { job } : { endpoint: https(input.endpoint, 'the session pool’s management endpoint', /\.azurecontainerapps\.io$/) }
+    if (input.identity === 'managed') return { config: { ...base, ...place, identity: 'managed', ...(text(input.clientId, 80) ? { clientId: text(input.clientId, 80) } : {}) } }
     const tenant = text(input.tenant, 80)
     const clientId = text(input.clientId, 80)
     const secret = text(input.secret, 400)
     if (!tenant || !clientId || !secret) throw new Refused('A service principal needs its tenant, its client id and a secret: or have the hub sign in as its VM’s own identity.')
-    return { config: { ...base, endpoint, identity: 'principal', tenant, clientId }, secret }
+    return { config: { ...base, ...place, identity: 'principal', tenant, clientId }, secret }
   }
   if (kind === 'cloudflare') {
     const endpoint = https(input.endpoint, 'your Worker’s address')

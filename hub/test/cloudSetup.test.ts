@@ -16,7 +16,7 @@ import { buildServer } from '../src/server.ts'
 import { Webhooks } from '../src/webhooks.ts'
 import { Backends } from '../src/cloud/runs.ts'
 import { CloudStore } from '../src/cloud/store.ts'
-import { CloudSetups, openSealed } from '../src/cloud/setup.ts'
+import { CloudSetups, hubFacts, openSealed } from '../src/cloud/setup.ts'
 import { pinnedImage } from '../src/cloud/oci.ts'
 import { oneSpace, until } from './helpers.ts'
 
@@ -126,7 +126,7 @@ esac`)
     }) as typeof fetch
     const set = await setUp(managed, '11111111-2222-3333-4444-555555555555')
     try {
-      const { code, command } = await set.setups.start('boss', 'azure', 'westeurope', 'machine')
+      const { code, command } = await set.setups.start('boss', 'azure', 'westeurope')
       const az = await fakeCli('az', `
 case "$*" in
   "account list"*) echo "sub-enabled" ;;
@@ -141,7 +141,7 @@ esac`)
       assert.ok(calls.some((c) => c.startsWith('role assignment create --assignee-object-id 11111111-2222-3333-4444-555555555555')))
       assert.ok(!calls.some((c) => c.startsWith('ad sp')), 'no service principal')
       await until(async () => (await set.setups.view(code))?.state === 'done', 60_000)
-      assert.deepEqual(set.clouds.list().map((c) => [c.id, c.identity, c.hasSecret, c.reach]), [['azure:azure-westeurope', 'managed', false, undefined]], 'its machines reach the hub, as asked')
+      assert.deepEqual(set.clouds.list().map((c) => [c.id, c.identity, c.hasSecret, c.reach]), [['azure:azure-westeurope', 'managed', false, 'hub']])
     } finally {
       await set.close()
     }
@@ -185,7 +185,7 @@ case "$*" in
   "ec2 describe-vpcs"*) echo vpc-1 ;;
   "ec2 describe-subnets"*) printf 'subnet-a\\tsubnet-b\\n' ;;
   "ec2 describe-security-groups"*) echo sg-1 ;;
-  "lambda-microvms create-network-connector"*) echo '{"networkConnectorArn":"arn:aws:lambda:eu-west-1:123456789012:network-connector:binders-runs"}' ;;
+  "lambda-core create-network-connector"*) echo '{"networkConnectorArn":"arn:aws:lambda:eu-west-1:123456789012:network-connector:binders-runs"}' ;;
   "iam get-user"*) exit 1 ;;
   "iam create-access-key"*) printf 'AKIAABCDEFGHIJKLMNOP\\tsecret-key-from-aws\\n' ;;
 esac`)
@@ -194,7 +194,8 @@ esac`)
       const calls = await aws.calls()
       assert.ok(calls.some((c) => c.startsWith('s3 cp ') && c.includes('s3://binders-runs-123456789012-eu-west-1/binders-machine.zip')))
       assert.ok(calls.some((c) => c.startsWith('lambda-microvms create-microvm-image --name binders-machine --code-artifact uri=s3://binders-runs-123456789012-eu-west-1/binders-machine.zip')))
-      assert.ok(calls.some((c) => c.startsWith('lambda-microvms create-network-connector --name binders-runs --subnet-ids subnet-a subnet-b --security-group-ids sg-1')))
+      const connector = calls.find((c) => c.startsWith('lambda-core create-network-connector --name binders-runs --operator-role arn:aws:iam::123456789012:role/other'))!
+      assert.ok(connector.includes('"SubnetIds":["subnet-a","subnet-b"]') && connector.includes('"SecurityGroupIds":["sg-1"]') && connector.includes('"AssociatedComputeResourceTypes":["MicroVm"]'), connector)
       const policy = calls.find((c) => c.startsWith('iam put-user-policy --user-name binders-hub-runs'))!
       assert.match(policy, /lambda:RunMicrovm/)
       assert.match(policy, /iam:PassRole","Resource":"arn:aws:iam::123456789012:role\/binders-microvm-run"/)
@@ -271,7 +272,7 @@ esac`)
       const ran = await run(script.replace('sleep 10', 'true'), aws.dir)
       assert.equal(ran.code, 0, ran.out)
       const calls = await aws.calls()
-      assert.ok(!calls.some((c) => c.startsWith('lambda-microvms create-network-connector') || c.startsWith('ec2 ')), 'no network connector: the hub reaches it')
+      assert.ok(!calls.some((c) => c.includes('create-network-connector') || c.startsWith('ec2 ')), 'no network connector: the hub reaches it')
     } finally {
       await set.close()
     }
@@ -306,5 +307,112 @@ describe('the machine image a setup gives its cloud', () => {
     } finally {
       await set.close()
     }
+  })
+})
+
+describe('a cloud whose machines reach the hub on a network of its own', () => {
+  const hubVm = '/subscriptions/hubsub-1/resourceGroups/hub-rg/providers/Microsoft.Compute/virtualMachines/hub-vm'
+  /** Azure's resource manager and the hub's identity, answering the hub's check of the job. */
+  const arm = (async (url: string | URL) => {
+    const at = String(url)
+    if (at.startsWith('http://169.254.169.254/metadata/identity/')) return new Response(JSON.stringify({ access_token: 'arm-token', expires_in: 3600 }))
+    if (at.startsWith('https://management.azure.com/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob?')) return new Response('{}')
+    return new Response('{}', { status: 404 })
+  }) as typeof fetch
+
+  it('on Azure: a Container Apps job in a network peered with the hub’s, the hub’s firewall checked, and the job connected', { timeout: 180_000 }, async () => {
+    const set = await setUp(arm, '11111111-2222-3333-4444-555555555555')
+    try {
+      ;(set.setups as unknown as { o: { facts: () => Promise<unknown>; port: number } }).o.facts = async () => ({ azure: { vm: hubVm, ip: '10.100.10.4' } })
+      ;(set.setups as unknown as { o: { port: number } }).o.port = 4400
+      assert.deepEqual(await set.setups.privateAddress(), { azure: 'http://10.100.10.4:4400' })
+      const { code, script, command } = await set.setups.start('boss', 'azure', 'eastus2', 'machine', 'http://10.100.10.4:4400')
+      assert.match(script, /HUB_VM='\/subscriptions\/hubsub-1\/resourceGroups\/hub-rg\/providers\/Microsoft.Compute\/virtualMachines\/hub-vm'/)
+      assert.match(script, /HUB_ADDRESS='http:\/\/10.100.10.4:4400'/)
+      const az = await fakeCli('az', `
+case "$*" in
+  "account show"*) echo "Contoso" ;;
+  "containerapp env show"*|"containerapp job show --name bindersjob --resource-group binders-runs -o none"|"network vnet show --name binders-runs --resource-group binders-runs -o none") exit 1 ;;
+  "vm show"*) echo "/subscriptions/hubsub-1/resourceGroups/hub-rg/providers/Microsoft.Network/networkInterfaces/hub-nic" ;;
+  "network nic show --ids"*"subnet.id"*) echo "/subscriptions/hubsub-1/resourceGroups/hub-rg/providers/Microsoft.Network/virtualNetworks/hub-vnet/subnets/hub-sn" ;;
+  "network nic show --ids"*"networkSecurityGroup.id"*) echo "/subscriptions/hubsub-1/resourceGroups/hub-rg/providers/Microsoft.Network/networkSecurityGroups/hub-nsg" ;;
+  "network vnet show --ids"*) printf '10.100.0.0/16\\n10.240.0.0/16\\n10.2.0.0/16\\n' ;;
+  "network vnet show --name binders-runs --resource-group binders-runs --query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.Network/virtualNetworks/binders-runs" ;;
+  "network vnet show --name binders-runs --resource-group binders-runs --query addressSpace"*) echo "10.241.0.0/24" ;;
+  "network watcher test-ip-flow"*) echo Deny ;;
+  "containerapp job show --name bindersjob --resource-group binders-runs --query id"*) echo "/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob" ;;
+esac`)
+      const ran = await run(command, az.dir)
+      assert.equal(ran.code, 0, ran.out)
+      const calls = await az.calls()
+      assert.ok(calls.includes('network vnet create --name binders-runs --resource-group binders-runs --location eastus2 --address-prefixes 10.241.0.0/24 --subnet-name jobs --subnet-prefixes 10.241.0.0/27 -o none'), 'a range clear of the hub’s network and its peers')
+      assert.ok(calls.includes('network vnet subnet update --name jobs --vnet-name binders-runs --resource-group binders-runs --delegations Microsoft.App/environments -o none'))
+      assert.ok(calls.some((c) => c.startsWith('network vnet peering create --name to-hub --vnet-name binders-runs') && c.includes('--remote-vnet /subscriptions/hubsub-1/resourceGroups/hub-rg/providers/Microsoft.Network/virtualNetworks/hub-vnet')))
+      assert.ok(calls.some((c) => c.startsWith('network vnet peering create --name binders-runs-s1 --vnet-name hub-vnet --resource-group hub-rg --subscription hubsub-1')), 'and back, from the hub’s side')
+      assert.ok(calls.some((c) => c.startsWith('network watcher test-ip-flow --vm ' + hubVm + ' --direction Inbound --protocol TCP --local 10.100.10.4:4400 --remote 10.241.0.1:50000')))
+      assert.match(ran.out, /az network nsg rule create --nsg-name hub-nsg --resource-group hub-rg --subscription hubsub-1 --name AllowBindersRuns .*--source-address-prefixes 10\.241\.0\.0\/24 --destination-address-prefixes 10\.100\.10\.4 --destination-port-ranges 4400/)
+      assert.ok(!calls.some((c) => c.startsWith('network nsg rule create')), 'the hub’s firewall is left as it is unless asked')
+      assert.ok(calls.some((c) => c.startsWith('containerapp env create --name binders-jobs') && c.includes('--infrastructure-subnet-resource-id /subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.Network/virtualNetworks/binders-runs/subnets/jobs --internal-only true')))
+      const job = calls.find((c) => c.startsWith('containerapp job create --name bindersjob'))!
+      for (const part of ['--environment binders-jobs', '--trigger-type Manual', '--replica-timeout 28800', '--replica-retry-limit 0', '--image ghcr.io/binders-io/binders-machine:0.1.48', '--workload-profile-name Consumption']) assert.ok(job.includes(part), part)
+      assert.ok(calls.some((c) => c.startsWith('role assignment create --assignee-object-id 11111111-2222-3333-4444-555555555555') && c.includes('--role Container Apps Jobs Operator --scope /subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob')))
+      assert.ok(!calls.some((c) => c.startsWith('containerapp sessionpool')), 'no session pool: nothing runs between runs')
+      await until(async () => (await set.setups.view(code))?.state === 'done', 60_000)
+      assert.deepEqual(set.clouds.list().map((c) => [c.id, c.job, c.hubUrl, c.reach]), [['azure:azure-eastus2', '/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob', 'http://10.100.10.4:4400', undefined]])
+      assert.equal(set.backends.get('azure:azure-eastus2')?.hubUrl, 'http://10.100.10.4:4400')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('on AWS: MicroVMs in the hub’s VPC, with a group of their own the hub’s may let in', { timeout: 180_000 }, async () => {
+    const set = await setUp(azure())
+    try {
+      ;(set.setups as unknown as { o: { facts: () => Promise<unknown> } }).o.facts = async () => ({ aws: { vpc: 'vpc-0abc', subnet: 'subnet-0hub', groups: ['sg-0hub', 'sg-0other'], ip: '172.31.5.9' } })
+      const { script } = await set.setups.start('boss', 'aws', 'eu-west-1', 'machine', 'http://172.31.5.9:4400')
+      const aws = await fakeCli('aws', `
+case "$*" in
+  "sts get-caller-identity"*) echo 123456789012 ;;
+  "iam get-role --role-name binders-microvm-run"*) echo "arn:aws:iam::123456789012:role/binders-microvm-run" ;;
+  "iam get-role"*) echo "arn:aws:iam::123456789012:role/other" ;;
+  "lambda-microvms list-microvm-images"*) echo '{"images":[{"name":"binders-machine","imageArn":"arn:aws:lambda:eu-west-1:123456789012:microvm-image:binders-machine"}]}' ;;
+  "lambda-microvms get-microvm-image"*) echo CREATED ;;
+  "ec2 describe-security-groups"*) echo None ;;
+  "ec2 create-security-group"*) echo sg-0runs ;;
+  "lambda-core create-network-connector"*) echo '{"networkConnectorArn":"arn:aws:lambda:eu-west-1:123456789012:network-connector:binders-runs"}' ;;
+  "iam create-access-key"*) printf 'AKIAABCDEFGHIJKLMNOP\\tsecret-key-from-aws\\n' ;;
+esac`)
+      const ran = await run(script.replace('sleep 10', 'true'), aws.dir)
+      assert.equal(ran.code, 0, ran.out)
+      const calls = await aws.calls()
+      assert.ok(calls.some((c) => c.startsWith('ec2 create-security-group --group-name binders-runs') && c.includes('--vpc-id vpc-0abc')))
+      const connector = calls.find((c) => c.startsWith('lambda-core create-network-connector'))!
+      assert.ok(connector.includes('"SubnetIds":["subnet-0hub"]') && connector.includes('"SecurityGroupIds":["sg-0runs"]'), connector)
+      assert.match(ran.out, /aws ec2 authorize-security-group-ingress --group-id sg-0hub --protocol tcp --port 4400 --source-group sg-0runs/)
+      assert.ok(!calls.some((c) => c.startsWith('ec2 authorize-security-group-ingress')), 'the hub’s group is left as it is unless asked')
+      assert.ok(!calls.some((c) => c.startsWith('ec2 describe-vpcs')), 'not the default VPC: the hub’s')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('knows where the hub runs from its machine’s own metadata, and asks for nothing secret', async () => {
+    const asked: string[] = []
+    const onAzure = (async (url: string | URL) => {
+      asked.push(String(url))
+      return new Response(JSON.stringify({ compute: { resourceId: '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm' }, network: { interface: [{ ipv4: { ipAddress: [{ privateIpAddress: '10.0.0.4' }] } }] } }))
+    }) as typeof fetch
+    assert.deepEqual(await hubFacts(onAzure), { azure: { vm: '/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm', ip: '10.0.0.4' } })
+    assert.ok(asked.every((a) => !a.includes('identity') && !a.includes('credentials')))
+    const values: Record<string, string> = { mac: '0a:1b', 'network/interfaces/macs/0a:1b/vpc-id': 'vpc-0abc', 'network/interfaces/macs/0a:1b/subnet-id': 'subnet-0def', 'network/interfaces/macs/0a:1b/security-group-ids': 'sg-01\nsg-02', 'local-ipv4': '172.31.5.9' }
+    const onAws = (async (url: string | URL, init?: RequestInit) => {
+      const at = String(url)
+      if (at.includes('/metadata/instance')) return new Response('', { status: 404 })
+      if (at.endsWith('/latest/api/token') && init?.method === 'PUT') return new Response('imds-token')
+      const value = values[at.replace('http://169.254.169.254/latest/meta-data/', '')]
+      return value === undefined ? new Response('', { status: 404 }) : new Response(value)
+    }) as typeof fetch
+    assert.deepEqual(await hubFacts(onAws), { aws: { vpc: 'vpc-0abc', subnet: 'subnet-0def', groups: ['sg-01', 'sg-02'], ip: '172.31.5.9' } })
+    assert.deepEqual(await hubFacts((async () => { throw new Error('nowhere') }) as typeof fetch), {})
   })
 })

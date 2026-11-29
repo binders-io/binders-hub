@@ -17,7 +17,7 @@ interface BackendView { id: string; kind: string; label: string; ready: boolean 
 interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; addedBy: string; ready: boolean }
 type Reach = 'hub' | 'machine'
 interface Dialed { id: string; name: string; addresses: string[]; port: number; open: boolean }
-interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string }
+interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string; privateHubUrl?: { azure?: string; aws?: string } }
 interface SetupView { code: string; kind: string; state: 'waiting' | 'running' | 'connecting' | 'choosing' | 'done' | 'failed'; steps: { at: string; text: string }[]; error?: string; cloud?: string }
 type Kind = 'azure' | 'aws' | 'cloudflare' | 'machine'
 
@@ -137,20 +137,26 @@ function Steps({ setup }: { setup?: SetupView }) {
   )
 }
 
-/** Who reaches whom, for the cloud being connected. */
-function ReachChoice({ value, onChange, hubUrl, disabled }: { value: Reach; onChange: (reach: Reach) => void; hubUrl?: string; disabled?: boolean }) {
+/** Who reaches whom, for the cloud being connected; for its machines reaching the hub, the address they reach it at. */
+function ReachChoice({ value, onChange, hubUrl, disabled, hubWords, machineWords, address, onAddress }: { value: Reach; onChange: (reach: Reach) => void; hubUrl?: string; disabled?: boolean; hubWords?: string; machineWords?: string; address?: string; onAddress?: (address: string) => void }) {
   const name = useId()
   return (
     <fieldset className="cloud-reach" disabled={disabled}>
       <legend className="field-label">How its machines and the hub talk</legend>
       <label>
         <input type="radio" name={name} checked={value === 'hub'} onChange={() => onChange('hub')} />
-        <span><strong>The hub reaches them</strong> <span className="faint">For a hub they can’t reach, such as one on a private network. Nothing of the hub is opened to them.</span></span>
+        <span><strong>The hub reaches them</strong> <span className="faint">{hubWords ?? 'For a hub they can’t reach, such as one on a private network. Nothing of the hub is opened to them.'}</span></span>
       </label>
       <label>
         <input type="radio" name={name} checked={value === 'machine'} onChange={() => onChange('machine')} />
-        <span><strong>They reach the hub</strong> <span className="faint">At {hubUrl ?? 'its address'}, which they must be able to reach.</span></span>
+        <span><strong>They reach the hub</strong> <span className="faint">{machineWords ?? `At ${hubUrl ?? 'its address'}, which they must be able to reach.`}</span></span>
       </label>
+      {value === 'machine' && onAddress && (
+        <label className="field cloud-address">
+          <span className="field-label">The hub’s address, as they reach it</span>
+          <input value={address ?? ''} onChange={(e) => onAddress(e.target.value)} spellCheck={false} placeholder={hubUrl} />
+        </label>
+      )}
     </fieldset>
   )
 }
@@ -190,6 +196,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
   const [region, setRegion] = useState('')
   const [reach, setReach] = useState<Reach>('hub')
   const [hubUrl, setHubUrl] = useState<string>()
+  const [address, setAddress] = useState('')
   const [line, setLine] = useState<{ code: string; command: string; script?: string }>()
   const [copied, setCopied] = useState(false)
   const setup = useSetup(line?.code, onDone)
@@ -199,6 +206,8 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
       setRegions(list)
       setRegion(list[0]?.id ?? '')
       setHubUrl(got.hubUrl)
+      // On a network of their own, its machines reach the hub at its private address, where it has one.
+      setAddress(got.privateHubUrl?.[kind] ?? got.hubUrl ?? '')
     }, () => undefined)
   }, [kind])
   const shell = kind === 'azure' ? 'https://shell.azure.com/bash' : `https://${region}.console.aws.amazon.com/cloudshell/home?region=${region}`
@@ -206,7 +215,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
     // The shell opens at once, from the click itself, so no blocker stops it; the line follows, on the clipboard.
     window.open(shell, '_blank', 'noopener')
     void attempt(async () => {
-      const made = await call<{ code: string; command: string; script?: string }>('POST', '/api/cloud/setup', { kind, region, reach })
+      const made = await call<{ code: string; command: string; script?: string }>('POST', '/api/cloud/setup', { kind, region, reach, ...(reach === 'machine' && address.trim() ? { hubUrl: address.trim() } : {}) })
       setLine(made)
       setCopied(await navigator.clipboard?.writeText(made.command).then(() => true, () => false) ?? false)
     })
@@ -220,7 +229,9 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
           {regions.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
         </select>
       </label>
-      <ReachChoice value={reach} onChange={(next) => { setReach(next); setLine(undefined) }} hubUrl={hubUrl} disabled={!!line && setup?.state !== 'failed'} />
+      <ReachChoice value={reach} onChange={(next) => { setReach(next); setLine(undefined) }} hubUrl={hubUrl} disabled={!!line && setup?.state !== 'failed'} address={address} onAddress={setAddress}
+        hubWords={kind === 'azure' ? 'A session pool: for a hub they can’t reach, such as one on a private network. Azure keeps one session of it ready.' : undefined}
+        machineWords={kind === 'azure' ? 'A Container Apps job: nothing runs between jobs. On a network peered with the hub’s, when the hub is on Azure (it checks the hub’s firewall lets them in).' : 'From the hub’s own VPC, when the hub is on EC2 (it gives them a security group the hub’s may let in).'} />
       {!line ? (
         <button type="button" className="button primary" onClick={begin} disabled={!region}><ExternalLink size={14} aria-hidden="true" /> Open {name}</button>
       ) : (
@@ -237,7 +248,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
           {(!setup || setup.state === 'waiting') && <PasteBack code={line.code} />}
         </>
       )}
-      <p className="faint">{kind === 'azure' ? 'It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: a Container Apps environment and a session pool of binders-machine, which Azure keeps one session of ready.' : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
+      <p className="faint">{kind === 'azure' ? `It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: ${reach === 'machine' ? 'a network peered with the hub’s, a Container Apps environment in it and a job of binders-machine' : 'a Container Apps environment and a session pool of binders-machine'}.` : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
     </div>
   )
 }

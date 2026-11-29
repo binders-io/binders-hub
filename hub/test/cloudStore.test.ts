@@ -60,3 +60,16 @@ describe('clouds set up from Settings', () => {
     secretTaken = false
   })
 })
+
+describe('a cloud whose machines reach the hub at an address of its own', () => {
+  it('is a Container Apps job on Azure, with the hub’s private address, and never one the hub would have to reach', () => {
+    const job = '/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob'
+    const { config } = cloudFrom({ kind: 'azure', name: 'Azure eastus2', job, identity: 'managed', hubUrl: 'http://10.100.10.4:4400/path' }, 'boss')
+    assert.deepEqual([config.job, config.endpoint, config.hubUrl, config.reach], [job, undefined, 'http://10.100.10.4:4400', undefined])
+    assert.throws(() => cloudFrom({ kind: 'azure', job, identity: 'managed', reach: 'hub' }, 'boss'), /takes no requests/)
+    assert.throws(() => cloudFrom({ kind: 'azure', job: '/subscriptions/s1/elsewhere', identity: 'managed' }, 'boss'), /isn’t a Container Apps job/)
+    assert.throws(() => cloudFrom({ kind: 'azure', job, identity: 'managed', hubUrl: 'ftp://hub' }, 'boss'), /http or https address/)
+    // The hub reaching its machines, an address for them to reach it has no use.
+    assert.equal(cloudFrom({ kind: 'cloudflare', endpoint: 'https://w.example.workers.dev', secret: 's'.repeat(20), reach: 'hub', hubUrl: 'http://10.0.0.4:4400' }, 'boss').config.hubUrl, undefined)
+  })
+})

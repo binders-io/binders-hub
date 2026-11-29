@@ -32,3 +32,5 @@
 .cloud-script pre { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 10px; font-size: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); white-space: pre; }
 .cloud-paste { display: flex; flex-direction: column; gap: 8px; }
 .cloud-paste input { width: 100%; }
+.cloud-address { margin-top: 4px; }
+.cloud-address input { max-width: 420px; }

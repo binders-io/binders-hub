@@ -40,11 +40,11 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   }
   app.get('/api/cloud/regions', act(async (request) => {
     setting(request)
-    return { azure: azureRegions.map(([id, name]) => ({ id, name })), aws: awsRegions.map(([id, name]) => ({ id, name })), cloudflareToken: tokenPage(), hubUrl: machineHubUrl }
+    return { azure: azureRegions.map(([id, name]) => ({ id, name })), aws: awsRegions.map(([id, name]) => ({ id, name })), cloudflareToken: tokenPage(), hubUrl: machineHubUrl, privateHubUrl: await setting(request).privateAddress() }
   }))
   app.post('/api/cloud/setup', act(async (request) => {
-    const body = (request.body ?? {}) as { kind?: unknown; region?: unknown; reach?: unknown }
-    return setting(request).start(login(request), body.kind as SetupKind, String(body.region ?? ''), (body.reach ?? 'hub') as 'machine' | 'hub')
+    const body = (request.body ?? {}) as { kind?: unknown; region?: unknown; reach?: unknown; hubUrl?: unknown }
+    return setting(request).start(login(request), body.kind as SetupKind, String(body.region ?? ''), (body.reach ?? 'hub') as 'machine' | 'hub', typeof body.hubUrl === 'string' && body.hubUrl.trim() ? body.hubUrl.trim() : undefined)
   }))
   app.post('/api/cloud/setup/:code/paste', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, bodyLimit: 64 * 1024 }, act(async (request) => {
     const line = (request.body as { line?: unknown } | undefined)?.line

@@ -17,6 +17,11 @@ REGION='__REGION__'
 IMAGE='__IMAGE__'
 REACH='__REACH__'
 SEAL='__SEAL__'
+# Where the hub is, when its MicroVMs reach it (REACH=machine): its address, and, on EC2, its VPC, subnet and groups.
+HUB_ADDRESS='__HUB_ADDRESS__'
+HUB_VPC='__HUB_VPC__'
+HUB_SUBNET='__HUB_SUBNET__'
+HUB_GROUPS='__HUB_GROUPS__'
 export AWS_DEFAULT_REGION="$REGION" AWS_PAGER=''
 
 # __COMMON__
@@ -63,13 +68,44 @@ done
 [ "$STATE" = CREATED ] || fail 'The MicroVM image took too long to build: run the line again later to carry on.'
 
 CONNECTOR=''
-if [ "$REACH" != hub ]; then
+connector() {
+  local subnets
+  subnets=$(printf '"%s",' $1)
+  aws lambda-core create-network-connector --name binders-runs --operator-role "$CONNECTOR_ROLE" \
+    --configuration "{\"VpcEgressConfiguration\":{\"SubnetIds\":[${subnets%,}],\"SecurityGroupIds\":[\"$2\"],\"NetworkProtocol\":\"IPv4\",\"AssociatedComputeResourceTypes\":[\"MicroVm\"]}}" \
+    --output json 2>/dev/null | field networkConnectorArn arn || true
+}
+if [ "$REACH" != hub ] && { [ -n "$HUB_VPC" ] || [ -n "${BINDERS_SUBNETS:-}" ]; }; then
+  # Its MicroVMs reach the hub's private address: from the hub's own VPC (or subnets given), out through its NAT.
+  VPC=${HUB_VPC:-$(aws ec2 describe-subnets --subnet-ids $(printf '%s' "$BINDERS_SUBNETS" | tr ',' ' ') --query 'Subnets[0].VpcId' --output text)}
+  SUBNETS=$(printf '%s' "${BINDERS_SUBNETS:-$HUB_SUBNET}" | tr ',' ' ')
+  say "Putting its MicroVMs in $VPC, beside the hub, with a security group of their own"
+  GROUP=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC" Name=group-name,Values=binders-runs --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null || true)
+  if [ -z "$GROUP" ] || [ "$GROUP" = None ]; then
+    GROUP=$(aws ec2 create-security-group --group-name binders-runs --description 'Binders cloud runs: MicroVMs that reach the hub' --vpc-id "$VPC" --query GroupId --output text)
+  fi
+  CONNECTOR=$(connector "$SUBNETS" "$GROUP")
+  HUB_GROUP=${HUB_GROUPS%% *}
+  if [ -n "$HUB_GROUP" ]; then
+    HUB_PORT=$(printf '%s' "$HUB_ADDRESS" | sed -nE 's#^https?://[^/]*:([0-9]+).*#\1#p')
+    HUB_PORT=${HUB_PORT:-$(case "$HUB_ADDRESS" in https:*) echo 443 ;; *) echo 80 ;; esac)}
+    RULE="aws ec2 authorize-security-group-ingress --group-id $HUB_GROUP --protocol tcp --port $HUB_PORT --source-group $GROUP"
+    say "The hub's security group needs to let its MicroVMs in, on TCP $HUB_PORT"
+    printf '\n%s\n' "$RULE"
+    ANSWER=n
+    if { : < /dev/tty; } 2>/dev/null; then
+      printf 'Add that rule now? [y/N] '
+      read -r ANSWER < /dev/tty || ANSWER=n
+    fi
+    case "$ANSWER" in [yY]*) eval "$RULE" >/dev/null 2>&1 && say 'Added the rule to the hub’s security group' || say 'The rule is there already, or AWS refused it: see above' ;; *) say 'Left the hub’s security group as it is: add the rule above, or the MicroVMs won’t reach the hub' ;; esac
+  fi
+elif [ "$REACH" != hub ]; then
   say 'Giving its MicroVMs a way out to the internet (a network connector in the default VPC)'
   VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
   [ "$VPC" != None ] || fail 'This region has no default VPC for the MicroVMs’ network connector.'
   SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" --query 'Subnets[].SubnetId' --output text)
   GROUP=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC" Name=group-name,Values=default --query 'SecurityGroups[0].GroupId' --output text)
-  CONNECTOR=$(aws lambda-microvms create-network-connector --name binders-runs --subnet-ids $SUBNETS --security-group-ids "$GROUP" --role-arn "$CONNECTOR_ROLE" --output json 2>/dev/null | field networkConnectorArn arn || true)
+  CONNECTOR=$(connector "$SUBNETS" "$GROUP")
 fi
 
 say 'Making an IAM user for the hub, allowed to run, reach and end these MicroVMs alone'

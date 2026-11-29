@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AzureSessions, CloudflareContainers, LambdaMicroVMs, cloudsFrom } from '../src/cloud/sessions.ts'
+import { AzureJobs } from '../src/cloud/jobs.ts'
 import type { RunLaunch } from '../src/cloud/runs.ts'
 import { until } from './helpers.ts'
 
@@ -186,5 +187,53 @@ describe('the machine’s session mode', () => {
     } finally {
       machine.kill('SIGKILL')
     }
+  })
+})
+
+describe('Azure Container Apps Jobs', () => {
+  const job = '/subscriptions/s1/resourceGroups/binders-runs/providers/Microsoft.App/jobs/bindersjob'
+  const at = `https://management.azure.com${job}`
+
+  it('start an execution for each run with its variables, as Azure answers at once or later, and follow and stop it', async () => {
+    let status = 'Running'
+    let later = false
+    const cloud = standIn((s) => {
+      if (s.url.startsWith('http://169.254.169.254/')) return { body: { access_token: 'arm-token', expires_in: 3600 } }
+      if (s.url.startsWith(`${at}?`)) return { body: { name: 'bindersjob' } }
+      if (s.url.startsWith(`${at}/start?`)) return later ? { status: 202, body: {} } : { body: { name: 'bindersjob-abc12', id: `${job}/executions/bindersjob-abc12` } }
+      if (s.url.startsWith(`${at}/executions/bindersjob-abc12?`)) return { body: { name: 'bindersjob-abc12', properties: { status } } }
+      if (s.url.startsWith(`${at}/executions/bindersjob-abc12/stop?`)) return { status: 202, body: {} }
+      if (s.url.startsWith('https://management.azure.com/later')) return { body: { name: 'bindersjob-later', id: `${job}/executions/bindersjob-later` } }
+      return { status: 404, body: {} }
+    })
+    const jobs = new AzureJobs({ job, auth: { managed: true }, hubUrl: 'http://10.100.10.4:4400/', fetch: cloud.impl })
+    assert.equal(jobs.id, 'azure:bindersjob')
+    assert.equal(jobs.reach, 'machine')
+    assert.equal(jobs.hubUrl, 'http://10.100.10.4:4400')
+    assert.deepEqual(await jobs.start({ ...launch, env: { ...launch.env, BINDERS_URL: 'http://10.100.10.4:4400' }, size: 'large' }), { ref: 'bindersjob-abc12' })
+    const start = cloud.seen.find((s) => s.url.startsWith(`${at}/start?`))!
+    assert.equal(start.url, `${at}/start?api-version=2026-07-01`)
+    assert.equal(start.headers.authorization, 'Bearer arm-token')
+    assert.match(cloud.seen[0]!.url, /resource=https%3A%2F%2Fmanagement\.azure\.com%2F/, 'a token for Azure’s resource manager')
+    assert.deepEqual(JSON.parse(start.body!), { containers: [{ name: 'machine', image: launch.image, env: [{ name: 'BINDERS_URL', value: 'http://10.100.10.4:4400' }, { name: 'BINDERS_TOKEN', value: 'bnr_secret' }, { name: 'BINDERS_RUN', value: 'run-abcd1234' }], resources: { cpu: 4, memory: '8Gi' } }] }, 'the whole template, the run’s variables in it')
+    assert.equal(await jobs.alive('bindersjob-abc12'), true)
+    status = 'Succeeded'
+    assert.equal(await jobs.alive('bindersjob-abc12'), false)
+    status = 'Unknown'
+    assert.equal(await jobs.alive('bindersjob-abc12'), undefined)
+    assert.equal(await jobs.alive('bindersjob-gone'), false, 'an execution Azure doesn’t know has ended')
+    await jobs.stop('bindersjob-abc12')
+    assert.match(cloud.seen.at(-1)!.url, /\/executions\/bindersjob-abc12\/stop\?api-version=2026-07-01$/)
+    assert.equal(await jobs.check(), undefined)
+    // Azure taking the start for later: where to ask, then the execution.
+    later = true
+    const accepted = standIn((s) => (s.url.startsWith('http://169.254') ? { body: { access_token: 't', expires_in: 3600 } } : { status: 404, body: {} }))
+    const withLocation = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith(`${at}/start?`)) return new Response(null, { status: 202, headers: { location: 'https://management.azure.com/later/op-1', 'retry-after': '0' } })
+      return (url.startsWith('https://management.azure.com/later') ? cloud.impl : accepted.impl)(input, init)
+    }) as typeof fetch
+    assert.deepEqual(await new AzureJobs({ job, auth: { managed: true }, fetch: withLocation }).start(launch), { ref: 'bindersjob-later' })
+    assert.throws(() => new AzureJobs({ job: '/subscriptions/s1/whatever', auth: { managed: true } }), /resource id/)
   })
 })

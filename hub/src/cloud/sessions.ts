@@ -94,6 +94,44 @@ abstract class SessionBackend implements RunBackend {
 export type AzureAuth = { tenant: string; clientId: string; secret: string } | { managed: true; clientId?: string }
 
 /**
+ * Tokens from Entra for one of Azure's resources (`https://dynamicsessions.io` for session pools,
+ * `https://management.azure.com/` for its resource manager), as a service principal or as the VM the hub is on, each
+ * kept until shortly before it runs out.
+ */
+export class AzureToken {
+  private auth: AzureAuth
+  private resource: string
+  private fetchImpl: typeof fetch
+  private kept?: { value: string; until: number }
+
+  constructor(auth: AzureAuth, resource: string, fetchImpl: typeof fetch = fetch) {
+    this.auth = auth
+    this.resource = resource
+    this.fetchImpl = fetchImpl
+  }
+
+  async get(): Promise<string> {
+    if (this.kept && this.kept.until > Date.now() + 60_000) return this.kept.value
+    let answer: Response
+    if ('managed' in this.auth) {
+      const query = new URLSearchParams({ 'api-version': '2018-02-01', resource: this.resource, ...(this.auth.clientId ? { client_id: this.auth.clientId } : {}) })
+      answer = await this.fetchImpl(`http://169.254.169.254/metadata/identity/oauth2/token?${query}`, { headers: { Metadata: 'true' }, signal: AbortSignal.timeout(10_000) })
+    } else {
+      answer = await this.fetchImpl(`https://login.microsoftonline.com/${encodeURIComponent(this.auth.tenant)}/oauth2/v2.0/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.auth.clientId, client_secret: this.auth.secret, scope: `${this.resource.replace(/\/+$/, '')}/.default` }),
+        signal: AbortSignal.timeout(15_000),
+      })
+    }
+    if (!answer.ok) throw new Error(`Azure didn’t give the hub a token for ${new URL(this.resource).hostname} (${answer.status})`)
+    const got = (await answer.json()) as { access_token: string; expires_in?: number | string }
+    this.kept = { value: got.access_token, until: Date.now() + (Number(got.expires_in) || 3000) * 1000 }
+    return got.access_token
+  }
+}
+
+/**
  * A session pool of custom containers (binders-machine, target port 8080): each run a session of its own, by its run's
  * id as the identifier, allocated on the hub's first request and stopped when the run ends. The pool's size is its own:
  * every session gets the pool's cores and memory.
@@ -103,8 +141,7 @@ export class AzureSessions extends SessionBackend {
   readonly id: string
   readonly label: string
   private endpoint: string
-  private auth: AzureAuth
-  private token?: { value: string; until: number }
+  private token: AzureToken
 
   // The pool's way in isn't said to pass WebSockets or held answers through to a session: plain POSTs it is.
   protected relayKind: RelayChannel['kind'] = 'exchange'
@@ -112,31 +149,15 @@ export class AzureSessions extends SessionBackend {
   constructor(options: { name?: string; endpoint: string; auth: AzureAuth; reach?: Reach; fetch?: typeof fetch }) {
     super(options.fetch, options.reach)
     this.endpoint = options.endpoint.replace(/\/+$/, '')
-    this.auth = options.auth
+    this.token = new AzureToken(options.auth, 'https://dynamicsessions.io', this.fetchImpl)
     const pool = new URL(this.endpoint).hostname.split('.')[0]
     this.id = `azure:${options.name ?? pool}`
     this.label = `Azure Container Apps sessions (${options.name ?? pool})`
   }
 
   /** A token for https://dynamicsessions.io, kept until shortly before it runs out. */
-  private async bearer() {
-    if (this.token && this.token.until > Date.now() + 60_000) return this.token.value
-    let answer: Response
-    if ('managed' in this.auth) {
-      const query = new URLSearchParams({ 'api-version': '2018-02-01', resource: 'https://dynamicsessions.io', ...(this.auth.clientId ? { client_id: this.auth.clientId } : {}) })
-      answer = await this.fetchImpl(`http://169.254.169.254/metadata/identity/oauth2/token?${query}`, { headers: { Metadata: 'true' }, signal: AbortSignal.timeout(10_000) })
-    } else {
-      answer = await this.fetchImpl(`https://login.microsoftonline.com/${encodeURIComponent(this.auth.tenant)}/oauth2/v2.0/token`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.auth.clientId, client_secret: this.auth.secret, scope: 'https://dynamicsessions.io/.default' }),
-        signal: AbortSignal.timeout(15_000),
-      })
-    }
-    if (!answer.ok) throw new Error(`Azure didn’t give the hub a token for its session pool (${answer.status})`)
-    const got = (await answer.json()) as { access_token: string; expires_in?: number | string }
-    this.token = { value: got.access_token, until: Date.now() + (Number(got.expires_in) || 3000) * 1000 }
-    return got.access_token
+  private bearer() {
+    return this.token.get()
   }
 
   protected async way(ref: string): Promise<Way> {
@@ -231,9 +252,12 @@ export class LambdaMicroVMs extends SessionBackend {
   private port: number
   private send: AwsSend
   private tokens = new Map<string, { value: string; until: number }>()
+  /** Where its MicroVMs reach the hub: its private address, from the VPC their connector puts them in. */
+  readonly hubUrl?: string
 
-  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; credentials?: { accessKeyId: string; secretAccessKey: string }; reach?: Reach; send?: AwsSend; fetch?: typeof fetch }) {
+  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; credentials?: { accessKeyId: string; secretAccessKey: string }; reach?: Reach; hubUrl?: string; send?: AwsSend; fetch?: typeof fetch }) {
     super(options.fetch, options.reach)
+    this.hubUrl = options.hubUrl?.replace(/\/+$/, '')
     this.image = options.image
     this.version = options.version
     this.role = options.role

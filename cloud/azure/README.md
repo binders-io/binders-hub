@@ -18,5 +18,11 @@ Cloud Shell is in; `BINDERS_SUBSCRIPTION` names one without asking). Then it:
 By default the hub reaches each session through the pool (the relay, `cloud/README.md`), so a hub on a private network
 needs nothing opened to Azure.
 
+**They reach the hub** sets up a Container Apps job instead, which runs nothing between runs: a network peered with the
+hub's VM's (or the subnet in `BINDERS_SUBNET`), the hub's firewall checked for that range on its port (the rule printed,
+and added only if you say so), an environment in that subnet, a manual job of binders-machine (8 hours at most, no
+retries), and the **Container Apps Jobs Operator** role on the job for the hub. Peering the hub's network back needs the
+right to peer it (Network Contributor there); without it the line says who to ask.
+
 You need to be able to make resource groups and assign roles in the subscription (Owner, or Contributor with User
 Access Administrator), and, without a hub identity, to register applications in the tenant.

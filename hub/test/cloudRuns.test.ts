@@ -281,6 +281,17 @@ describe('cloud runs on machines that can’t reach the hub', () => {
     }
   })
 
+  it('give a machine the address its backend says it reaches the hub at', async () => {
+    const { backend, runs } = await setUp({ on: true, most: 1 })
+    Object.assign(backend, { hubUrl: 'http://10.100.10.4:4400' })
+    await runs.start()
+    try {
+      assert.equal(backend.launches[0]!.env.BINDERS_URL, 'http://10.100.10.4:4400')
+    } finally {
+      await runs.stop()
+    }
+  })
+
   it('start none when the hub can’t relay for them', async () => {
     const { backend, runs } = await setUp({ on: true, most: 1 })
     Object.assign(backend, { reach: 'hub' })

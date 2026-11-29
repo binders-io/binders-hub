@@ -105,7 +105,7 @@ describe('Settings → Cloud runs', () => {
     fireEvent.change(region, { target: { value: 'westeurope' } })
     // The hub reaches its machines unless asked otherwise; the other way names where they'd reach it.
     expect((screen.getByRole('radio', { name: /The hub reaches them/ }) as HTMLInputElement).checked).toBe(true)
-    expect(screen.getByText(/At https:\/\/hub\.example, which they must be able to reach/)).toBeTruthy()
+    expect(screen.getByText(/A Container Apps job: nothing runs between jobs/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Open Azure Cloud Shell/ }))
     expect(opened).toEqual(['https://shell.azure.com/bash'])
     await waitFor(() => expect(posted).toEqual([{ kind: 'azure', region: 'westeurope', reach: 'hub' }]))
@@ -122,6 +122,33 @@ describe('Settings → Cloud runs', () => {
     steps = [...steps, { at: 'now', text: 'Connected: Azure is ready for cloud runs' }]
     state = 'done'
     expect(await screen.findByText('Azure Container Apps sessions (Azure eastus2)', {}, { timeout: 4000 })).toBeTruthy()
+  })
+
+  it('sets Azure up as a Container Apps job whose machines reach the hub at its private address', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const posted: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/cloud/clouds') return json({ clouds: [], backends: [] })
+      if (url === '/api/cloud/regions') return json({ azure: [{ id: 'eastus2', name: 'East US 2' }], aws: [], hubUrl: 'https://hub.example', privateHubUrl: { azure: 'http://10.100.10.4:4400' } })
+      if (url === '/api/cloud/setup') {
+        posted.push(JSON.parse(String(init?.body)))
+        return json({ code: 'code-123456789012345678', command: 'echo H4sI | base64 -d | gunzip | bash', open: 'https://shell.azure.com/bash' })
+      }
+      if (url === '/api/cloud/setup/code-123456789012345678') return json({ code: 'code-123456789012345678', kind: 'azure', state: 'waiting', steps: [] })
+      return hub(url, init)
+    }))
+    vi.stubGlobal('open', () => null)
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    fireEvent.click(await screen.findByRole('radio', { name: /Azure/ }))
+    fireEvent.click(await screen.findByRole('radio', { name: /They reach the hub/ }))
+    expect(screen.getByText(/A Container Apps job: nothing runs between jobs/)).toBeTruthy()
+    const address = await screen.findByLabelText('The hub’s address, as they reach it')
+    await waitFor(() => expect((address as HTMLInputElement).value).toBe('http://10.100.10.4:4400'))
+    fireEvent.click(screen.getByRole('button', { name: /Open Azure Cloud Shell/ }))
+    await waitFor(() => expect(posted).toEqual([{ kind: 'azure', region: 'eastus2', reach: 'machine', hubUrl: 'http://10.100.10.4:4400' }]))
   })
 
   it('connects Cloudflare from the token its page made, and makes a line for a machine of yours', async () => {
