@@ -710,10 +710,23 @@ Built so far:
   longest run), its card says In the cloud and lists its runs as they go (what each is doing, where, since when), and
   it has no runner of its own to start. A machine in Settings → Brain says whether it hosts cloud runs, and how.
 
-Still to build, in this order: every cloud card in a tree the hub keeps, with the agent's session kept on the hub,
-so a run that ends mid-card loses nothing and no GitHub write token is on a machine; then the clouds: Azure Container
-Apps dynamic sessions, AWS Lambda MicroVMs and Cloudflare Containers; Firecracker microVMs on a Linux host with KVM;
-templates of a Binder's toolchains and caches.
+- **Clouds** (`hub/src/cloud/sessions.ts`, `cloud/`): Azure Container Apps dynamic sessions (a session of a
+  custom-container pool for each run, by its run's id, with an Entra token for `https://dynamicsessions.io` from a
+  service principal or the hub's VM's identity, stopped by `.management/stopSession`), Cloudflare Containers (a
+  container instance behind a Worker of yours, `cloud/cloudflare`, reached with a secret both hold) and AWS Lambda
+  MicroVMs (a MicroVM for each run through the AWS CLI on the hub's machine, reached with a short-lived proxy token;
+  written from AWS's launch material and not yet run against a live account). Each starts binders-machine in its
+  session mode (`machine/session.mjs`, `BINDERS_SESSION_PORT`): it waits for the hub's start, with the run's
+  variables in its body (only a run's token is taken), boots that one job, says how it ended, and ends. The hub
+  starts, asks after and stops each through the cloud's own way in, and is set up with each by its environment
+  (`cloud/README.md`).
+- **Stronger walls on a Linux host**: a host whose Docker has Kata Containers' Firecracker runtime gives each run a
+  Firecracker microVM of its own (`--runtime kata-fc`, where the machine has KVM), else Kata's other VMs, else gVisor
+  (`runsc`); the hub shows which.
+
+Still to build: every cloud card in a tree the hub keeps, with the agent's session kept on the hub, so a run that ends
+mid-card loses nothing and no GitHub write token is on a machine; a cloud set up from the hub's Settings rather than
+its environment; templates of a Binder's toolchains and caches; Codex through the hub.
 
 ## Binders' own agent, for work that needs code (built)
 

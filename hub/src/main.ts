@@ -30,6 +30,7 @@ import { Sandboxes } from './sandbox.ts'
 import { Backends, CloudRuns } from './cloud/runs.ts'
 import { LocalBackend } from './cloud/local.ts'
 import { syncHosts } from './cloud/host.ts'
+import { cloudsFrom } from './cloud/sessions.ts'
 import { log as hubLog } from './logger.ts'
 import { BrainSettingsStore } from './brain/settings.ts'
 import { BrainMachines } from './brain/machines.ts'
@@ -358,6 +359,8 @@ spaces.dirOf = binderDir
 // hub's own machine when it says so (BINDERS_CLOUD_LOCAL=1: the agent's code then runs beside the hub).
 const cloudBackends = new Backends()
 if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: env.BINDERS_CLOUD_LOCAL_DIR ?? join(tmpdir(), 'binders-cloud-runs') }))
+// Clouds set up on the hub (README, Cloud runs): Azure Container Apps sessions, Cloudflare Containers, AWS Lambda MicroVMs.
+for (const cloud of cloudsFrom(env)) cloudBackends.add(cloud)
 // Hosts of yours (binders host): a backend for each of the hub's machines that hosts runs, kept in step as they link and
 // go. One runs the jobs of the Binders a hub admin lent it to, or else of those its adder owns or admins.
 const keepHosts = () => syncHosts(cloudBackends, brainMachines, (binder, machine) => (machine.hostFor ? machine.hostFor.includes(binder) : spaces.mayManage(binder, machine.addedBy, false)))

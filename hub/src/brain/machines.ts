@@ -47,7 +47,7 @@ export interface MachineInfo {
   /** Where it looked for downloaded models, and how many it found in each. */
   looked?: { where: string; count: number }[]
   /** It hosts cloud runs (binders host): its container engine, the room it has, and how many runs it takes at once. */
-  hosting?: { engine: string; cpus: number; memoryGb: number; most: number }
+  hosting?: { engine: string; cpus: number; memoryGb: number; most: number; isolation?: string }
   /** The Binders whose agents' runs it hosts, when a hub admin said; unset, those its adder owns or admins. */
   hostFor?: string[]
 }
@@ -348,9 +348,9 @@ export class BrainMachines {
     if (Array.isArray(message.running)) machine.running = (message.running as { engine?: unknown; model?: unknown }[]).slice(0, 10).map((r) => ({ engine: String(r?.engine ?? '').slice(0, 20), ...(typeof r?.model === 'string' ? { model: r.model.slice(0, 200) } : {}) }))
     if (Array.isArray(message.runtimes)) machine.runtimes = (message.runtimes as unknown[]).slice(0, 10).map((r) => String(r).slice(0, 20))
     if (Array.isArray(message.looked)) machine.looked = (message.looked as { where?: unknown; count?: unknown }[]).slice(0, 12).map((l) => ({ where: String(l?.where ?? '').slice(0, 200), count: Math.max(0, Number(l?.count) || 0) }))
-    const hosting = message.hosting as { engine?: unknown; cpus?: unknown; memoryGb?: unknown; most?: unknown } | undefined
+    const hosting = message.hosting as { engine?: unknown; cpus?: unknown; memoryGb?: unknown; most?: unknown; isolation?: unknown } | undefined
     if (hosting && typeof hosting === 'object' && (hosting.engine === 'docker' || hosting.engine === 'container')) {
-      machine.hosting = { engine: hosting.engine, cpus: Math.min(256, Math.max(1, Number(hosting.cpus) || 1)), memoryGb: Math.min(4096, Math.max(1, Number(hosting.memoryGb) || 1)), most: Math.min(16, Math.max(1, Number(hosting.most) || 1)) }
+      machine.hosting = { engine: hosting.engine, cpus: Math.min(256, Math.max(1, Number(hosting.cpus) || 1)), memoryGb: Math.min(4096, Math.max(1, Number(hosting.memoryGb) || 1)), most: Math.min(16, Math.max(1, Number(hosting.most) || 1)), ...(typeof hosting.isolation === 'string' && /^[a-z-]{1,20}$/.test(hosting.isolation) ? { isolation: hosting.isolation } : {}) }
     } else if (message.type === 'hello') delete machine.hosting
     if (Array.isArray(message.runs)) this.runsOn.set(id, new Set((message.runs as unknown[]).slice(0, 100).map(String)))
     const facts = message.facts as { memoryGb?: unknown } | undefined

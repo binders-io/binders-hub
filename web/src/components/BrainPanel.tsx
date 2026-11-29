@@ -101,12 +101,13 @@ interface Machine {
   looked?: { where: string; count: number }[]
   running?: { engine: string; model?: string }[]
   /** It hosts cloud runs (binders host): its engine and how many at once. */
-  hosting?: { engine: string; cpus: number; memoryGb: number; most: number }
+  hosting?: { engine: string; cpus: number; memoryGb: number; most: number; isolation?: string }
   hostFor?: string[]
 }
 
 /** Whether, and how, a machine hosts cloud runs, in words. */
-const hostingLine = (m: Machine) => (m.hosting ? `Hosts cloud runs with ${m.hosting.engine === 'container' ? 'Apple’s container tool' : 'Docker'}, up to ${m.hosting.most} at once${m.hostFor?.length ? `, for ${m.hostFor.join(', ')}` : ''}` : '')
+const isolationWords: Record<string, string> = { firecracker: ', each in a Firecracker microVM', kata: ', each in a Kata VM', gvisor: ', each under gVisor', vm: ', each in a lightweight VM' }
+const hostingLine = (m: Machine) => (m.hosting ? `Hosts cloud runs with ${m.hosting.engine === 'container' ? 'Apple’s container tool' : 'Docker'}${isolationWords[m.hosting.isolation ?? ''] ?? ''}, up to ${m.hosting.most} at once${m.hostFor?.length ? `, for ${m.hostFor.join(', ')}` : ''}` : '')
 
 /**
  * What a machine has downloaded, in words: how many it loads when asked (and with what), what's running now, and why

@@ -1,0 +1,17 @@
+{
+  // Binders cloud runs on Cloudflare Containers (README.md here). Containers need a Workers Paid plan.
+  "name": "binders-machines",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "containers": [
+    {
+      "class_name": "Machine",
+      "image": "./Dockerfile",
+      // standard-4: 4 vCPUs, 12 GiB. Each run's container is one of these.
+      "instance_type": "standard-4",
+      "max_instances": 10
+    }
+  ],
+  "durable_objects": { "bindings": [{ "class_name": "Machine", "name": "MACHINE" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Machine"] }]
+}

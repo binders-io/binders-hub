@@ -20,8 +20,12 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex opencode-ai && npm ca
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
 COPY machine/boot.sh /usr/local/bin/binders-boot
-RUN chmod 755 /usr/local/bin/binders-boot && useradd --create-home --uid 1001 agent
+COPY machine/entry.sh /usr/local/bin/binders-machine
+COPY machine/session.mjs /usr/local/lib/binders/session.mjs
+RUN chmod 755 /usr/local/bin/binders-boot /usr/local/bin/binders-machine && useradd --create-home --uid 1001 agent
 USER agent
 WORKDIR /home/agent
 ENV BINDERS_WORKSPACE=/home/agent/work
-ENTRYPOINT ["/usr/local/bin/binders-boot"]
+# A cloud that starts it before saying what it's for sets BINDERS_SESSION_PORT, and it waits there for the hub's start.
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/binders-machine"]

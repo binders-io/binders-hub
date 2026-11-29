@@ -17,6 +17,11 @@ export interface Hosting {
   memoryGb: number
   /** How many runs it takes at once. */
   most: number
+  /**
+   * What keeps a run apart from this machine: a microVM of Firecracker's (Kata Containers on KVM), another of Kata's
+   * VMs, gVisor's kernel, a lightweight VM per container (Apple's tool), or a container's own namespaces.
+   */
+  isolation: string
 }
 
 /** What the hub asks a host to start. */
@@ -48,13 +53,32 @@ export async function engineHere(run: Run = runCommand, platform = process.platf
   return undefined
 }
 
+/** Docker's runtimes, strongest first: Kata Containers on Firecracker, Kata's other VMs, then gVisor. */
+const runtimes = ['kata-fc', 'kata-clh', 'kata-qemu', 'kata', 'runsc']
+
+/** The strongest runtime Docker has here, when it has one of those: each run a microVM (or a sandboxed kernel) of its own. */
+export async function runtimeHere(engine: Engine, run: Run = runCommand): Promise<string | undefined> {
+  if (engine !== 'docker') return undefined
+  const info = await run('docker', ['info', '--format', '{{json .Runtimes}}'])
+  if (info.code !== 0) return undefined
+  try {
+    const names = Object.keys(JSON.parse(info.out) as Record<string, unknown>)
+    return runtimes.find((name) => names.includes(name))
+  } catch {
+    return undefined
+  }
+}
+
+/** A runtime in words, for the hub to show. */
+export const isolationOf = (engine: Engine, runtime?: string) => (runtime === 'kata-fc' ? 'firecracker' : runtime?.startsWith('kata') ? 'kata' : runtime === 'runsc' ? 'gvisor' : engine === 'container' ? 'vm' : 'container')
+
 /** The room a host offers: its cores and memory, less what this machine keeps for itself, and how many runs that fits. */
-export function roomHere(engine: Engine, most?: number): Hosting {
+export function roomHere(engine: Engine, most?: number, runtime?: string): Hosting {
   const cores = cpus().length
   const memoryGb = Math.round(totalmem() / 1024 ** 3)
   // Half of each for runs unless told: a Mac serving models keeps the rest for them.
   const fits = Math.max(1, Math.floor(Math.min(cores / 2 / 2, memoryGb / 2 / 4)))
-  return { engine, cpus: cores, memoryGb, most: Math.max(1, Math.min(most ?? fits, 16)) }
+  return { engine, cpus: cores, memoryGb, most: Math.max(1, Math.min(most ?? fits, 16)), isolation: isolationOf(engine, runtime) }
 }
 
 /** The free memory now, for a host deciding whether one more fits. */
@@ -64,22 +88,24 @@ export const freeGb = () => freemem() / 1024 ** 3
 export const containerName = (id: string) => `binders-${id.replace(/[^\w.-]/g, '-')}`
 
 /** The engine's arguments to start a run's container, with its variables from a file rather than the command line. */
-export function runArgs(engine: Engine, launch: HostLaunch, envFile: string): string[] {
+export function runArgs(engine: Engine, launch: HostLaunch, envFile: string, runtime?: string): string[] {
   const memory = engine === 'docker' ? `${launch.memoryGb}g` : `${launch.memoryGb}G`
-  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`] : []), launch.image]
+  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`, ...(runtime ? ['--runtime', runtime] : [])] : []), launch.image]
 }
 
 /** The runs this host has going: each container's engine process, followed to its end. */
 export class HostRuns {
   private engine: Engine
+  private runtime?: string
   private running = new Map<string, ChildProcess>()
   private log: (line: string) => void
   private changed: () => void
   private spawnImpl: typeof spawn
   private run: Run
 
-  constructor(options: { engine: Engine; log: (line: string) => void; changed: () => void; spawn?: typeof spawn; run?: Run }) {
+  constructor(options: { engine: Engine; runtime?: string; log: (line: string) => void; changed: () => void; spawn?: typeof spawn; run?: Run }) {
     this.engine = options.engine
+    this.runtime = options.runtime
     this.log = options.log
     this.changed = options.changed
     this.spawnImpl = options.spawn ?? spawn
@@ -114,7 +140,7 @@ export class HostRuns {
     const dir = await mkdtemp(join(tmpdir(), 'binders-run-'))
     const envFile = join(dir, 'env')
     await writeFile(envFile, Object.entries(launch.env).filter(([name]) => /^[A-Z][A-Z0-9_]*$/.test(name)).map(([name, value]) => `${name}=${value.replace(/[\r\n]/g, '')}`).join('\n') + '\n', { mode: 0o600 })
-    const child = this.spawnImpl(this.engine, runArgs(this.engine, launch, envFile), { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = this.spawnImpl(this.engine, runArgs(this.engine, launch, envFile, this.runtime), { stdio: ['ignore', 'pipe', 'pipe'] })
     this.running.set(launch.id, child)
     const label = `[${launch.id}]`
     child.stdout?.on('data', (chunk: Buffer) => process.stdout.write(`${label} ${chunk.toString('utf8')}`))

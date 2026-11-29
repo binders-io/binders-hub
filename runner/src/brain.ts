@@ -1,4 +1,4 @@
-import { engineHere, HostRuns, roomHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
+import { engineHere, HostRuns, roomHere, runtimeHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
 import type { spawn as spawnProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -658,7 +658,7 @@ async function replaceWith(hub: string, version: string, file: string, log: (lin
   }
 }
 
-export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string; runs?: { most?: number; engine?: Engine; spawn?: typeof spawnProcess; run?: Run } }) {
+export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string; runs?: { most?: number; engine?: Engine; runtime?: string | null; spawn?: typeof spawnProcess; run?: Run } }) {
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`))
   const url = `${options.hub.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/brain/machine`
   let servers = await detect(options.extra, options.only)
@@ -680,11 +680,13 @@ export async function serve(options: { hub: string; token: string; name?: string
     const engine = options.runs.engine ?? await engineHere()
     if (!engine) log('Hosting cloud runs needs a container engine: Docker, or on a Mac Apple’s container tool (container system start). Serving models only, for now.')
     else {
-      hosting = roomHere(engine, options.runs.most)
-      const runs = new HostRuns({ engine, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}) })
+      // The strongest isolation Docker has here: a Firecracker microVM per run (Kata Containers on KVM), or gVisor.
+      const runtime = options.runs.runtime === null ? undefined : options.runs.runtime ?? await runtimeHere(engine)
+      hosting = roomHere(engine, options.runs.most, runtime)
+      const runs = new HostRuns({ engine, runtime, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}) })
       hostRuns = runs
       await runs.sweep()
-      log(`Hosting cloud runs with ${engine === 'container' ? 'Apple’s container tool' : 'Docker'}: up to ${hosting.most} at once.`)
+      log(`Hosting cloud runs with ${engine === 'container' ? 'Apple’s container tool, a lightweight VM each' : `Docker${runtime ? ` on ${runtime}` : ''}`}: up to ${hosting.most} at once.`)
       options.signal?.addEventListener('abort', () => void runs.stopAll(), { once: true })
     }
   }

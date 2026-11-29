@@ -1,0 +1,258 @@
+import { execFile } from 'node:child_process'
+import { log } from '../logger.ts'
+import type { RunBackend, RunLaunch } from './runs.ts'
+
+// Cloud runs on a cloud's machines that start before they're told what they're for: Azure Container Apps dynamic
+// sessions, Cloudflare Containers and AWS Lambda MicroVMs. Each boots binders-machine in its session mode
+// (machine/session.mjs, BINDERS_SESSION_PORT): it waits for the hub's start, with the run's variables in its body, runs
+// that one job, and ends. The hub starts it, asks how it's doing, and stops it through each cloud's own way in.
+
+/** What a machine in session mode says of its run. */
+interface SessionStatus {
+  state: 'idle' | 'running' | 'ended'
+  code?: number
+}
+
+/** A machine's way in, for one run: where its session server is, and the headers that reach it. */
+interface Way {
+  url: (path: string) => string
+  headers: () => Promise<Record<string, string>>
+}
+
+/** What all three share: starting a run on its machine, asking it how it's doing, and the words for its failures. */
+abstract class SessionBackend implements RunBackend {
+  abstract readonly id: string
+  abstract readonly kind: RunBackend['kind']
+  abstract readonly label: string
+  protected fetchImpl: typeof fetch
+
+  constructor(fetchImpl?: typeof fetch) {
+    this.fetchImpl = fetchImpl ?? fetch
+  }
+
+  ready() {
+    return true
+  }
+
+  /** The way into a run's machine, made or found. */
+  protected abstract way(ref: string): Promise<Way>
+  /** A machine for a run, made where the cloud needs one made first (a MicroVM); its ref. */
+  protected async make(launch: RunLaunch): Promise<string> {
+    return launch.id
+  }
+
+  async start(launch: RunLaunch) {
+    const ref = await this.make(launch)
+    const way = await this.way(ref)
+    const answer = await this.fetchImpl(way.url('/start'), { method: 'POST', headers: { ...(await way.headers()), 'content-type': 'application/json' }, body: JSON.stringify({ env: launch.env }), signal: AbortSignal.timeout(5 * 60_000) })
+    if (!answer.ok) {
+      await this.stop(ref).catch(() => undefined)
+      throw new Error(`its machine didn’t take the run (${answer.status}): ${(await answer.text().catch(() => '')).slice(0, 300)}`)
+    }
+    return { ref }
+  }
+
+  async alive(ref: string) {
+    try {
+      const way = await this.way(ref)
+      const answer = await this.fetchImpl(way.url('/status'), { headers: await way.headers(), signal: AbortSignal.timeout(20_000) })
+      if (answer.status === 404 || answer.status === 400) return false
+      if (!answer.ok) return undefined
+      return ((await answer.json()) as SessionStatus).state !== 'ended'
+    } catch {
+      return undefined
+    }
+  }
+
+  abstract stop(ref: string): Promise<void>
+}
+
+// Azure Container Apps dynamic sessions ----------------------------------------------------------------------------
+
+/** How the hub gets a token for Azure's session pools: a service principal's secret, or the identity of the VM it's on. */
+export type AzureAuth = { tenant: string; clientId: string; secret: string } | { managed: true; clientId?: string }
+
+/**
+ * A session pool of custom containers (binders-machine, target port 8080): each run a session of its own, by its run's
+ * id as the identifier, allocated on the hub's first request and stopped when the run ends. The pool's size is its own:
+ * every session gets the pool's cores and memory.
+ */
+export class AzureSessions extends SessionBackend {
+  readonly kind = 'azure' as const
+  readonly id: string
+  readonly label: string
+  private endpoint: string
+  private auth: AzureAuth
+  private token?: { value: string; until: number }
+
+  constructor(options: { name?: string; endpoint: string; auth: AzureAuth; fetch?: typeof fetch }) {
+    super(options.fetch)
+    this.endpoint = options.endpoint.replace(/\/+$/, '')
+    this.auth = options.auth
+    const pool = new URL(this.endpoint).hostname.split('.')[0]
+    this.id = `azure:${options.name ?? pool}`
+    this.label = `Azure Container Apps sessions (${options.name ?? pool})`
+  }
+
+  /** A token for https://dynamicsessions.io, kept until shortly before it runs out. */
+  private async bearer() {
+    if (this.token && this.token.until > Date.now() + 60_000) return this.token.value
+    let answer: Response
+    if ('managed' in this.auth) {
+      const query = new URLSearchParams({ 'api-version': '2018-02-01', resource: 'https://dynamicsessions.io', ...(this.auth.clientId ? { client_id: this.auth.clientId } : {}) })
+      answer = await this.fetchImpl(`http://169.254.169.254/metadata/identity/oauth2/token?${query}`, { headers: { Metadata: 'true' }, signal: AbortSignal.timeout(10_000) })
+    } else {
+      answer = await this.fetchImpl(`https://login.microsoftonline.com/${encodeURIComponent(this.auth.tenant)}/oauth2/v2.0/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: this.auth.clientId, client_secret: this.auth.secret, scope: 'https://dynamicsessions.io/.default' }),
+        signal: AbortSignal.timeout(15_000),
+      })
+    }
+    if (!answer.ok) throw new Error(`Azure didn’t give the hub a token for its session pool (${answer.status})`)
+    const got = (await answer.json()) as { access_token: string; expires_in?: number | string }
+    this.token = { value: got.access_token, until: Date.now() + (Number(got.expires_in) || 3000) * 1000 }
+    return got.access_token
+  }
+
+  protected async way(ref: string): Promise<Way> {
+    return {
+      url: (path) => `${this.endpoint}${path}?identifier=${encodeURIComponent(ref)}`,
+      headers: async () => ({ authorization: `Bearer ${await this.bearer()}` }),
+    }
+  }
+
+  async stop(ref: string) {
+    const answer = await this.fetchImpl(`${this.endpoint}/.management/stopSession?api-version=2025-02-02-preview&identifier=${encodeURIComponent(ref)}`, { method: 'POST', headers: { authorization: `Bearer ${await this.bearer()}` }, signal: AbortSignal.timeout(30_000) })
+    if (!answer.ok && answer.status !== 400 && answer.status !== 404) throw new Error(`Azure didn’t stop the session (${answer.status})`)
+  }
+}
+
+// Cloudflare Containers ----------------------------------------------------------------------------------------------
+
+/**
+ * Containers behind a Worker of yours (cloud/cloudflare): each run a container instance of its own, by the run's id,
+ * reached through the Worker with the secret both ends hold, and stopped through it.
+ */
+export class CloudflareContainers extends SessionBackend {
+  readonly kind = 'cloudflare' as const
+  readonly id: string
+  readonly label: string
+  private url: string
+  private secret: string
+
+  constructor(options: { name?: string; url: string; secret: string; fetch?: typeof fetch }) {
+    super(options.fetch)
+    this.url = options.url.replace(/\/+$/, '')
+    this.secret = options.secret
+    const host = new URL(this.url).hostname
+    this.id = `cloudflare:${options.name ?? host.split('.')[0]}`
+    this.label = `Cloudflare Containers (${options.name ?? host})`
+  }
+
+  protected async way(ref: string): Promise<Way> {
+    return { url: (path) => `${this.url}${path}?run=${encodeURIComponent(ref)}`, headers: async () => ({ authorization: `Bearer ${this.secret}` }) }
+  }
+
+  async stop(ref: string) {
+    const way = await this.way(ref)
+    const answer = await this.fetchImpl(way.url('/stop'), { method: 'POST', headers: await way.headers(), signal: AbortSignal.timeout(30_000) })
+    if (!answer.ok && answer.status !== 404) throw new Error(`Cloudflare didn’t stop the container (${answer.status})`)
+  }
+}
+
+// AWS Lambda MicroVMs ------------------------------------------------------------------------------------------------
+
+type Aws = (args: string[]) => Promise<unknown>
+
+/** The AWS CLI on the hub's machine, with whatever credentials it has there: its JSON answer, or why not. */
+const awsCli = (region: string): Aws => (args) => new Promise((done, fail) => {
+  execFile('aws', [...args, '--region', region, '--output', 'json'], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error) return fail(new Error((stderr || error.message).trim().slice(0, 400)))
+    try {
+      done(stdout.trim() ? JSON.parse(stdout) : {})
+    } catch {
+      fail(new Error('The AWS CLI didn’t answer in JSON.'))
+    }
+  })
+})
+
+/**
+ * A MicroVM for each run, from a MicroVM image of binders-machine (cloud/aws), through the AWS CLI on the hub's machine
+ * (2.35.10 or newer, with credentials that may run, reach and end MicroVMs). Each request to its session server carries
+ * a short-lived proxy token, asked for as it's needed. Its ref keeps its id and its endpoint, so a hub that restarts can
+ * still reach it.
+ */
+export class LambdaMicroVMs extends SessionBackend {
+  readonly kind = 'aws' as const
+  readonly id: string
+  readonly label: string
+  private image: string
+  private version: string
+  private role: string
+  private connector?: string
+  private port: number
+  private aws: Aws
+  private tokens = new Map<string, { value: string; until: number }>()
+
+  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; aws?: Aws; fetch?: typeof fetch }) {
+    super(options.fetch)
+    this.image = options.image
+    this.version = options.version ?? '1.0'
+    this.role = options.role
+    this.connector = options.connector
+    this.port = options.port ?? 8080
+    this.aws = options.aws ?? awsCli(options.region)
+    this.id = `aws:${options.name ?? options.region}`
+    this.label = `AWS Lambda MicroVMs (${options.name ?? options.region})`
+  }
+
+  protected async make(launch: RunLaunch) {
+    const made = (await this.aws(['lambda-microvms', 'run-microvm', '--image-identifier', this.image, '--image-version', this.version, '--execution-role-arn', this.role,
+      '--idle-policy', JSON.stringify({ maxIdleDurationSeconds: Math.min(launch.minutes * 60, 8 * 3600), autoResumeEnabled: false }),
+      ...(this.connector ? ['--egress-network-connectors', JSON.stringify([this.connector])] : [])])) as { microvmId?: string; endpoint?: string }
+    if (!made.microvmId || !made.endpoint) throw new Error('AWS didn’t say which MicroVM it started, or where.')
+    return JSON.stringify({ id: made.microvmId, endpoint: made.endpoint })
+  }
+
+  private async proxyToken(id: string) {
+    const kept = this.tokens.get(id)
+    if (kept && kept.until > Date.now() + 60_000) return kept.value
+    const got = (await this.aws(['lambda-microvms', 'create-microvm-auth-token', '--microvm-id', id, '--expiration-in-minutes', '60', '--allowed-ports', JSON.stringify([{ port: this.port }])])) as { authToken?: Record<string, string> }
+    const value = got.authToken?.['X-aws-proxy-auth']
+    if (!value) throw new Error('AWS didn’t give the hub a token to reach the MicroVM.')
+    this.tokens.set(id, { value, until: Date.now() + 55 * 60_000 })
+    return value
+  }
+
+  protected async way(ref: string): Promise<Way> {
+    const { id, endpoint } = JSON.parse(ref) as { id: string; endpoint: string }
+    const base = `https://${endpoint}${this.port === 443 ? '' : `:${this.port}`}`
+    return { url: (path) => `${base}${path}`, headers: async () => ({ 'X-aws-proxy-auth': await this.proxyToken(id) }) }
+  }
+
+  async stop(ref: string) {
+    const { id } = JSON.parse(ref) as { id: string }
+    this.tokens.delete(id)
+    await this.aws(['lambda-microvms', 'terminate-microvm', '--microvm-identifier', id]).catch((error: Error) => {
+      if (!/not ?found/i.test(error.message)) throw error
+    })
+  }
+}
+
+/** The clouds this hub is set up with, from its environment (README, "Cloud runs"): a backend for each that's whole. */
+export function cloudsFrom(env: NodeJS.ProcessEnv): RunBackend[] {
+  const out: RunBackend[] = []
+  if (env.BINDERS_CLOUD_AZURE_ENDPOINT) {
+    const auth: AzureAuth | undefined = env.BINDERS_CLOUD_AZURE_CLIENT_SECRET && env.BINDERS_CLOUD_AZURE_TENANT_ID && env.BINDERS_CLOUD_AZURE_CLIENT_ID
+      ? { tenant: env.BINDERS_CLOUD_AZURE_TENANT_ID, clientId: env.BINDERS_CLOUD_AZURE_CLIENT_ID, secret: env.BINDERS_CLOUD_AZURE_CLIENT_SECRET }
+      : env.BINDERS_CLOUD_AZURE_IDENTITY === 'managed' ? { managed: true, ...(env.BINDERS_CLOUD_AZURE_CLIENT_ID ? { clientId: env.BINDERS_CLOUD_AZURE_CLIENT_ID } : {}) } : undefined
+    if (auth) out.push(new AzureSessions({ endpoint: env.BINDERS_CLOUD_AZURE_ENDPOINT, auth, name: env.BINDERS_CLOUD_AZURE_NAME }))
+    else log.warn('BINDERS_CLOUD_AZURE_ENDPOINT is set, but not how the hub signs in to it (a service principal, or BINDERS_CLOUD_AZURE_IDENTITY=managed)')
+  }
+  if (env.BINDERS_CLOUD_CLOUDFLARE_URL && env.BINDERS_CLOUD_CLOUDFLARE_SECRET) out.push(new CloudflareContainers({ url: env.BINDERS_CLOUD_CLOUDFLARE_URL, secret: env.BINDERS_CLOUD_CLOUDFLARE_SECRET, name: env.BINDERS_CLOUD_CLOUDFLARE_NAME }))
+  if (env.BINDERS_CLOUD_AWS_IMAGE && env.BINDERS_CLOUD_AWS_ROLE && env.BINDERS_CLOUD_AWS_REGION) {
+    out.push(new LambdaMicroVMs({ region: env.BINDERS_CLOUD_AWS_REGION, image: env.BINDERS_CLOUD_AWS_IMAGE, version: env.BINDERS_CLOUD_AWS_IMAGE_VERSION, role: env.BINDERS_CLOUD_AWS_ROLE, connector: env.BINDERS_CLOUD_AWS_CONNECTOR, port: Number(env.BINDERS_CLOUD_AWS_PORT) || undefined, name: env.BINDERS_CLOUD_AWS_NAME }))
+  }
+  return out
+}

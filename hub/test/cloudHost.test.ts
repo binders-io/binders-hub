@@ -16,7 +16,7 @@ import { Actions } from '../src/actions.ts'
 import { Webhooks } from '../src/webhooks.ts'
 import { buildServer } from '../src/server.ts'
 import { serve } from '../../runner/src/brain.ts'
-import { containerName, runArgs, roomHere, engineHere } from '../../runner/src/hosting.ts'
+import { containerName, runArgs, roomHere, engineHere, runtimeHere } from '../../runner/src/hosting.ts'
 import { oneSpace, until } from './helpers.ts'
 
 // A host of yours for cloud runs (binders host): the daemon one of the hub's machines runs starts each run in a container
@@ -90,6 +90,15 @@ describe('a host of yours', () => {
     assert.equal(await engineHere(answers(['docker']), 'darwin'), 'docker')
     assert.equal(await engineHere(answers(['container', 'docker']), 'linux'), 'docker')
     assert.equal(await engineHere(answers([]), 'linux'), undefined)
+    // A host whose Docker has Kata's Firecracker runtime gives each run a microVM of its own; gVisor's, a sandboxed kernel.
+    const runtimesOf = (out: string) => async () => ({ code: 0, out })
+    assert.equal(await runtimeHere('docker', runtimesOf('{"runc":{},"runsc":{},"kata-fc":{}}')), 'kata-fc')
+    assert.equal(await runtimeHere('docker', runtimesOf('{"runc":{},"runsc":{}}')), 'runsc')
+    assert.equal(await runtimeHere('docker', runtimesOf('{"runc":{}}')), undefined)
+    assert.equal(await runtimeHere('container', runtimesOf('{"kata-fc":{}}')), undefined)
+    assert.deepEqual(runArgs('docker', launch, '/tmp/env', 'kata-fc').slice(-3), ['--runtime', 'kata-fc', 'img:1'])
+    assert.equal(roomHere('docker', 2, 'kata-fc').isolation, 'firecracker')
+    assert.equal(roomHere('container', 2).isolation, 'vm')
     const room = roomHere('docker', 99)
     assert.equal(room.most, 16)
     assert.ok(room.cpus >= 1 && room.memoryGb >= 1)
