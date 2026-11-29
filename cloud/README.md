@@ -5,12 +5,30 @@ somewhere for them to run from **Settings → Cloud runs → Connect**, in one c
 
 | | You do | The hub then |
 |---|---|---|
-| **Azure** | choose a region, click **Open Azure Cloud Shell**, paste the line (it's on your clipboard) | the line makes a resource group `binders-runs` with a Container Apps environment and a session pool of binders-machine that keeps nothing running between jobs, lets the hub start sessions there (its own Azure identity, or a service principal made for it), and connects |
+| **Azure** | choose a region, click **Open Azure Cloud Shell**, paste the line (it's on your clipboard) | the line makes a resource group `binders-runs` with a Container Apps environment and a session pool of binders-machine (Azure keeps one session of it ready), lets the hub start sessions there (its own Azure identity, or a service principal made for it), and connects |
 | **AWS** | choose a region, click **Open AWS CloudShell**, paste the line | the line makes a bucket, a MicroVM image of binders-machine, a way out to the internet, and an IAM user that can only start and stop those MicroVMs, and connects |
 | **Cloudflare** | click **Create the token** (its permissions ticked), paste it | copies binders-machine into your Cloudflare registry, deploys its Worker, makes its container application, turns on its address, and connects |
 | **A machine of yours** | click **Make the line**, run it on the machine | the machine links and hosts each job in a container (`binders host`) |
 
-Each line is good for an hour and for one setup, and safe to paste again if it stops partway: it carries on.
+Each line is good for an hour and for one setup, and safe to paste again if it stops partway: it carries on. The line
+is the whole script (gzipped, in base64; **See what it runs** shows it), so the shell needs nothing from the hub to run
+it. A shell that can't reach the hub ends with one more line, `binders-setup:…`, to paste back on the page: what it
+made, sealed to a key the hub made for that setup alone, so even a secret in it is never in the shell in the clear.
+
+## How machines and the hub talk
+
+A machine asks the hub for its job, its models and its tools' MCP as it works. Each cloud is set up one of two ways:
+
+| | Use it when | How |
+|---|---|---|
+| **The hub reaches them** (the default) | the hub is on a private network, or anywhere the machines can't reach | the hub opens a channel to each run's machine, through the cloud's own way in, and everything the machine asks of the hub comes back over it (the relay, `shared/relay.ts`). Nothing of the hub is opened to the machines, and only what a machine asks of a hub gets through |
+| **They reach the hub** | the machines can reach the hub's address | each machine calls the hub at its address (`BINDERS_CLOUD_HUB_URL`, or its public one) |
+
+Through the relay the machine's runner, tools and links call a proxy on the machine as their hub, and the hub answers
+each request as if it had come to it directly: a WebSocket to the machine on AWS and Cloudflare, plain POSTs on Azure,
+whose session pools aren't said to pass WebSockets. Each run's channel has a key of its own, and the hub counts each
+run apart. Container Apps Jobs on a network that reaches the hub privately, and `binders host --listen` for a machine of
+yours that the hub dials, are next.
 
 The AWS and Cloudflare setups are written from each cloud's documentation and haven't yet been run against a live
 account. Azure's has run against stand-ins of its CLI in the tests.
@@ -18,5 +36,6 @@ account. Azure's has run against stand-ins of its CLI in the tests.
 ## By hand
 
 A hub's environment can set a cloud up too (`deploy/hub.env.example`, `BINDERS_CLOUD_AZURE_*`, `BINDERS_CLOUD_AWS_*`,
-`BINDERS_CLOUD_CLOUDFLARE_*`), and `cloud/cloudflare` is the Worker to deploy with wrangler yourself. Each machine
-reaches the hub at its public address (`BINDERS_CLOUD_HUB_URL` overrides it).
+`BINDERS_CLOUD_CLOUDFLARE_*`), and `cloud/cloudflare` is the Worker to deploy with wrangler yourself. Its machines
+reach the hub at its public address (`BINDERS_CLOUD_HUB_URL` overrides it), or, with `BINDERS_CLOUD_<AZURE|AWS|CLOUDFLARE>_REACH=hub`,
+the hub reaches them.

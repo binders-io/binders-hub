@@ -27,6 +27,11 @@ export interface CloudConfig {
   role?: string
   connector?: string
   port?: number
+  /**
+   * Who reaches whom: its machines reach the hub at its address (`machine`, as clouds kept before this was asked are),
+   * or the hub reaches them, and they reach it back through the relay (`hub`).
+   */
+  reach?: 'machine' | 'hub'
   addedBy: string
   addedAt: string
 }
@@ -43,14 +48,15 @@ const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 
 /** A cloud's backend from how it's kept, with its secret. */
 export function backendOf(config: CloudConfig, secret: string | undefined, fetchImpl?: typeof fetch): RunBackend {
+  const reach = config.reach ?? 'machine'
   if (config.kind === 'azure') {
     const auth = config.identity === 'managed' ? { managed: true as const, ...(config.clientId ? { clientId: config.clientId } : {}) } : { tenant: config.tenant!, clientId: config.clientId!, secret: secret ?? '' }
-    return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+    return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, reach, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   }
-  if (config.kind === 'cloudflare') return withId(new CloudflareContainers({ url: config.endpoint!, secret: secret ?? '', name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  if (config.kind === 'cloudflare') return withId(new CloudflareContainers({ url: config.endpoint!, secret: secret ?? '', name: config.name, reach, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   // Its keys, sealed as one: the IAM user its setup made for the hub.
   const keys = secret ? (JSON.parse(secret) as { accessKeyId: string; secretAccessKey: string }) : undefined
-  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, ...(keys ? { credentials: keys } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, reach, ...(keys ? { credentials: keys } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
 }
 
 /** The backend under the id the store gave it, whatever the cloud would call itself. */
@@ -64,7 +70,9 @@ export function cloudFrom(input: Record<string, unknown>, by: string): { config:
   const kind = input.kind
   if (kind !== 'azure' && kind !== 'cloudflare' && kind !== 'aws') throw new Refused('Choose Azure Container Apps sessions, Cloudflare Containers or AWS Lambda MicroVMs.')
   const name = text(input.name, 60) ?? (kind === 'azure' ? 'Azure' : kind === 'cloudflare' ? 'Cloudflare' : 'AWS')
-  const base = { id: `${kind}:${slug(name)}`, kind, name, addedBy: by, addedAt: new Date().toISOString() } as CloudConfig
+  if (input.reach !== undefined && input.reach !== 'machine' && input.reach !== 'hub') throw new Refused('Say who reaches whom: the machines the hub, or the hub the machines.')
+  const reach = input.reach === 'hub' ? ('hub' as const) : undefined
+  const base = { id: `${kind}:${slug(name)}`, kind, name, ...(reach ? { reach } : {}), addedBy: by, addedAt: new Date().toISOString() } as CloudConfig
   const https = (value: unknown, what: string, host?: RegExp) => {
     const url = text(value, 500)
     let parsed: URL

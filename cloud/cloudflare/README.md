@@ -8,7 +8,8 @@ paste it. The hub, with that token (`hub/src/cloud/cloudflare.ts`):
    take their images from, with no Docker;
 2. uploads its Worker, with a secret it makes and alone holds;
 3. makes the Worker's container application (`standard-4`: 4 vCPUs, 12 GiB), pinned to the image's digest;
-4. turns on its workers.dev address, and connects.
+4. turns on its workers.dev address, and connects. By default the hub reaches each run's container through the Worker
+   (`/relay`, a WebSocket, `cloud/README.md`), so the hub itself needn't be reachable from Cloudflare.
 
 Containers need a Workers Paid plan. This setup is written from Cloudflare's API reference and hasn't yet been run
 against a live account.

@@ -1,6 +1,7 @@
 // Binders cloud runs on Cloudflare Containers: a Worker of yours that starts a container of binders-machine for each run
-// the hub asks for, by the run's id, and passes the hub's requests to it (its session server: start, status, stop).
-// Only the hub, holding BINDERS_SECRET, reaches it. Deploy it with `npx wrangler deploy` (README.md here).
+// the hub asks for, by the run's id, and passes the hub's requests to it (its session server: start, status, stop, and
+// the relay's channel at /relay, for a hub its machines can't reach). Only the hub, holding BINDERS_SECRET, reaches it.
+// Deploy it with `npx wrangler deploy` (README.md here).
 
 import { Container, getContainer } from '@cloudflare/containers'
 
@@ -31,8 +32,10 @@ export default {
     if (!env.BINDERS_SECRET || !sameText(given, env.BINDERS_SECRET)) return new Response('Not the hub.', { status: 401 })
     const run = url.searchParams.get('run') ?? ''
     if (!/^[\w.-]{4,128}$/.test(run)) return new Response('Which run?', { status: 400 })
-    if (!['/start', '/status', '/stop'].includes(url.pathname)) return new Response('Nothing here.', { status: 404 })
+    if (!['/start', '/status', '/stop', '/relay'].includes(url.pathname)) return new Response('Nothing here.', { status: 404 })
     const machine = getContainer(env.MACHINE, run)
+    // The relay's channel, passed as it came, WebSocket and all, with its key for the machine to check.
+    if (url.pathname === '/relay') return machine.fetch(new Request(`http://machine/relay`, request))
     // Stopping a run that's over is the container's own end: nothing to start for it.
     if (url.pathname === '/stop') {
       await machine.stop().catch(() => undefined)

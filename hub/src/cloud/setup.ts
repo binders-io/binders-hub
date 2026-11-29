@@ -1,15 +1,17 @@
-import { randomBytes } from 'node:crypto'
+import { createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { gzipSync } from 'node:zlib'
 import type { KV } from '../kv.ts'
 import { Refused } from '../hub.ts'
 import { log } from '../logger.ts'
 import type { CloudStore } from './store.ts'
 
 // Setting a cloud up in one paste (Settings → Cloud runs). The hub makes a one-time code and a line to paste in the
-// cloud's own shell (Azure Cloud Shell, AWS CloudShell), signed in there already: the line fetches a script with the
+// cloud's own shell (Azure Cloud Shell, AWS CloudShell), signed in there already: the line is the whole script, with the
 // code in it, which makes what the hub needs with the cloud's own CLI, says each step to the hub as it goes, and gives
 // the hub what it made. The hub then connects the cloud itself (CloudStore) and the page shows it ready. Nobody types
-// an endpoint, an id or a key.
+// an endpoint, an id or a key. A shell that can't reach the hub (a hub on a private network) ends with one line to paste
+// back in the page instead: what it made, sealed to a key the hub made for this setup alone (openSealed).
 
 export type SetupKind = 'azure' | 'aws' | 'cloudflare'
 export type SetupState = 'waiting' | 'running' | 'connecting' | 'choosing' | 'done' | 'failed'
@@ -18,6 +20,8 @@ export interface SetupView {
   code: string
   kind: SetupKind
   region?: string
+  /** Who reaches whom, for the cloud it makes: the hub its machines, or they the hub. */
+  reach: 'machine' | 'hub'
   state: SetupState
   steps: { at: string; text: string }[]
   error?: string
@@ -30,6 +34,8 @@ export interface SetupView {
 interface Kept extends SetupView {
   by: string
   at: string
+  /** The private half of the key a paste-back is sealed to, for this setup alone: never shown. */
+  seal?: string
 }
 
 /** Where session pools run, of Azure's regions (its sessions documentation), most asked for first. */
@@ -51,6 +57,10 @@ export const awsRegions: [string, string][] = [
 ]
 
 const keepSeconds = 3600
+/** What comes before an X25519 key's 32 bytes in its public key's DER (SubjectPublicKeyInfo). */
+const x25519Spki = Buffer.from('302a300506032b656e032100', 'hex')
+/** What a paste-back starts with. */
+export const pastePrefix = 'binders-setup:'
 const keyOf = (code: string) => `cloud-setup:${code}`
 const words: Record<SetupKind, string> = { azure: 'Azure', aws: 'AWS', cloudflare: 'Cloudflare' }
 
@@ -73,6 +83,27 @@ export async function azurePrincipal(fetchImpl: typeof fetch = fetch): Promise<s
   } catch {
     return undefined
   }
+}
+
+/**
+ * A paste-back opened: what a setup's script made, which it sealed to this setup's key with OpenSSL (scripts/common.sh:
+ * its own X25519 key, then AES-256-CBC and HMAC-SHA256 with keys from SHA-512 of the shared secret), or why not.
+ */
+export function openSealed(line: string, privateKey: string): Record<string, unknown> {
+  const raw = Buffer.from(line.trim().replace(/^binders-setup:/, '').replace(/\s+/g, ''), 'base64')
+  if (raw.length < 32 + 16 + 32 + 16) throw new Refused('That isn’t the line the setup gave you: paste all of it.')
+  const theirs = createPublicKey({ key: Buffer.concat([x25519Spki, raw.subarray(0, 32)]), format: 'der', type: 'spki' })
+  const iv = raw.subarray(32, 48)
+  const mac = raw.subarray(48, 80)
+  const sealed = raw.subarray(80)
+  const keys = createHash('sha512').update(diffieHellman({ privateKey: createPrivateKey(privateKey), publicKey: theirs })).digest()
+  const want = createHmac('sha256', keys.subarray(32)).update(Buffer.concat([iv, sealed])).digest()
+  if (!timingSafeEqual(want, mac)) throw new Refused('That line wasn’t sealed for this setup: paste the one its own line gave you.')
+  const decipher = createDecipheriv('aes-256-cbc', keys.subarray(0, 32), iv)
+  const opened = Buffer.concat([decipher.update(sealed), decipher.final()]).toString('utf8')
+  const result = JSON.parse(opened) as unknown
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Refused('That line holds nothing the hub can use.')
+  return result as Record<string, unknown>
 }
 
 export interface CloudSetupsOptions {
@@ -111,33 +142,48 @@ export class CloudSetups {
     await this.save(kept)
   }
 
-  /** A setup begun for Azure or AWS: its code, the line to paste, and the shell to paste it in. */
-  async start(by: string, kind: SetupKind, region: string) {
+  /**
+   * A setup begun for Azure or AWS: its code, the line to paste (the whole script, so a shell that can't reach the hub
+   * has it all the same), the script as it reads, and the shell to paste it in.
+   */
+  async start(by: string, kind: SetupKind, region: string, reach: 'machine' | 'hub' = 'hub') {
     if (kind !== 'azure' && kind !== 'aws') throw new Refused('Azure and AWS are set up from their own shell; Cloudflare with a token.')
+    if (reach !== 'machine' && reach !== 'hub') throw new Refused('Say who reaches whom: the machines the hub, or the hub the machines.')
     const regions = kind === 'azure' ? azureRegions : awsRegions
     if (!regions.some(([id]) => id === region)) throw new Refused(`Choose one of the regions where ${words[kind]} has ${kind === 'azure' ? 'session pools' : 'MicroVMs'}.`)
     const code = randomBytes(18).toString('base64url')
-    await this.save({ code, kind, region, by, at: new Date().toISOString(), state: 'waiting', steps: [] })
-    return { code, command: `curl -fsSL ${this.o.publicUrl}/cloud/setup/${code} | bash`, open: shellFor(kind, region) }
+    const pair = generateKeyPairSync('x25519')
+    const kept: Kept = { code, kind, region, reach, by, at: new Date().toISOString(), state: 'waiting', steps: [], seal: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }
+    await this.save(kept)
+    const script = await this.script(kept, pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'))
+    return { code, command: `echo ${gzipSync(script, { level: 9 }).toString('base64')} | base64 -d | gunzip | bash`, script, open: shellFor(kind, region) }
   }
 
   /** What a setup's page shows. */
   async view(code: string): Promise<SetupView | undefined> {
     const kept = await this.load(code)
     if (!kept) return undefined
-    const { by: _by, at: _at, ...view } = kept
+    const { by: _by, at: _at, seal: _seal, ...view } = kept
     return view
   }
 
-  /** The script for a setup's code, with the hub, the code, its region and the image filled in; nothing secret in it. */
-  async script(code: string): Promise<string | undefined> {
-    const kept = await this.load(code)
-    if (!kept || (kept.kind !== 'azure' && kept.kind !== 'aws') || kept.state === 'done') return undefined
-    const template = await readFile(new URL(`./scripts/${kept.kind}.sh`, import.meta.url), 'utf8')
+  /** A setup's script, with the hub, the code, its region, the image and the key to seal with filled in; nothing secret. */
+  private async script(kept: Kept, seal: string): Promise<string> {
+    const read = (name: string) => readFile(new URL(`./scripts/${name}.sh`, import.meta.url), 'utf8')
+    const [template, common] = await Promise.all([read(kept.kind), read('common')])
     const principal = kept.kind === 'azure' ? ((await this.o.principal?.()) ?? '') : ''
-    const values: Record<string, string> = { __HUB__: this.o.publicUrl, __CODE__: code, __REGION__: kept.region ?? '', __IMAGE__: this.o.image, __PRINCIPAL__: principal }
+    const values: Record<string, string> = { __HUB__: this.o.publicUrl, __CODE__: kept.code, __REGION__: kept.region ?? '', __IMAGE__: this.o.image, __PRINCIPAL__: principal, __REACH__: kept.reach, __SEAL__: seal }
     for (const value of Object.values(values)) if (/['\n\\]/.test(value)) throw new Refused('A setup value can’t go in the script as it is.')
-    return template.replace(/__(HUB|CODE|REGION|IMAGE|PRINCIPAL)__/g, (name) => values[name] ?? '')
+    return template.replace('# __COMMON__\n', common).replace(/__(HUB|CODE|REGION|IMAGE|PRINCIPAL|REACH|SEAL)__/g, (name) => values[name] ?? '')
+  }
+
+  /** A setup's paste-back: what its script made, sealed to its key, opened and connected as a report of it would be. */
+  async paste(code: string, line: string) {
+    const kept = await this.load(code)
+    if (!kept || kept.state === 'done' || !kept.seal) throw new Refused('That setup is over, or was never begun: make another line.')
+    const result = openSealed(line, kept.seal)
+    await this.step(kept, `Connecting the hub to ${words[kept.kind]}`, 'connecting')
+    void this.connect(kept, result)
   }
 
   /**
@@ -161,7 +207,7 @@ export class CloudSetups {
   /** A cloud made by a setup, connected: added (in place of one it made before), and tried until it answers. */
   async connect(kept: Kept, result: Record<string, unknown>) {
     const { tries, waitMs } = this.o.connecting ?? { tries: 16, waitMs: 15_000 }
-    const input = { ...result, kind: kept.kind, name: `${words[kept.kind]} ${kept.region ?? ''}`.trim() }
+    const input = { ...result, kind: kept.kind, reach: kept.reach ?? 'machine', name: `${words[kept.kind]} ${kept.region ?? ''}`.trim() }
     let why = ''
     for (let i = 0; i < tries; i++) {
       try {
@@ -182,9 +228,9 @@ export class CloudSetups {
   }
 
   /** A setup the hub does itself, from a token (Cloudflare): begun with its first step said. */
-  async begin(by: string, kind: SetupKind, first: string) {
+  async begin(by: string, kind: SetupKind, first: string, reach: 'machine' | 'hub' = 'hub') {
     const code = randomBytes(18).toString('base64url')
-    const kept: Kept = { code, kind, by, at: new Date().toISOString(), state: 'running', steps: [] }
+    const kept: Kept = { code, kind, reach, by, at: new Date().toISOString(), state: 'running', steps: [] }
     await this.step(kept, first)
     return { kept, code }
   }

@@ -15,14 +15,16 @@
     "start": "node src/main.ts",
     "test": "node --test --test-timeout=60000 --test-force-exit test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/binders-runner.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/binders-runner.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\" && esbuild src/relay.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/binders-relay.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
     "postinstall": "npm install --prefix ../shared --no-audit --no-fund --silent"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.22.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   }

@@ -5,7 +5,8 @@ import { copyImage } from './oci.ts'
 // token's page is opened with what it needs ticked already; the person pastes the token, and the hub copies
 // binders-machine into the account's own registry (Cloudflare runs only its own registry's images, pinned by digest),
 // uploads a Worker of its own, makes its container application, and turns on its workers.dev address. Each run is a
-// container instance behind the Worker, reached with a secret the hub made and alone holds.
+// container instance behind the Worker, reached with a secret the hub made and alone holds, and the relay's channel to it
+// goes through the Worker too (/relay), for a hub its machines can't reach.
 //
 // Written from Cloudflare's API reference for Workers and Containers; not yet run against a live account.
 
@@ -43,6 +44,11 @@ export class Machine {
       if (container.running) await container.destroy()
       return new Response(null, { status: 202 })
     }
+    // The relay's channel, for a hub its machine can't reach: passed as it came, WebSocket and all, once it runs.
+    if (path === '/relay') {
+      if (!container.running) return new Response('Its machine isn’t running.', { status: 404 })
+      return container.getTcpPort(8080).fetch(new Request('http://machine/relay', request))
+    }
     if (!container.running) {
       // Not running and not asked to start: its run is over, or never began.
       if (path !== '/start') return Response.json({ state: 'ended' })
@@ -67,7 +73,7 @@ export default {
     if (!env.BINDERS_SECRET || !sameText(given, env.BINDERS_SECRET)) return new Response('Not the hub.', { status: 401 })
     const run = url.searchParams.get('run') || ''
     if (!/^[\\w.-]{4,128}$/.test(run)) return new Response('Which run?', { status: 400 })
-    if (!['/start', '/status', '/stop'].includes(url.pathname)) return new Response('Nothing here.', { status: 404 })
+    if (!['/start', '/status', '/stop', '/relay'].includes(url.pathname)) return new Response('Nothing here.', { status: 404 })
     return env.MACHINE.get(env.MACHINE.idFromName(run)).fetch(new Request('http://machine' + url.pathname, request))
   },
 }

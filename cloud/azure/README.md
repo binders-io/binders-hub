@@ -9,10 +9,14 @@ Cloud Shell is in; `BINDERS_SUBSCRIPTION` names one without asking). Then it:
 2. makes the resource group `binders-runs`;
 3. makes a Container Apps environment with workload profiles and no log workspace;
 4. makes a custom-container session pool of `ghcr.io/binders-io/binders-machine` (port 8080, 2 cores, 4 GiB, ends a
-   session when its container exits, egress on, nothing kept ready);
+   session when its container exits, egress on; Azure keeps one session of it ready, as a pool won't keep none);
 5. gives the hub the **Azure ContainerApps Session Executor** role on the pool: the hub's own managed identity when
    it runs on an Azure VM with one, else a service principal made for it alone;
-6. tells the hub, which connects (waiting the few minutes a new role takes to arrive).
+6. tells the hub, which connects (waiting the few minutes a new role takes to arrive), or, where Cloud Shell can't
+   reach the hub, ends with a line to paste back on the page.
+
+By default the hub reaches each session through the pool (the relay, `cloud/README.md`), so a hub on a private network
+needs nothing opened to Azure.
 
 You need to be able to make resource groups and assign roles in the subscription (Owner, or Contributor with User
 Access Administrator), and, without a hub identity, to register applications in the tenant.

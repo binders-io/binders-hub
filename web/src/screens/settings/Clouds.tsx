@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Check, Cloud, ExternalLink, Laptop, LoaderCircle, Server, Trash2, TriangleAlert } from 'lucide-react'
 import { call } from '../../data/api'
 import { attempt } from '../../components/Toast'
@@ -8,11 +8,15 @@ import { CopyButton } from './shared'
 
 // Settings → Cloud runs, for the hub's admins: where agents' jobs run when an agent works in the cloud (a machine for
 // each job, gone when the job is), and connecting another in one paste. Azure and AWS: choose a region, open the
-// cloud's own shell (signed in already) and paste the line; the hub does the rest. Cloudflare: make the token its page
-// has ticked, paste it once. A machine of yours: one line on it.
+// cloud's own shell (signed in already) and paste the line; the hub does the rest, or, where the shell can't reach the
+// hub, paste back the line it ends with. Cloudflare: make the token its page has ticked, paste it once. A machine of
+// yours: one line on it. Each cloud is set up for who reaches whom: the hub its machines (for a hub on a private
+// network, which they can't reach), or its machines the hub, at its address.
 
 interface BackendView { id: string; kind: string; label: string; ready: boolean }
-interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; addedBy: string; ready: boolean }
+interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; addedBy: string; ready: boolean }
+type Reach = 'hub' | 'machine'
+interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string }
 interface SetupView { code: string; kind: string; state: 'waiting' | 'running' | 'connecting' | 'choosing' | 'done' | 'failed'; steps: { at: string; text: string }[]; error?: string; cloud?: string }
 type Kind = 'azure' | 'aws' | 'cloudflare' | 'machine'
 
@@ -47,7 +51,7 @@ export function Clouds() {
           {(backends ?? []).map((b) => {
             const cloud = clouds.find((c) => c.id === b.id)
             return (
-              <Row key={b.id} icon={kindIcon(b.kind)} title={b.label} meta={`${kindWords[b.kind] ?? b.kind}${cloud ? ` · connected by @${cloud.addedBy}` : ''}`} status={<Status tone={b.ready ? 'ok' : 'waiting'}>{b.ready ? 'Ready' : 'Not now'}</Status>}
+              <Row key={b.id} icon={kindIcon(b.kind)} title={b.label} meta={`${kindWords[b.kind] ?? b.kind}${cloud?.reach === 'hub' ? ' · the hub reaches its machines' : ''}${cloud ? ` · connected by @${cloud.addedBy}` : ''}`} status={<Status tone={b.ready ? 'ok' : 'waiting'}>{b.ready ? 'Ready' : 'Not now'}</Status>}
                 trailing={cloud ? <ConfirmButton className="icon-button" question="Remove it? Press again" label={`Remove ${cloud.name}`} onConfirm={() => void attempt(async () => { await call('DELETE', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}`); await load() })}><Trash2 size={14} /></ConfirmButton> : 'none'} />
             )
           })}
@@ -120,18 +124,68 @@ function Steps({ setup }: { setup?: SetupView }) {
   )
 }
 
+/** Who reaches whom, for the cloud being connected. */
+function ReachChoice({ value, onChange, hubUrl, disabled }: { value: Reach; onChange: (reach: Reach) => void; hubUrl?: string; disabled?: boolean }) {
+  const name = useId()
+  return (
+    <fieldset className="cloud-reach" disabled={disabled}>
+      <legend className="field-label">How its machines and the hub talk</legend>
+      <label>
+        <input type="radio" name={name} checked={value === 'hub'} onChange={() => onChange('hub')} />
+        <span><strong>The hub reaches them</strong> <span className="faint">For a hub they can’t reach, such as one on a private network. Nothing of the hub is opened to them.</span></span>
+      </label>
+      <label>
+        <input type="radio" name={name} checked={value === 'machine'} onChange={() => onChange('machine')} />
+        <span><strong>They reach the hub</strong> <span className="faint">At {hubUrl ?? 'its address'}, which they must be able to reach.</span></span>
+      </label>
+    </fieldset>
+  )
+}
+
+/** The line a setup ends with where its shell can't reach the hub, pasted back. */
+function PasteBack({ code }: { code: string }) {
+  const [line, setLine] = useState('')
+  const [problem, setProblem] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const send = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setProblem(undefined)
+    try {
+      await call('POST', `/api/cloud/setup/${code}/paste`, { line })
+    } catch (error) {
+      setProblem((error as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form className="cloud-paste" onSubmit={(e) => void send(e)}>
+      <label className="field">
+        <span className="field-label">Did it end with a line to paste back? Its shell couldn’t reach the hub: paste it here.</span>
+        <input value={line} onChange={(e) => setLine(e.target.value)} autoComplete="off" spellCheck={false} placeholder="binders-setup:…" />
+      </label>
+      {problem && <p className="model-agent-result bad" role="alert"><TriangleAlert size={14} aria-hidden="true" /> {problem}</p>}
+      <footer className="form-actions"><button type="submit" className="button" disabled={busy || !line.trim().startsWith('binders-setup:')}>{busy ? 'Opening…' : 'Connect'}</button></footer>
+    </form>
+  )
+}
+
 /** Azure or AWS: a region, the cloud's own shell opened, the line on the clipboard, and its steps as they go. */
 function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => void }) {
   const [regions, setRegions] = useState<{ id: string; name: string }[]>([])
   const [region, setRegion] = useState('')
-  const [line, setLine] = useState<{ code: string; command: string }>()
+  const [reach, setReach] = useState<Reach>('hub')
+  const [hubUrl, setHubUrl] = useState<string>()
+  const [line, setLine] = useState<{ code: string; command: string; script?: string }>()
   const [copied, setCopied] = useState(false)
   const setup = useSetup(line?.code, onDone)
   useEffect(() => {
-    void call<{ azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[] }>('GET', '/api/cloud/regions').then((got) => {
+    void call<Regions>('GET', '/api/cloud/regions').then((got) => {
       const list = got[kind] ?? []
       setRegions(list)
       setRegion(list[0]?.id ?? '')
+      setHubUrl(got.hubUrl)
     }, () => undefined)
   }, [kind])
   const shell = kind === 'azure' ? 'https://shell.azure.com/bash' : `https://${region}.console.aws.amazon.com/cloudshell/home?region=${region}`
@@ -139,7 +193,7 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
     // The shell opens at once, from the click itself, so no blocker stops it; the line follows, on the clipboard.
     window.open(shell, '_blank', 'noopener')
     void attempt(async () => {
-      const made = await call<{ code: string; command: string }>('POST', '/api/cloud/setup', { kind, region })
+      const made = await call<{ code: string; command: string; script?: string }>('POST', '/api/cloud/setup', { kind, region, reach })
       setLine(made)
       setCopied(await navigator.clipboard?.writeText(made.command).then(() => true, () => false) ?? false)
     })
@@ -153,16 +207,24 @@ function ShellSetup({ kind, onDone }: { kind: 'azure' | 'aws'; onDone: () => voi
           {regions.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
         </select>
       </label>
+      <ReachChoice value={reach} onChange={(next) => { setReach(next); setLine(undefined) }} hubUrl={hubUrl} disabled={!!line && setup?.state !== 'failed'} />
       {!line ? (
         <button type="button" className="button primary" onClick={begin} disabled={!region}><ExternalLink size={14} aria-hidden="true" /> Open {name}</button>
       ) : (
         <>
           <p>{copied ? `The line is on your clipboard: paste it in ${name}.` : `Paste this line in ${name}:`} <a href={shell} target="_blank" rel="noreferrer">Open it again</a></p>
-          <div className="token-value mono"><span>{line.command}</span><CopyButton value={line.command} label="the line" /></div>
+          <div className="token-value mono cloud-line"><span>{line.command}</span><CopyButton value={line.command} label="the line" /></div>
+          {line.script && (
+            <details className="cloud-script">
+              <summary>See what it runs</summary>
+              <pre className="mono">{line.script}</pre>
+            </details>
+          )}
           <Steps setup={setup} />
+          {(!setup || setup.state === 'waiting') && <PasteBack code={line.code} />}
         </>
       )}
-      <p className="faint">{kind === 'azure' ? 'It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: a Container Apps environment and a session pool that keeps nothing running between jobs.' : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, a way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
+      <p className="faint">{kind === 'azure' ? 'It asks which subscription when you have several (Enter keeps the one Cloud Shell is in), and makes a resource group binders-runs: a Container Apps environment and a session pool of binders-machine, which Azure keeps one session of ready.' : 'It uses the account CloudShell is in: a bucket, a MicroVM image of binders-machine, its way out to the internet, and an IAM user for the hub that can only start and stop these MicroVMs.'}</p>
     </div>
   )
 }
@@ -176,16 +238,21 @@ function CloudflareSetup({ onDone }: { onDone: () => void }) {
   const [code, setCode] = useState<string>()
   const [problem, setProblem] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const [reach, setReach] = useState<Reach>('hub')
+  const [hubUrl, setHubUrl] = useState<string>()
   const setup = useSetup(code, onDone)
   useEffect(() => {
-    void call<{ cloudflareToken?: string }>('GET', '/api/cloud/regions').then((got) => setPage(got.cloudflareToken), () => undefined)
+    void call<Regions>('GET', '/api/cloud/regions').then((got) => {
+      setPage(got.cloudflareToken)
+      setHubUrl(got.hubUrl)
+    }, () => undefined)
   }, [])
   const connect = async (event: FormEvent) => {
     event.preventDefault()
     setBusy(true)
     setProblem(undefined)
     try {
-      const got = await call<{ accounts?: { id: string; name: string }[]; code?: string }>('POST', '/api/cloud/cloudflare', { token, ...(account ? { account } : {}) })
+      const got = await call<{ accounts?: { id: string; name: string }[]; code?: string }>('POST', '/api/cloud/cloudflare', { token, reach, ...(account ? { account } : {}) })
       if (got.accounts) {
         setAccounts(got.accounts)
         setAccount(got.accounts[0]?.id ?? '')
@@ -205,6 +272,7 @@ function CloudflareSetup({ onDone }: { onDone: () => void }) {
         <span className="field-label">2. Paste it</span>
         <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} placeholder="The token Cloudflare showed you" />
       </label>
+      <ReachChoice value={reach} onChange={setReach} hubUrl={hubUrl} />
       {accounts && accounts.length > 1 && (
         <label className="field">
           <span className="field-label">Which account</span>

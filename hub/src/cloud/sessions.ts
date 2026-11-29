@@ -1,11 +1,17 @@
 import { CreateMicrovmAuthTokenCommand, GetMicrovmImageCommand, LambdaMicrovmsClient, RunMicrovmCommand, TerminateMicrovmCommand } from '@aws-sdk/client-lambda-microvms'
 import { log } from '../logger.ts'
+import { relayKeyHeader } from '../../../shared/relay.ts'
+import type { RelayChannel } from './relay.ts'
 import type { RunBackend, RunLaunch } from './runs.ts'
 
 // Cloud runs on a cloud's machines that start before they're told what they're for: Azure Container Apps dynamic
 // sessions, Cloudflare Containers and AWS Lambda MicroVMs. Each boots binders-machine in its session mode
 // (machine/session.mjs, BINDERS_SESSION_PORT): it waits for the hub's start, with the run's variables in its body, runs
 // that one job, and ends. The hub starts it, asks how it's doing, and stops it through each cloud's own way in.
+//
+// Its machines reach the hub at its address, or, for a hub they can't reach (one on a private network), the hub reaches
+// them: what they ask of the hub then comes back over the relay's channel (shared/relay.ts), which the hub opens through
+// the same way in, as a WebSocket where the cloud passes one and as an exchange of POSTs where it may not (Azure's).
 
 /** What a machine in session mode says of its run. */
 interface SessionStatus {
@@ -19,15 +25,30 @@ interface Way {
   headers: () => Promise<Record<string, string>>
 }
 
+/** Who reaches whom, for a session cloud: its machines the hub, or the hub its machines. */
+export type Reach = 'machine' | 'hub'
+
 /** What all three share: starting a run on its machine, asking it how it's doing, and the words for its failures. */
 abstract class SessionBackend implements RunBackend {
   abstract readonly id: string
   abstract readonly kind: RunBackend['kind']
   abstract readonly label: string
+  readonly reach: Reach
   protected fetchImpl: typeof fetch
 
-  constructor(fetchImpl?: typeof fetch) {
+  constructor(fetchImpl?: typeof fetch, reach: Reach = 'machine') {
     this.fetchImpl = fetchImpl ?? fetch
+    this.reach = reach
+  }
+
+  /** How the relay's channel goes through this cloud's way in: a WebSocket, unless it says otherwise. */
+  protected relayKind: RelayChannel['kind'] = 'ws'
+
+  async channel(ref: string, key: string): Promise<RelayChannel> {
+    const way = await this.way(ref)
+    const url = way.url('/relay')
+    const headers = { ...(await way.headers()), [relayKeyHeader]: key }
+    return this.relayKind === 'ws' ? { kind: 'ws', url: url.replace(/^http/, 'ws'), headers } : { kind: 'exchange', url, headers }
   }
 
   ready() {
@@ -85,8 +106,11 @@ export class AzureSessions extends SessionBackend {
   private auth: AzureAuth
   private token?: { value: string; until: number }
 
-  constructor(options: { name?: string; endpoint: string; auth: AzureAuth; fetch?: typeof fetch }) {
-    super(options.fetch)
+  // The pool's way in isn't said to pass WebSockets or held answers through to a session: plain POSTs it is.
+  protected relayKind: RelayChannel['kind'] = 'exchange'
+
+  constructor(options: { name?: string; endpoint: string; auth: AzureAuth; reach?: Reach; fetch?: typeof fetch }) {
+    super(options.fetch, options.reach)
     this.endpoint = options.endpoint.replace(/\/+$/, '')
     this.auth = options.auth
     const pool = new URL(this.endpoint).hostname.split('.')[0]
@@ -153,8 +177,8 @@ export class CloudflareContainers extends SessionBackend {
   private url: string
   private secret: string
 
-  constructor(options: { name?: string; url: string; secret: string; fetch?: typeof fetch }) {
-    super(options.fetch)
+  constructor(options: { name?: string; url: string; secret: string; reach?: Reach; fetch?: typeof fetch }) {
+    super(options.fetch, options.reach)
     this.url = options.url.replace(/\/+$/, '')
     this.secret = options.secret
     const host = new URL(this.url).hostname
@@ -208,8 +232,8 @@ export class LambdaMicroVMs extends SessionBackend {
   private send: AwsSend
   private tokens = new Map<string, { value: string; until: number }>()
 
-  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; credentials?: { accessKeyId: string; secretAccessKey: string }; send?: AwsSend; fetch?: typeof fetch }) {
-    super(options.fetch)
+  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; credentials?: { accessKeyId: string; secretAccessKey: string }; reach?: Reach; send?: AwsSend; fetch?: typeof fetch }) {
+    super(options.fetch, options.reach)
     this.image = options.image
     this.version = options.version
     this.role = options.role
@@ -274,16 +298,17 @@ export class LambdaMicroVMs extends SessionBackend {
 /** The clouds this hub is set up with, from its environment (README, "Cloud runs"): a backend for each that's whole. */
 export function cloudsFrom(env: NodeJS.ProcessEnv): RunBackend[] {
   const out: RunBackend[] = []
+  const reachOf = (name: string): Reach => (env[`BINDERS_CLOUD_${name}_REACH`] === 'hub' ? 'hub' : 'machine')
   if (env.BINDERS_CLOUD_AZURE_ENDPOINT) {
     const auth: AzureAuth | undefined = env.BINDERS_CLOUD_AZURE_CLIENT_SECRET && env.BINDERS_CLOUD_AZURE_TENANT_ID && env.BINDERS_CLOUD_AZURE_CLIENT_ID
       ? { tenant: env.BINDERS_CLOUD_AZURE_TENANT_ID, clientId: env.BINDERS_CLOUD_AZURE_CLIENT_ID, secret: env.BINDERS_CLOUD_AZURE_CLIENT_SECRET }
       : env.BINDERS_CLOUD_AZURE_IDENTITY === 'managed' ? { managed: true, ...(env.BINDERS_CLOUD_AZURE_CLIENT_ID ? { clientId: env.BINDERS_CLOUD_AZURE_CLIENT_ID } : {}) } : undefined
-    if (auth) out.push(new AzureSessions({ endpoint: env.BINDERS_CLOUD_AZURE_ENDPOINT, auth, name: env.BINDERS_CLOUD_AZURE_NAME }))
+    if (auth) out.push(new AzureSessions({ endpoint: env.BINDERS_CLOUD_AZURE_ENDPOINT, auth, name: env.BINDERS_CLOUD_AZURE_NAME, reach: reachOf('AZURE') }))
     else log.warn('BINDERS_CLOUD_AZURE_ENDPOINT is set, but not how the hub signs in to it (a service principal, or BINDERS_CLOUD_AZURE_IDENTITY=managed)')
   }
-  if (env.BINDERS_CLOUD_CLOUDFLARE_URL && env.BINDERS_CLOUD_CLOUDFLARE_SECRET) out.push(new CloudflareContainers({ url: env.BINDERS_CLOUD_CLOUDFLARE_URL, secret: env.BINDERS_CLOUD_CLOUDFLARE_SECRET, name: env.BINDERS_CLOUD_CLOUDFLARE_NAME }))
+  if (env.BINDERS_CLOUD_CLOUDFLARE_URL && env.BINDERS_CLOUD_CLOUDFLARE_SECRET) out.push(new CloudflareContainers({ url: env.BINDERS_CLOUD_CLOUDFLARE_URL, secret: env.BINDERS_CLOUD_CLOUDFLARE_SECRET, name: env.BINDERS_CLOUD_CLOUDFLARE_NAME, reach: reachOf('CLOUDFLARE') }))
   if (env.BINDERS_CLOUD_AWS_IMAGE && env.BINDERS_CLOUD_AWS_ROLE && env.BINDERS_CLOUD_AWS_REGION) {
-    out.push(new LambdaMicroVMs({ region: env.BINDERS_CLOUD_AWS_REGION, image: env.BINDERS_CLOUD_AWS_IMAGE, version: env.BINDERS_CLOUD_AWS_IMAGE_VERSION, role: env.BINDERS_CLOUD_AWS_ROLE, connector: env.BINDERS_CLOUD_AWS_CONNECTOR, port: Number(env.BINDERS_CLOUD_AWS_PORT) || undefined, name: env.BINDERS_CLOUD_AWS_NAME }))
+    out.push(new LambdaMicroVMs({ region: env.BINDERS_CLOUD_AWS_REGION, image: env.BINDERS_CLOUD_AWS_IMAGE, version: env.BINDERS_CLOUD_AWS_IMAGE_VERSION, role: env.BINDERS_CLOUD_AWS_ROLE, connector: env.BINDERS_CLOUD_AWS_CONNECTOR, port: Number(env.BINDERS_CLOUD_AWS_PORT) || undefined, name: env.BINDERS_CLOUD_AWS_NAME, reach: reachOf('AWS') }))
   }
   return out
 }

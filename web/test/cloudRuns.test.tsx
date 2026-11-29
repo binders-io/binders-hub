@@ -81,10 +81,14 @@ describe('Settings → Cloud runs', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
       if (url === '/api/cloud/clouds') return json({ clouds: [], backends: state === 'done' ? [{ id: 'azure:azure-eastus2', kind: 'azure', label: 'Azure Container Apps sessions (Azure eastus2)', ready: true }] : [] })
-      if (url === '/api/cloud/regions') return json({ azure: [{ id: 'eastus2', name: 'East US 2' }, { id: 'westeurope', name: 'West Europe' }], aws: [{ id: 'eu-west-1', name: 'Europe (Ireland)' }], cloudflareToken: 'https://dash.cloudflare.com/profile/api-tokens?x' })
+      if (url === '/api/cloud/regions') return json({ azure: [{ id: 'eastus2', name: 'East US 2' }, { id: 'westeurope', name: 'West Europe' }], aws: [{ id: 'eu-west-1', name: 'Europe (Ireland)' }], cloudflareToken: 'https://dash.cloudflare.com/profile/api-tokens?x', hubUrl: 'https://hub.example' })
       if (url === '/api/cloud/setup') {
         posted.push(JSON.parse(String(init?.body)))
-        return json({ code: 'code-123456789012345678', command: 'curl -fsSL https://hub.example/cloud/setup/code-123456789012345678 | bash', open: 'https://shell.azure.com/bash' })
+        return json({ code: 'code-123456789012345678', command: 'echo H4sIAAAA | base64 -d | gunzip | bash', script: '#!/usr/bin/env bash\nREGION=westeurope', open: 'https://shell.azure.com/bash' })
+      }
+      if (url === '/api/cloud/setup/code-123456789012345678/paste') {
+        posted.push(JSON.parse(String(init?.body)))
+        return json({ ok: true })
       }
       if (url === '/api/cloud/setup/code-123456789012345678') return json({ code: 'code-123456789012345678', kind: 'azure', state, steps })
       return hub(url, init)
@@ -99,11 +103,19 @@ describe('Settings → Cloud runs', () => {
     const region = await screen.findByLabelText('Region')
     await waitFor(() => expect((region as HTMLSelectElement).value).toBe('eastus2'))
     fireEvent.change(region, { target: { value: 'westeurope' } })
+    // The hub reaches its machines unless asked otherwise; the other way names where they'd reach it.
+    expect((screen.getByRole('radio', { name: /The hub reaches them/ }) as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText(/At https:\/\/hub\.example, which they must be able to reach/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Open Azure Cloud Shell/ }))
     expect(opened).toEqual(['https://shell.azure.com/bash'])
-    await waitFor(() => expect(posted).toEqual([{ kind: 'azure', region: 'westeurope' }]))
+    await waitFor(() => expect(posted).toEqual([{ kind: 'azure', region: 'westeurope', reach: 'hub' }]))
     expect(await screen.findByText(/The line is on your clipboard: paste it in Azure Cloud Shell/)).toBeTruthy()
-    expect(clipboard).toEqual(['curl -fsSL https://hub.example/cloud/setup/code-123456789012345678 | bash'])
+    expect(clipboard).toEqual(['echo H4sIAAAA | base64 -d | gunzip | bash'])
+    expect(screen.getByText('See what it runs')).toBeTruthy()
+    // A shell that can't reach the hub ends with a line to paste back.
+    fireEvent.change(screen.getByPlaceholderText('binders-setup:…'), { target: { value: 'binders-setup:c2VhbGVk' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(posted.at(-1)).toEqual({ line: 'binders-setup:c2VhbGVk' }))
     steps = [{ at: 'now', text: 'Making the session pool of binders-machine' }]
     state = 'running'
     expect(await screen.findByText('Making the session pool of binders-machine', {}, { timeout: 4000 })).toBeTruthy()
@@ -138,7 +150,7 @@ describe('Settings → Cloud runs', () => {
     fireEvent.change(await screen.findByLabelText('Which account'), { target: { value: 'a2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByText('Copying binders-machine into your Cloudflare registry', {}, { timeout: 4000 })).toBeTruthy()
-    expect(posted).toEqual([{ token: 'cf-token-abcdefghijklmnopqrstuvwxyz' }, { token: 'cf-token-abcdefghijklmnopqrstuvwxyz', account: 'a2' }])
+    expect(posted).toEqual([{ token: 'cf-token-abcdefghijklmnopqrstuvwxyz', reach: 'hub' }, { token: 'cf-token-abcdefghijklmnopqrstuvwxyz', reach: 'hub', account: 'a2' }])
     fireEvent.click(screen.getByRole('radio', { name: /A machine of yours/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Make the line' }))
     expect(await screen.findByText('curl -fsSL https://hub.example/install | sh -s -- host --token bnj_abc')).toBeTruthy()

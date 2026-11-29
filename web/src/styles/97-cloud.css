@@ -21,3 +21,14 @@
 .cloud-steps li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 6px; align-items: start; color: var(--muted); }
 .cloud-steps li.now { color: var(--text); }
 .cloud-steps li svg { margin-top: 2px; }
+
+/* Who reaches whom, the line as one long string, the script it runs, and the line pasted back. */
+.cloud-reach { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cloud-reach label { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 6px; align-items: start; font-size: 13px; cursor: pointer; }
+.cloud-reach input { margin-top: 3px; }
+.cloud-reach .faint { display: block; font-size: 12px; }
+.cloud-line span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.cloud-script summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.cloud-script pre { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 10px; font-size: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); white-space: pre; }
+.cloud-paste { display: flex; flex-direction: column; gap: 8px; }
+.cloud-paste input { width: 100%; }

@@ -5,6 +5,16 @@
 # Agent tools and what most work needs are here already: Claude Code, Codex, OpenCode, git, GitHub's CLI, ripgrep, a
 # compiler, Python and mise (which installs the toolchains a repo's mise.toml or .tool-versions asks for, at the run).
 
+# The relay's end on the machine (runner/src/relay.ts), for a hub the machine can't reach: built here, one file.
+FROM node:24-trixie-slim AS relay
+WORKDIR /src
+COPY shared/package.json shared/package-lock.json shared/
+COPY runner/package.json runner/package-lock.json runner/
+RUN npm ci --prefix shared --no-audit --no-fund && npm ci --prefix runner --ignore-scripts --no-audit --no-fund
+COPY shared shared
+COPY runner runner
+RUN cd runner && npx esbuild src/relay.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/binders-relay.mjs --banner:js="import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);"
+
 FROM node:24-trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,6 +39,7 @@ ENV PATH=/home/agent/.cache/mise/shims:/home/agent/.cache/go/bin:/home/agent/.ca
 COPY machine/boot.sh /usr/local/bin/binders-boot
 COPY machine/entry.sh /usr/local/bin/binders-machine
 COPY machine/session.mjs /usr/local/lib/binders/session.mjs
+COPY --from=relay /src/runner/dist/binders-relay.mjs /usr/local/lib/binders/relay.mjs
 RUN chmod 755 /usr/local/bin/binders-boot /usr/local/bin/binders-machine && useradd --create-home --uid 1001 agent && mkdir -p /home/agent/.cache && chown agent:agent /home/agent/.cache
 USER agent
 WORKDIR /home/agent

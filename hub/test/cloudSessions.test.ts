@@ -117,6 +117,33 @@ describe('AWS Lambda MicroVMs', () => {
   })
 })
 
+describe('the relay’s way to each cloud’s machines, for a hub they can’t reach', () => {
+  it('goes to an Azure session by POSTs through its pool, with the pool’s token and the run’s key', async () => {
+    const cloud = standIn(() => ({ body: { access_token: 'aad-token', expires_in: 3600 } }))
+    const azure = new AzureSessions({ endpoint: 'https://pool.env.eastus2.azurecontainerapps.io', auth: { tenant: 't1', clientId: 'c1', secret: 's1' }, reach: 'hub', fetch: cloud.impl })
+    assert.equal(azure.reach, 'hub')
+    assert.deepEqual(await azure.channel('run-abcd1234', 'k'.repeat(32)), { kind: 'exchange', url: 'https://pool.env.eastus2.azurecontainerapps.io/relay?identifier=run-abcd1234', headers: { authorization: 'Bearer aad-token', 'x-binders-relay': 'k'.repeat(32) } })
+  })
+
+  it('goes to a Cloudflare container as a WebSocket through the Worker, with its secret', async () => {
+    const cf = new CloudflareContainers({ url: 'https://binders-machines.example.workers.dev', secret: 'shh', reach: 'hub' })
+    assert.deepEqual(await cf.channel('run-abcd1234', 'key'), { kind: 'ws', url: 'wss://binders-machines.example.workers.dev/relay?run=run-abcd1234', headers: { authorization: 'Bearer shh', 'x-binders-relay': 'key' } })
+  })
+
+  it('goes to a MicroVM as a WebSocket through its proxy, with a proxy token', async () => {
+    const send = async (command: { constructor: { name: string } }) => (command.constructor.name === 'CreateMicrovmAuthTokenCommand' ? { authToken: { 'X-aws-proxy-auth': 'jwe-token' } } : {})
+    const microvms = new LambdaMicroVMs({ region: 'eu-west-1', image: 'arn:aws:lambda:eu-west-1:1:microvm-image:binders', role: 'arn:aws:iam::1:role/run', reach: 'hub', send: send as never })
+    const ref = JSON.stringify({ id: 'microvm-1', endpoint: 'mv1.lambda-microvm.eu-west-1.on.aws' })
+    assert.deepEqual(await microvms.channel(ref, 'key'), { kind: 'ws', url: 'wss://mv1.lambda-microvm.eu-west-1.on.aws/relay', headers: { 'X-aws-proxy-auth': 'jwe-token', 'x-binders-relay': 'key' } })
+  })
+
+  it('is used only by a cloud set up for it: its machines reach the hub, unsaid', () => {
+    assert.equal(new CloudflareContainers({ url: 'https://w.example.workers.dev', secret: 'shh' }).reach, 'machine')
+    const [azure] = cloudsFrom({ BINDERS_CLOUD_AZURE_ENDPOINT: 'https://p.e.eastus2.azurecontainerapps.io', BINDERS_CLOUD_AZURE_IDENTITY: 'managed', BINDERS_CLOUD_AZURE_REACH: 'hub' })
+    assert.equal(azure!.reach, 'hub')
+  })
+})
+
 describe('the clouds a hub is set up with', () => {
   it('are those its environment makes whole', () => {
     assert.deepEqual(cloudsFrom({}).map((b) => b.id), [])

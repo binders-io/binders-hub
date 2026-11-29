@@ -10,6 +10,8 @@ import type { Context } from './context.ts'
 
 export async function cloudRoutes(app: FastifyInstance, context: Context) {
   const machineImage = process.env.BINDERS_MACHINE_IMAGE ?? defaultImage
+  // Where a cloud's machines reach the hub, when they do (the hub's address, unless its environment says another).
+  const machineHubUrl = (process.env.BINDERS_CLOUD_HUB_URL ?? context.options.publicUrl).replace(/\/+$/, '')
   const { spaces, auth, sp, act, backends, clouds, setups, isAdmin, login } = context
 
   // Where this hub can start machines, and the Binder's runs now.
@@ -28,8 +30,9 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
     return { ok: true }
   }))
 
-  // Setting a cloud up in one paste (cloud/setup.ts): a code and a line for the cloud's own shell, the script the line
-  // fetches, what the script says as it goes, and the page following it. Cloudflare's from a token, by the hub itself.
+  // Setting a cloud up in one paste (cloud/setup.ts): a code and a line for the cloud's own shell (the whole script),
+  // what the script says as it goes, the line it gives back where its shell can't reach the hub, and the page following
+  // it. Cloudflare's from a token, by the hub itself.
   const setting = (request: FastifyRequest) => {
     admin(request, 'set up a cloud')
     if (!setups) throw new Refused('This hub sets no clouds up.')
@@ -37,23 +40,23 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   }
   app.get('/api/cloud/regions', act(async (request) => {
     setting(request)
-    return { azure: azureRegions.map(([id, name]) => ({ id, name })), aws: awsRegions.map(([id, name]) => ({ id, name })), cloudflareToken: tokenPage() }
+    return { azure: azureRegions.map(([id, name]) => ({ id, name })), aws: awsRegions.map(([id, name]) => ({ id, name })), cloudflareToken: tokenPage(), hubUrl: machineHubUrl }
   }))
   app.post('/api/cloud/setup', act(async (request) => {
-    const body = (request.body ?? {}) as { kind?: unknown; region?: unknown }
-    return setting(request).start(login(request), body.kind as SetupKind, String(body.region ?? ''))
+    const body = (request.body ?? {}) as { kind?: unknown; region?: unknown; reach?: unknown }
+    return setting(request).start(login(request), body.kind as SetupKind, String(body.region ?? ''), (body.reach ?? 'hub') as 'machine' | 'hub')
+  }))
+  app.post('/api/cloud/setup/:code/paste', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, bodyLimit: 64 * 1024 }, act(async (request) => {
+    const line = (request.body as { line?: unknown } | undefined)?.line
+    if (typeof line !== 'string' || !line.trim()) throw new Refused('Paste the line the setup gave you at its end.')
+    await setting(request).paste((request.params as { code: string }).code, line)
+    return { ok: true }
   }))
   app.get('/api/cloud/setup/:code', act(async (request) => {
     const view = await setting(request).view((request.params as { code: string }).code)
     if (!view) throw new Refused('That setup is over, or was never begun.')
     return view
   }))
-  // The script a pasted line fetches: no one is signed in there, and the code is the secret, for an hour.
-  app.get('/cloud/setup/:code', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
-    const script = setups ? await setups.script((request.params as { code: string }).code).catch(() => undefined) : undefined
-    if (!script) return reply.code(404).type('text/plain; charset=utf-8').send('echo "That setup line is over or was never made: make another in Settings → Cloud runs." >&2; exit 1\n')
-    return reply.type('text/x-shellscript; charset=utf-8').header('cache-control', 'no-store').send(script)
-  })
   app.post('/api/cloud/setup/:code/report', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, bodyLimit: 64 * 1024 }, async (request, reply) => {
     const taken = setups ? await setups.report((request.params as { code: string }).code, (request.body ?? {}) as Record<string, unknown>) : false
     return reply.code(taken ? 204 : 404).send()
@@ -61,7 +64,7 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   // Cloudflare: the token, and the account when it reaches more than one. The hub does the rest, followed like a setup.
   app.post('/api/cloud/cloudflare', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, act(async (request) => {
     const store = setting(request)
-    const body = (request.body ?? {}) as { token?: unknown; account?: unknown }
+    const body = (request.body ?? {}) as { token?: unknown; account?: unknown; reach?: unknown }
     const token = typeof body.token === 'string' ? body.token.trim() : ''
     if (!/^[\w-]{20,200}$/.test(token)) throw new Refused('Paste the token Cloudflare showed you, once it was made.')
     let accounts: { id: string; name: string }[]
@@ -72,7 +75,8 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
     }
     const account = typeof body.account === 'string' && accounts.some((a) => a.id === body.account) ? body.account : accounts.length === 1 ? accounts[0]!.id : undefined
     if (!account) return { accounts }
-    const { kept, code } = await store.begin(login(request), 'cloudflare', `Setting up in ${accounts.find((a) => a.id === account)?.name ?? 'your account'}`)
+    const reach = body.reach === 'machine' ? 'machine' : 'hub'
+    const { kept, code } = await store.begin(login(request), 'cloudflare', `Setting up in ${accounts.find((a) => a.id === account)?.name ?? 'your account'}`, reach)
     const [host, ...rest] = machineImage.split('/')
     const [repo, tag = 'latest'] = rest.join('/').split(':')
     void (async () => {

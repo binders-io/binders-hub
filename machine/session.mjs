@@ -7,12 +7,17 @@
 //
 // GET /health: up. POST /start {"env":{"BINDERS_URL":…,"BINDERS_TOKEN":…,"BINDERS_RUN":…}}: boots, once.
 // GET /status: idle, running or ended (with its exit code). POST /stop: ends the run.
+//
+// A hub this machine can't reach reaches it instead: its start carries BINDERS_RELAY_KEY, and the run is booted with a
+// proxy on this machine as its hub (relay.mjs, shared/relay.ts). The hub opens the relay's channel to it here, at
+// /relay, with that key: a WebSocket, or POSTs where its cloud's way in passes only those.
 
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 
 const port = Number(process.env.BINDERS_SESSION_PORT || process.env.PORT || 8080)
 const boot = process.env.BINDERS_BOOT || '/usr/local/bin/binders-boot'
+const relayModule = process.env.BINDERS_RELAY_MODULE || '/usr/local/lib/binders/relay.mjs'
 /** How long it waits for a start before it ends anyway: a machine nobody starts shouldn't run on. */
 const waitMs = Number(process.env.BINDERS_SESSION_WAIT_SECONDS || 900) * 1000
 /** How long it stays to say how the run ended, for the hub to hear, before it ends. */
@@ -21,6 +26,8 @@ const lingerMs = Number(process.env.BINDERS_SESSION_LINGER_SECONDS || 60) * 1000
 let state = 'idle'
 let code = null
 let child
+/** The relay, for a run the hub reaches this machine for. */
+let relay
 
 const answer = (response, status, value) => {
   response.writeHead(status, { 'content-type': 'application/json' })
@@ -45,9 +52,13 @@ const waiting = setTimeout(() => {
   }
 }, waitMs)
 
-createServer(async (request, response) => {
+const server = createServer(async (request, response) => {
   const path = new URL(request.url || '/', 'http://machine').pathname
   try {
+    if (path === '/relay') {
+      if (relay && relay.exchange(request, response)) return
+      return answer(response, 404, { error: 'This machine isn’t relaying.' })
+    }
     if (request.method === 'GET' && (path === '/health' || path === '/')) return answer(response, 200, { ok: true, state })
     if (request.method === 'GET' && path === '/status') return answer(response, 200, { state, ...(code === null ? {} : { code }) })
     if (request.method === 'POST' && path === '/start') {
@@ -59,6 +70,13 @@ createServer(async (request, response) => {
       clearTimeout(waiting)
       state = 'running'
       const passed = Object.fromEntries(Object.entries(env).filter(([name, value]) => /^BINDERS_[A-Z_]+$/.test(name) && typeof value === 'string'))
+      if (typeof passed.BINDERS_RELAY_KEY === 'string' && passed.BINDERS_RELAY_KEY.length >= 16) {
+        // The hub reaches this machine: the run's hub is the relay's proxy, here, and the key is the relay's alone.
+        const { MachineRelay } = await import(relayModule)
+        relay = new MachineRelay({ key: passed.BINDERS_RELAY_KEY })
+        passed.BINDERS_URL = await relay.listen('127.0.0.1', 0)
+        delete passed.BINDERS_RELAY_KEY
+      }
       child = spawn(boot, [], { stdio: 'inherit', env: { ...process.env, ...passed } })
       child.on('close', (exit) => {
         state = 'ended'
@@ -83,7 +101,12 @@ createServer(async (request, response) => {
   } catch (error) {
     return answer(response, 400, { error: error instanceof Error ? error.message : 'That didn’t work.' })
   }
-}).listen(port, '0.0.0.0', () => console.log(`Waiting for the hub’s start on ${port}.`))
+})
+server.on('upgrade', (request, socket, head) => {
+  if (relay && relay.upgrade(request, socket, head)) return
+  socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
+})
+server.listen(port, '0.0.0.0', () => console.log(`Waiting for the hub’s start on ${port}.`))
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   if (child && child.exitCode === null) child.kill('SIGTERM')

@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { Auth } from '../auth.ts'
 import type { Hub } from '../hub.ts'
 import type { KV } from '../kv.ts'
 import { log } from '../logger.ts'
 import { mayMakeWork } from '../mcp.ts'
+import type { RelayChannel, Relays } from './relay.ts'
 import { jobKey, nextJob, type Found } from '../work/jobs.ts'
 import type { Entry } from '../../../shared/state.ts'
 import { cloudLongest, cloudMost, defaultRunner, type Agent, type CloudSize, type RunView } from '../../../shared/work.ts'
@@ -19,7 +20,8 @@ export interface RunLaunch {
   id: string
   agent: { id: string; name: string }
   binder: string
-  env: { BINDERS_URL: string; BINDERS_TOKEN: string; BINDERS_RUN: string }
+  /** BINDERS_RELAY_KEY, for a machine the hub reaches: it serves the relay's channel with it (shared/relay.ts). */
+  env: { BINDERS_URL: string; BINDERS_TOKEN: string; BINDERS_RUN: string; BINDERS_RELAY_KEY?: string }
   size: CloudSize
   /** It's stopped after this long, whatever it's doing. */
   minutes: number
@@ -42,6 +44,13 @@ export interface RunBackend {
   alive(ref: string): Promise<boolean | undefined>
   /** Whether a Binder's agents may run on it: a host of yours runs only the Binders it's lent to. Every Binder, unsaid. */
   allows?(binder: string): boolean
+  /**
+   * Who reaches whom: its machines reach the hub at its address (`machine`, unsaid), or the hub reaches them, and what
+   * they ask of the hub comes back through the relay (`hub`), for a hub they can't reach.
+   */
+  reach?: 'machine' | 'hub'
+  /** The way to a run's machine for the relay's channel, when the hub reaches it. */
+  channel?(ref: string, key: string): Promise<RelayChannel>
 }
 
 /** Where a cloud agent's machines may run, as people see it (GET /api/cloud). */
@@ -105,6 +114,8 @@ export interface Run {
   since: string
   /** When it's stopped, whatever it's doing. */
   until: string
+  /** The relay's key, when the hub reaches its machine: the channel's opened with it. Never shown. */
+  relay?: string
 }
 
 /** How long a machine has to boot and ask for its job before it's taken for one that won't. */
@@ -127,6 +138,8 @@ export interface CloudRunsOptions {
   backends: Backends
   /** The hub's address as a machine reaches it. */
   hubUrl: string
+  /** The channels the hub keeps to machines it reaches (a backend whose reach is `hub`). */
+  relays?: Relays
   /** The machine image a backend starts, with the runner in it. */
   image?: string
   /** Cards an agent was just turned away from (actions.barred). */
@@ -247,16 +260,30 @@ export class CloudRuns {
     this.publish()
     const token = await this.o.auth.issueRunToken(agent.id, this.o.space, run.id, run.job, minutes * 60)
     try {
-      const started = await backend.start({ id: run.id, agent: { id: agent.id, name: agent.name }, binder: this.o.space, env: { BINDERS_URL: this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id }, size: run.size, minutes, image: this.o.image ?? defaultImage })
+      // A machine the hub reaches serves the relay's channel with a key of its run's own, and the hub opens it once
+      // the machine has its start.
+      const relayed = backend.reach === 'hub'
+      if (relayed && (!backend.channel || !this.o.relays)) throw new Error('the hub can’t relay for its machines here')
+      if (relayed) run.relay = randomBytes(24).toString('base64url')
+      const env = { BINDERS_URL: this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id, ...(run.relay ? { BINDERS_RELAY_KEY: run.relay } : {}) }
+      const started = await backend.start({ id: run.id, agent: { id: agent.id, name: agent.name }, binder: this.o.space, env, size: run.size, minutes, image: this.o.image ?? defaultImage })
       // Ended already, while it started (a machine quicker than its own start's answer): nothing more to keep.
       if (!this.runs.has(run.id)) return
       run.ref = started.ref
+      this.relay(run, backend)
       if (run.state === 'launching') run.state = 'booting'
       log.info({ space: this.o.space, run: run.id, agent: agent.name, job: run.job, backend: backend.id }, 'A cloud run started')
     } catch (err) {
       await this.end(run, `${backend.label} didn’t start its machine: ${err instanceof Error ? err.message : String(err)}`, true)
     }
     await this.save()
+  }
+
+  /** The relay's channel to a run's machine, kept open while it runs, for a backend that has the hub reach its machines. */
+  private relay(run: Run, backend: RunBackend) {
+    const { relay: key, ref } = run
+    if (!key || !ref || !backend.channel || !this.o.relays || this.o.relays.has(run.id)) return
+    this.o.relays.keep(run.id, () => backend.channel!(ref, key))
   }
 
   /** A run as its machine and its time stand: ended when its machine did, stopped when its time is up or it never booted. */
@@ -272,6 +299,8 @@ export class CloudRuns {
     if (Date.parse(run.until) <= now) return stop('its time ran out')
     if (run.state === 'booting' && now - Date.parse(run.since) > bootMinutes * 60_000) return stop(`its machine didn’t start within ${bootMinutes} minutes`)
     if (!run.ref) return
+    // A hub that restarted opens its channels again.
+    this.relay(run, backend)
     const alive = await backend.alive(run.ref).catch(() => undefined)
     if (alive === false) await this.end(run, run.state === 'running' ? undefined : 'its machine ended before it asked for its job', run.state !== 'running')
   }
@@ -282,6 +311,7 @@ export class CloudRuns {
    */
   private async end(run: Run, why?: string, failed = false) {
     if (!this.runs.delete(run.id)) return
+    this.o.relays?.drop(run.id)
     await this.o.auth.revokeRun(run.id).catch(() => undefined)
     const card = this.o.hub.state.cards.find((c) => c.id === run.job)
     const leftWorking = !!card && card.stage === 'working' && card.agentId === run.agentId

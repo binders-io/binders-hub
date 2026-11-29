@@ -738,13 +738,17 @@ Built so far:
 
 - **Connecting a cloud in one paste** (Settings → Cloud runs → Connect, the hub's admins; `hub/src/cloud/setup.ts`).
   No cloud lets a self-hosted app sign a person in without registering an app of its own, but each cloud's own shell
-  is signed in already: the hub makes a one-time code (an hour, one setup) and a line, `curl -fsSL <hub>/cloud/setup/<code>
-  | bash`, which the page puts on the clipboard as it opens Azure Cloud Shell or AWS CloudShell in the region chosen.
-  The script (`hub/src/cloud/scripts/`) makes what the hub needs with the cloud's own CLI, says each step to the hub
-  (`POST /api/cloud/setup/<code>/report`, the code its proof), and gives the hub what it made, which the hub checks
-  and connects (`CloudStore`, waiting the minutes a new Azure role takes to arrive) while the page follows each step.
-  Azure: a resource group `binders-runs`, a workload-profiles environment with no log workspace, a session pool of
-  binders-machine that keeps nothing running, and the Session Executor role for the hub's own managed identity when it
+  is signed in already: the hub makes a one-time code (an hour, one setup) and a line, the whole script gzipped in
+  base64 (`echo … | base64 -d | gunzip | bash`, so the shell needs nothing from the hub to run it), which the page puts
+  on the clipboard as it opens Azure Cloud Shell or AWS CloudShell in the region chosen. The script
+  (`hub/src/cloud/scripts/`, with `common.sh` in each) makes what the hub needs with the cloud's own CLI, says each step
+  to the hub (`POST /api/cloud/setup/<code>/report`, the code its proof), and gives the hub what it made, which the hub
+  checks and connects (`CloudStore`, waiting the minutes a new Azure role takes to arrive) while the page follows each
+  step. A shell that can't reach the hub (a hub on a private network) says so once, carries on, and ends with a line to
+  paste back on the page (`POST /api/cloud/setup/<code>/paste`): what it made, sealed with OpenSSL to an X25519 key the
+  hub made for that setup alone (AES-256-CBC, HMAC-SHA256; `openSealed`), so a secret in it is never in the shell in
+  the clear. Azure: a resource group `binders-runs`, a workload-profiles environment with no log workspace, a session
+  pool of binders-machine (Azure keeps one session of it ready: a pool won't keep none), and the Session Executor role for the hub's own managed identity when it
   has one (asked of Azure's instance metadata), else for a service principal made for it. AWS: a bucket with the
   image's Dockerfile, the image's build and run roles, the MicroVM image, a network connector in the default VPC, and an
   IAM user that can only run, reach and end those MicroVMs, whose key the hub keeps sealed and uses through AWS's SDK
@@ -763,8 +767,24 @@ Built so far:
 - **Codex through the hub**: a cloud run's Codex asks the agent's model through the hub's Responses API
   (`-c model_providers.binders…`, with the run's token from `BINDERS_MODEL_KEY`), as Claude Code and OpenCode do.
 
-Cloud runs are built. What's left is running the AWS and Cloudflare setups against live accounts, and Azure's against
-a real subscription (its script has run against stand-ins of `az`).
+- **The relay, for a hub its machines can't reach** (`shared/relay.ts`, `runner/src/relay.ts`, `hub/src/cloud/relay.ts`).
+  Each cloud is set up for who reaches whom (`reach`): its machines the hub at its address, or the hub its machines,
+  the default, for a hub on a private network (Azure's live run on 2026-11-29 set the pool up end to end, but its
+  machine couldn't reach a hub that's on a private network on purpose). The hub reaching them, a run's start carries a
+  key of its own (`BINDERS_RELAY_KEY`), the machine's session server serves the relay's channel at `/relay` with it,
+  and the run's hub is a proxy on the machine: the runner, its tools' MCP and models, and its links call it as they
+  would the hub. The hub keeps a channel open to each run's machine while it runs (`Relays`, reopened when it drops or
+  the hub restarts), through the cloud's own way in: a WebSocket through AWS's proxy and Cloudflare's Worker, an
+  exchange of POSTs through Azure's pool (one poll held for the machine's frames, the hub's sent in order one POST at a
+  time). Each request and WebSocket comes through as frames and is answered by the hub asking itself on its loopback,
+  only for what a machine asks of a hub (the runner, its run's own routes, the model gateway, MCP, the live links), and
+  with what says where it came from written by the relay alone: one address of the shared space (100.64.0.0/10) for
+  each run, so rate limits count each apart and nothing a machine wrote passes for a proxy's word. binders-machine
+  carries the relay's end (`/usr/local/lib/binders/relay.mjs`, built from the runner's).
+
+Cloud runs are built. What's left: Container Apps Jobs on a network that reaches the hub privately (Azure, nothing
+idle) and the same for AWS's VPCs, `binders host --listen` for a machine of yours the hub dials, and running the AWS
+and Cloudflare setups against live accounts.
 
 ## Binders' own agent, for work that needs code (built)
 

@@ -27,6 +27,7 @@ import { GitHubPoller } from './poller.ts'
 import { Teller } from './tell.ts'
 import { OptionsStore, optionsFromEnv } from './options.ts'
 import { Sandboxes } from './sandbox.ts'
+import { Relays } from './cloud/relay.ts'
 import { Backends, CloudRuns, defaultImage } from './cloud/runs.ts'
 import { LocalBackend } from './cloud/local.ts'
 import { syncHosts } from './cloud/host.ts'
@@ -325,7 +326,7 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, jira })
   modelAgents.start()
   // Its agents' cloud runs: a machine for each job, on the hub's backends, gone when the job is (hub/src/cloud).
-  const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
+  const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, relays: cloudRelays, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
   void cloud.start().catch((error: unknown) => console.warn(`${id}: cloud runs didn’t start: ${(error as Error).message}`))
   const running: Space = {
     id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, first: firstAnswers, endpoints: modelAgents, cloud,
@@ -360,6 +361,8 @@ spaces.dirOf = binderDir
 // Where cloud runs start machines, for every Binder: hosts of yours as they link, clouds as they're set up, and this
 // hub's own machine when it says so (BINDERS_CLOUD_LOCAL=1: the agent's code then runs beside the hub).
 const cloudBackends = new Backends()
+// The channels to machines the hub reaches, whose requests it answers by asking itself where it listens.
+const cloudRelays = new Relays({ target: { host: ['0.0.0.0', '::', '', 'localhost'].includes(host) ? '127.0.0.1' : host, port } })
 if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: env.BINDERS_CLOUD_LOCAL_DIR ?? join(tmpdir(), 'binders-cloud-runs') }))
 // Clouds set up on the hub (README, Cloud runs): Azure Container Apps sessions, Cloudflare Containers, AWS Lambda MicroVMs.
 for (const cloud of cloudsFrom(env)) cloudBackends.add(cloud)

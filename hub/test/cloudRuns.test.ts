@@ -255,3 +255,40 @@ describe('cloud settings', () => {
     assert.deepEqual(checkedCloud({ on: false }, []), { on: false })
   })
 })
+
+describe('cloud runs on machines that can’t reach the hub', () => {
+  it('give the machine a key of its run’s own, open the relay’s channel to it once it has its start, and close it with the run', async () => {
+    const { backend, runs, auth, hub } = await setUp({ on: true, most: 1 })
+    const kept: Array<{ id: string; channel: () => Promise<unknown> }> = []
+    const dropped: string[] = []
+    const relays = { keep: (id: string, channel: () => Promise<unknown>) => void kept.push({ id, channel }), drop: (id: string) => void dropped.push(id), has: (id: string) => kept.some((k) => k.id === id) && !dropped.includes(id) }
+    ;(runs as unknown as { o: { relays: unknown } }).o.relays = relays
+    Object.assign(backend, { reach: 'hub', channel: async (ref: string, key: string) => ({ kind: 'ws', url: `ws://machine.test/${ref}`, headers: { 'x-binders-relay': key } }) })
+    await runs.start()
+    try {
+      assert.equal(backend.launches.length, 1)
+      const launch = backend.launches[0]
+      assert.match(launch.env.BINDERS_RELAY_KEY ?? '', /^[\w-]{32}$/, 'a key for the relay, its run’s alone')
+      assert.deepEqual(kept.map((k) => k.id), [launch.id], 'the channel, once its machine had its start')
+      assert.deepEqual(await kept[0].channel(), { kind: 'ws', url: `ws://machine.test/${launch.id}`, headers: { 'x-binders-relay': launch.env.BINDERS_RELAY_KEY } })
+      assert.ok(!JSON.stringify(hub.presence()).includes(launch.env.BINDERS_RELAY_KEY!), 'the key isn’t shown with the run')
+      backend.alive_.delete(launch.id)
+      await runs.tick()
+      assert.deepEqual(dropped, [launch.id], 'its channel closed with it')
+      assert.equal(await auth.agentFor(launch.env.BINDERS_TOKEN), undefined)
+    } finally {
+      await runs.stop()
+    }
+  })
+
+  it('start none when the hub can’t relay for them', async () => {
+    const { backend, runs } = await setUp({ on: true, most: 1 })
+    Object.assign(backend, { reach: 'hub' })
+    await runs.start()
+    try {
+      assert.equal(backend.launches.length, 0)
+    } finally {
+      await runs.stop()
+    }
+  })
+})
