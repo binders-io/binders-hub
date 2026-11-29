@@ -85,7 +85,7 @@ describe('who to talk with', () => {
     expect(options()).toEqual(['Agent'])
     const line = screen.getByText(/No agent is listening/)
     expect(within(line).getByRole('link', { name: 'Agents' }).getAttribute('href')).toBe('#/agents')
-    expect(within(line).getByRole('link', { name: /Settings → Brain/ })).toBeTruthy()
+    expect(within(line).getByRole('link', { name: /Settings → Inference providers/ })).toBeTruthy()
     // The agent can still be sent a message, as before.
     expect(picker().value).toBe('a1')
   })
@@ -101,7 +101,7 @@ describe('who to talk with', () => {
     await open({ agents: [], model: false })
     const line = await screen.findByText(/Set up an agent in/)
     expect(within(line).getByRole('link', { name: 'Agents' })).toBeTruthy()
-    expect(within(line).getByRole('link', { name: /Settings → Brain/ })).toBeTruthy()
+    expect(within(line).getByRole('link', { name: /Settings → Inference providers/ })).toBeTruthy()
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 

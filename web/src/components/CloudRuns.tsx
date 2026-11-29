@@ -83,7 +83,7 @@ export function CloudDialog({ agent, onClose }: { agent: Agent; onClose: () => v
             ))}
           </div>
         </Field>
-        {none && on && <p className="agent-warning" role="status"><TriangleAlert size={14} aria-hidden="true" /> This hub has nowhere to start machines yet. Link one of your machines with <code>binders host</code> (Settings → Brain → Your machines gives the line), or set up a cloud.</p>}
+        {none && on && <p className="agent-warning" role="status"><TriangleAlert size={14} aria-hidden="true" /> This hub has nowhere to start machines yet. Link one of your machines with <code>binders host</code> (Settings → Inference providers → Your machines gives the line), or set up a cloud.</p>}
         {on && !none && (
           <>
             <Field label="Runs on" hint="Any: a machine of yours first, then a cloud.">

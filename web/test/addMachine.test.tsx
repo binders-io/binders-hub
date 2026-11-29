@@ -324,7 +324,7 @@ describe('for a hub admin', () => {
   })
 })
 
-describe('Settings → Brain → Your machines', () => {
+describe('Settings → Inference providers → Your machines', () => {
   const brain = () => {
     const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {

@@ -207,7 +207,7 @@ describe('the brain daemon', () => {
     assert.deepEqual(lm.models.filter((m) => m.source === 'lmstudio').map((m) => m.name).sort(), ['lmstudio-community/Qwen3-4B-GGUF', 'mlx-community/gemma-3-4b'])
     assert.deepEqual(lm.looked.find((l) => l.where === 'LM Studio'), { where: 'LM Studio', count: 2 })
     const said = diskLines({ models: [{ name: 'hexgrad/Kokoro-82M', source: 'hf' }, { name: 'Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice', source: 'hf' }], looked: [{ where: '~/.cache/huggingface/hub', count: 2 }] })
-    assert.deepEqual(said, ['  Downloaded here for speech and transcription: Kokoro-82M, Qwen3-TTS-12Hz-1.7B-CustomVoice. Settings → Brain offers to use them.', '  Looked for downloaded models in ~/.cache/huggingface/hub (2).'])
+    assert.deepEqual(said, ['  Downloaded here for speech and transcription: Kokoro-82M, Qwen3-TTS-12Hz-1.7B-CustomVoice. Settings → Inference providers offers to use them.', '  Looked for downloaded models in ~/.cache/huggingface/hub (2).'])
   })
 })
 

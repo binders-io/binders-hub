@@ -225,7 +225,7 @@ with the Mac.
   sets it up as `binders add` does, running in the background. The same machine running the line again is the same agent,
   with a fresh token. With no tool found, it says which it looked for, and that installing one and running the line
   again is all it takes. A line made by a hub admin also lends the machine's models to the hub's brain, as a line from
-  Settings → Brain does. Setting an agent up by hand stays, for a tool or a name the hub wouldn't have chosen.
+  Settings → Inference providers does. Setting an agent up by hand stays, for a tool or a name the hub wouldn't have chosen.
 - A binder can name the repos its agents work in (Settings → GitHub). Each agent then works in all of them, or picks
   some among them on the Agents page; one it's limited to outside them is refused. A binder that names none leaves its
   agents to any repo, as before.
@@ -574,7 +574,7 @@ shell, so it takes the work that needs neither: distilling a note when a folder'
 notes, a chat about a note, a debrief or a Challenge from what the hub gives it, and cards given to it by name. A card
 open to anyone is left to agents with machines.
 
-- **What it can be.** The hub's own model (Settings → Brain); a server that speaks OpenAI's chat API with tools, by its
+- **What it can be.** The hub's own model (Settings → Inference providers); a server that speaks OpenAI's chat API with tools, by its
   address, model or deployment name, and key; or Claude by Anthropic's API, at Anthropic or by a Microsoft Foundry
   resource's address.
   - Azure OpenAI and Foundry: the resource's address followed by `/openai/v1`
@@ -598,7 +598,7 @@ open to anyone is left to agents with machines.
   own machine belongs with Binders' own agent there. An address out on the internet is over https, whoever asks.
 - **A server on one of the hub's machines** (`endpoint.machine`). A proxy on the hub's own host listens on that
   host's localhost, which the hub, in its container, can't call. A hub admin can have the model reached through one of
-  the machines linked in Settings → Brain instead: the address is the server's as that machine sees it, and the hub's
+  the machines linked in Settings → Inference providers instead: the address is the server's as that machine sees it, and the hub's
   requests go by the machine's daemon, which passes on only what goes to its own servers. The forms offer those
   servers with the models each has (`GET /api/agents/endpoint/servers`, empty for anyone else), and say so when an
   address typed is one a machine serves.
@@ -708,7 +708,7 @@ Built so far:
   hub when the agent's own settings give no model address (`Runner.cloudModel`). No model key is on a machine.
 - **On the page**: an agent's menu has Run it in the cloud (where its machines run, their size, how many at once, the
   longest run), its card says In the cloud and lists its runs as they go (what each is doing, where, since when), and
-  it has no runner of its own to start. A machine in Settings → Brain says whether it hosts cloud runs, and how.
+  it has no runner of its own to start. A machine in Settings → Inference providers says whether it hosts cloud runs, and how.
 
 - **Clouds** (`hub/src/cloud/sessions.ts`, `cloud/`): Azure Container Apps dynamic sessions (a session of a
   custom-container pool for each run, by its run's id, with an Entra token for `https://dynamicsessions.io` from a
@@ -736,7 +736,7 @@ Built so far:
   computer's, so a run is never sized past what the engine can give it. Runner 0.22.0 carries it all, so runners and
   daemons update themselves to it.
 
-- **Connecting a cloud in one paste** (Settings → Cloud runs → Connect, the hub's admins; `hub/src/cloud/setup.ts`).
+- **Connecting a cloud in one paste** (Settings → Cloud runners → Connect, the hub's admins; `hub/src/cloud/setup.ts`).
   No cloud lets a self-hosted app sign a person in without registering an app of its own, but each cloud's own shell
   is signed in already: the hub makes a one-time code (an hour, one setup) and a line, the whole script gzipped in
   base64 (`echo … | base64 -d | gunzip | bash`, so the shell needs nothing from the hub to run it), which the page puts
@@ -792,7 +792,7 @@ Built so far:
   added with, `bnj_`, kept in its token file until it has joined), its brain link, its updates; its runs' containers
   reach the same proxy (Docker Desktop's `host.docker.internal`, Linux Docker's bridge gateway with `--add-host`,
   Apple's container tool's vmnet bridge). It prints a pairing line (`binders-host:…`: its name, its addresses, the
-  port and the key), which a hub admin pastes in Settings → Cloud runs (`POST /api/brain/dialed`); the hub keeps it
+  port and the key), which a hub admin pastes in Settings → Cloud runners (`POST /api/brain/dialed`); the hub keeps it
   (the key sealed) and keeps a channel open to it, trying each address in turn (`dial:<id>` in `Relays`). Its line
   from the page carries the installer itself and fetches the runner from Binders' release (each release attaches
   `binders-runner.mjs`), as it can't reach the hub; runner 0.23.0.
@@ -982,7 +982,7 @@ whether to do something on the board.
   stopping is theirs too. A draft is written when someone looks at what's waiting, a few at a time and at most 40 an
   hour for a Binder, so a hub nobody is watching asks its model nothing. A draft that said "yours to decide" is asked
   again once a note has been written since, so something a listener heard can answer a question that had none. A hub's
-  admins can turn the drafts off in Settings → Brain (or `BRAIN_FIRST=0`); a stop is still read, as that asks no model.
+  admins can turn the drafts off in Settings → Inference providers (or `BRAIN_FIRST=0`); a stop is still read, as that asks no model.
 - **A note's Chat** answers from the hub's own model when no agent is listening, or when it's picked, with the note in
   front of it in full and the rest of the binder to draw on (`POST /api/notes/:id/ask`). It reads and can't change the
   note, and says that an agent can.

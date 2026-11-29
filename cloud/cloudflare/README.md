@@ -1,6 +1,6 @@
 # Cloud runs on Cloudflare Containers
 
-Connect it in **Settings → Cloud runs → Cloudflare**: click **Create the token** (Cloudflare's page opens with
+Connect it in **Settings → Cloud runners → Cloudflare**: click **Create the token** (Cloudflare's page opens with
 Workers scripts and Containers to edit and the account to read ticked; if Containers isn't, tick it), create it, and
 paste it. The hub, with that token (`hub/src/cloud/cloudflare.ts`):
 

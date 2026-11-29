@@ -13,7 +13,7 @@ export { engineLog, isAudio, whyStopped } from './engines.ts'
 
 // The Binders daemon for the hub's brain: it serves the model servers on this machine (a Mac, or a GPU box such as a
 // DGX Spark) to the hub, so the hub's brain can sum up, answer, find by meaning, write down audio and read answers out
-// with them. It links to the hub with the machine's token (Settings → Brain → Machines), says which servers it found
+// with them. It links to the hub with the machine's token (Settings → Inference providers → Machines), says which servers it found
 // here, and then makes the requests the hub sends, to those servers only: never to an address the hub names that isn't
 // one of them, so the hub can't reach anything else through it. On a Mac, macOS's own voices read answers out too.
 //
@@ -552,7 +552,7 @@ export async function say(message: { id?: unknown; text?: unknown; voice?: unkno
   }
 }
 
-/** A machine joining with the command from Settings → Brain (a bnj_ token): its own token, and the name the hub gives it. */
+/** A machine joining with the command from Settings → Inference providers (a bnj_ token): its own token, and the name the hub gives it. */
 export async function joinMachine(hub: string, joinToken: string, host = hostname()): Promise<{ token: string; name: string; id?: string }> {
   let response: Response
   try {
@@ -611,7 +611,7 @@ export function foundLines(servers: Server[]) {
 export function diskLines(disk: { models: OnDisk[]; looked: Looked[] }) {
   const lines: string[] = []
   const audio = disk.models.filter((m) => isAudio(m.name)).map((m) => m.name.split('/').pop())
-  if (audio.length) lines.push(`  Downloaded here for speech and transcription: ${audio.slice(0, 8).join(', ')}${audio.length > 8 ? `, and ${audio.length - 8} more` : ''}. Settings → Brain offers to use them.`)
+  if (audio.length) lines.push(`  Downloaded here for speech and transcription: ${audio.slice(0, 8).join(', ')}${audio.length > 8 ? `, and ${audio.length - 8} more` : ''}. Settings → Inference providers offers to use them.`)
   if (disk.looked.length) lines.push(`  Looked for downloaded models in ${disk.looked.map((l) => `${l.where} (${l.count})`).join(', ')}.`)
   return lines
 }
@@ -624,7 +624,7 @@ export async function machineIdentity(hub: string, token: string): Promise<{ nam
   } catch {
     throw new Error(`Couldn’t reach the hub at ${hub}.`)
   }
-  if (response.status === 401) throw new Error('The hub doesn’t know that token: add the machine again in Settings → Brain → Machines.')
+  if (response.status === 401) throw new Error('The hub doesn’t know that token: add the machine again in Settings → Inference providers → Machines.')
   if (!response.ok) throw new Error(`The hub answered ${response.status}.`)
   const me = (await response.json()) as { name?: string; id?: string }
   return { name: me.name ?? 'Brain machine', ...(me.id ? { id: me.id } : {}) }
@@ -668,7 +668,7 @@ export async function serve(options: { hub: string; token: string; name?: string
   options.signal?.addEventListener('abort', () => listening?.close(), { once: true })
   const hub = listening?.hub ?? options.hub
   let token = options.token
-  // Its line from Settings → Brain, kept until the hub reaches it: it joins through the relay, and keeps its own token.
+  // Its line from Settings → Inference providers, kept until the hub reaches it: it joins through the relay, and keeps its own token.
   while (listening && token.startsWith('bnj_') && !options.signal?.aborted) {
     try {
       const joined = await joinMachine(hub, token, options.host ?? hostname())

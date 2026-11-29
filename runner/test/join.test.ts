@@ -190,7 +190,7 @@ describe('binders join', () => {
     assert.deepEqual(said.slice(0, 2), [`✓ Builder is running in the background, in ${folder}.`, '  binders list · binders logs builder -f · binders restart builder · binders remove builder'])
     assert.match(said[2], /^  Warning: .* isn’t a git repo/)
 
-    // The line from Settings → Brain: this machine joins as a machine of the hub's, and lends its models.
+    // The line from Settings → Inference providers: this machine joins as a machine of the hub's, and lends its models.
     hub.reply.body = { id: 'm-7', name: 'studio-mac', token: 'bnw_brain' }
     said.length = 0
     const brain = standIns()

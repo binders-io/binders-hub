@@ -41,9 +41,9 @@ finish() {
     tell "{\"result\":$1}"
   fi
   if [ "$HEARD" = 1 ]; then
-    printf '\n\033[32m%s\033[0m\n' 'Done. The hub connects now: Settings → Cloud runs says when it’s ready.'
+    printf '\n\033[32m%s\033[0m\n' 'Done. The hub connects now: Settings → Cloud runners says when it’s ready.'
     return 0
   fi
   command -v openssl >/dev/null || fail 'This shell can’t reach the hub, and has no OpenSSL to seal what it made for you to paste.'
-  printf '\n\033[32m%s\033[0m\n\n%s\n\n%s\n' 'Done. Paste this line in Settings → Cloud runs, where the hub asks for it:' "binders-setup:$(seal "$1")" 'Only the hub can read it.'
+  printf '\n\033[32m%s\033[0m\n\n%s\n\n%s\n' 'Done. Paste this line in Settings → Cloud runners, where the hub asks for it:' "binders-setup:$(seal "$1")" 'Only the hub can read it.'
 }

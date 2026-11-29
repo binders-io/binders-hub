@@ -135,10 +135,12 @@ describe('what an agent’s card asks before', () => {
   it('asks for a restart that stops what it holds, in place of the browser’s box, and only then restarts', async () => {
     const asked = vi.fn(() => true)
     vi.stubGlobal('confirm', asked)
-    standInHub(() => ({ ...working(), agents: [{ ...agent, lastSeen: new Date().toISOString(), runnerSeen: { version: '99.0.0', parallel: 3, at: new Date().toISOString() } }] }))
-    await fromMenu('Restart its runner')
+    standInHub(() => ({ ...working(), agents: [{ ...agent, lastSeen: new Date().toISOString(), runnerSeen: { version: '99.0.0', parallel: 3, at: new Date().toISOString() } }] }), undefined, { a1: { at: new Date().toISOString(), listening: true } })
+    // Restarting is on the card, not in its menu.
+    await mount(<Agents />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Restart$/ }))
     expect(posts()).toEqual([])
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Restart and stop 2 cards? Press again' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restart and stop 2 cards? Press again' }))
     await act(async () => {})
     expect(posts()).toEqual(['POST /api/agents/a1/restart'])
     expect(asked).not.toHaveBeenCalled()

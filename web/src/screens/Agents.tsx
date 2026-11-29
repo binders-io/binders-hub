@@ -236,19 +236,19 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
   // It works in the cloud: each job on a machine the hub starts for it, so there's no runner of its own to start.
   const cloud = !hosted && !!agent.cloud?.on
   const runs = state.presence[agent.id]?.runs ?? []
+  // Where it works is its owner's to say, or the Binder's owners' and admins': shown on the card, changed from there.
+  const mayCloud = !hosted && !agent.sandbox && (mine || manager)
+  // Its runner's own start (or update) shows above; a runner that's up and current is restarted from the footer.
+  const startShown = may && !hosted && !cloud && (!listening || old.old)
 
+  // What's rarely done stays in the menu: what's done often, or says how it works, is on the card itself.
   const menu = (): MenuItem[] => [
-    ...(!hosted && (restartable || restarting) ? [restarting
-      ? { label: 'Restarting its runner…', icon: <RotateCw size={14} />, disabled: true, onSelect: () => {} }
-      : { label: 'Restart its runner', icon: <RotateCw size={14} />, confirm: holding.length ? restartQuestion : undefined, onSelect: restart }] : []),
     ...(!hosted && !agent.sandbox ? [{ label: 'New token', icon: <KeyRound size={14} />, confirm: 'Cut off its runner? Press again', onSelect: onToken }] : []),
     ...(ownModel && manager && agent.endpoint && !onItsMachine ? [{ label: 'Change its model', icon: <Bot size={14} />, onSelect: onModel }] : []),
     // A machine this hub keeps for it: the Binder's repo cloned in a sandbox, with the Binders runner in it. A model
     // agent with none yet may be given one; one with a machine here has it taken away again the same way.
     ...(isModelAgent(agent) && manager ? [{ label: 'Give it a machine on this hub', icon: <Server size={14} />, onSelect: () => void attempt(() => call('POST', `/api/agents/${agent.id}/sandbox`, { enabled: true })) }] : []),
     ...(agent.sandbox && manager ? [{ label: 'Take its machine on this hub away', icon: <Server size={14} />, onSelect: () => void attempt(() => call('POST', `/api/agents/${agent.id}/sandbox`, { enabled: false })) }] : []),
-    // Its jobs on machines the hub starts for it, one each: its owner or the Binder's owners and admins say where.
-    ...(!hosted && !agent.sandbox && (mine || manager) ? [{ label: cloud ? 'Its cloud runs' : 'Run it in the cloud', icon: <Cloud size={14} />, onSelect: onCloud }] : []),
     ...(hosted ? [] : [{ separator: true as const }]),
     { label: 'Revoke', icon: <Trash2 size={14} />, danger: true, confirm: 'Revoke it? Press again', onSelect: onRevoke },
   ]
@@ -296,7 +296,7 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
 
       {notes}
 
-      {may && !hosted && !cloud && (!listening || old.old) && (
+      {startShown && (
         <div className="agent-start">
           <p className={online && old.old ? 'runner-old' : undefined}>{online && old.old ? old.text : 'Its runner isn’t running.'}</p>
           {restartable
@@ -308,10 +308,14 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
       <dl className="agent-facts">
         <div>
           <dt>{hosted ? <Cloud size={14} aria-hidden="true" /> : <Server size={14} aria-hidden="true" />}<span className="sr-only">Runs on</span></dt>
-          <dd className="agent-where" title={[hosted ? 'This hub' : agent.runsOn, hosted ? undefined : tool.name, model].filter(Boolean).join(' · ')}>
-            {hosted ? <span>Runs on this hub</span> : cloud ? <span>In the cloud{agent.cloud?.size ? `, ${agent.cloud.size}` : ''}</span> : agent.runsOn && <span>{agent.runsOn}</span>}
-            {!hosted && <span>{tool.name}</span>}
-            {model && <span className="mono agent-model">{model}</span>}
+          <dd className="agent-where-row">
+            <span className="agent-where" title={[hosted ? 'This hub' : agent.runsOn, hosted ? undefined : tool.name, model].filter(Boolean).join(' · ')}>
+              {hosted ? <span>Runs on this hub</span> : cloud ? <span>In the cloud{agent.cloud?.size ? `, ${agent.cloud.size}` : ''}{agent.runnerSeen && agent.runsOn ? `, and on ${agent.runsOn}` : ''}</span> : agent.runsOn && <span>On {agent.runsOn}</span>}
+              {!hosted && <span>{tool.name}</span>}
+              {model && <span className="mono agent-model">{model}</span>}
+            </span>
+            {/* Where it works, changed where it's said: on its runner, or a machine the hub starts for each job. */}
+            {may && mayCloud && <button type="button" className="button small agent-where-change" onClick={onCloud}><Cloud size={13} aria-hidden="true" />{cloud ? 'Change…' : 'In the cloud…'}</button>}
           </dd>
         </div>
         <div>
@@ -345,6 +349,9 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
             <a className="button" href={href({ screen: 'terminal', id: agent.id })} title={`${tool.name} in a terminal on its machine, as you’d use it there`}><SquareTerminal size={14} aria-hidden="true" />Terminal</a>
           )}
           {(!hosted || manager) && <button type="button" className="button" onClick={onEdit}>Edit</button>}
+          {!hosted && !startShown && (restartable || restarting) && (
+            <ConfirmButton className="button" question={restartQuestion} ask={holding.length > 0} onConfirm={restart} disabled={restarting} title="Starts its runner again, on the newest runner the hub has"><RotateCw size={14} aria-hidden="true" />{restarting ? 'Restarting…' : 'Restart'}</ConfirmButton>
+          )}
           <MenuButton className="agent-card-more" label={`More for ${agent.name}`} items={menu} />
         </footer>
       )}

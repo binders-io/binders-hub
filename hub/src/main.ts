@@ -368,7 +368,7 @@ const cloudRelays = new Relays({ target: { host: ['0.0.0.0', '::', '', 'localhos
 if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: env.BINDERS_CLOUD_LOCAL_DIR ?? join(tmpdir(), 'binders-cloud-runs') }))
 // Clouds set up on the hub (README, Cloud runs): Azure Container Apps sessions, Cloudflare Containers, AWS Lambda MicroVMs.
 for (const cloud of cloudsFrom(env)) cloudBackends.add(cloud)
-// And those its admins set up in Settings → Cloud runs, kept with their secrets sealed.
+// And those its admins set up in Settings → Cloud runners, kept with their secrets sealed.
 const cloudStore = await new CloudStore({ kv, sealer, backends: cloudBackends }).load()
 // Setting a cloud up in one paste, in its own shell; the hub's own Azure identity asked of once, for an Azure setup.
 let hubPrincipal: Promise<string | undefined> | undefined

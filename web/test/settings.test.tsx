@@ -40,7 +40,7 @@ describe('Settings', () => {
     const hubs = within(nav).getByRole('group', { name: 'This hub' })
     // GitHub isn't set up in this hub, which a link says to a screen reader as well as with its dot.
     expect(within(binder).getAllByRole('link').map((a) => a.textContent?.trim())).toEqual(['General', 'People', 'GitHub Needs a look', 'How work flows', 'Listeners', 'Jira', 'History'])
-    expect(within(hubs).getAllByRole('link').map((a) => a.textContent?.trim())).toEqual(['Who gets in', 'Binders', 'Brain', 'Agents', 'Cloud runs', 'Status'])
+    expect(within(hubs).getAllByRole('link').map((a) => a.textContent?.trim())).toEqual(['Who gets in', 'Binders', 'Inference providers', 'Agents', 'Cloud runners', 'Status'])
     expect(within(nav).getByRole('link', { name: 'How work flows' }).getAttribute('href')).toBe('#/settings/flow')
     expect(within(hubs).getByRole('link', { name: 'Status' }).getAttribute('href')).toBe('#/settings/status')
     expect(within(nav).getByText('Server')).toBeTruthy()

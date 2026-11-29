@@ -6,7 +6,7 @@ import { Refused } from '../hub.ts'
 import { log } from '../logger.ts'
 import type { CloudStore } from './store.ts'
 
-// Setting a cloud up in one paste (Settings → Cloud runs). The hub makes a one-time code and a line to paste in the
+// Setting a cloud up in one paste (Settings → Cloud runners). The hub makes a one-time code and a line to paste in the
 // cloud's own shell (Azure Cloud Shell, AWS CloudShell), signed in there already: the line is the whole script, with the
 // code in it, which makes what the hub needs with the cloud's own CLI, says each step to the hub as it goes, and gives
 // the hub what it made. The hub then connects the cloud itself (CloudStore) and the page shows it ready. Nobody types

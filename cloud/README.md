@@ -1,7 +1,7 @@
 # Cloud runs on a cloud
 
 A cloud agent's jobs each run on a machine that exists only while its job does (docs/DESIGN.md, Cloud runs). Connect
-somewhere for them to run from **Settings → Cloud runs → Connect**, in one click and one paste:
+somewhere for them to run from **Settings → Cloud runners → Connect**, in one click and one paste:
 
 | | You do | The hub then |
 |---|---|---|
@@ -29,7 +29,7 @@ A machine asks the hub for its job, its models and its tools' MCP as it works. E
 Through the relay the machine's runner, tools and links call a proxy on the machine as their hub, and the hub answers
 each request as if it had come to it directly: a WebSocket to the machine on AWS and Cloudflare, plain POSTs on Azure,
 whose session pools aren't said to pass WebSockets. Each run's channel has a key of its own, and the hub counts each
-run apart. A machine of yours works the same way: `binders host --listen 4410` (Settings → Cloud runs → A machine of
+run apart. A machine of yours works the same way: `binders host --listen 4410` (Settings → Cloud runners → A machine of
 yours → The hub reaches it) listens for the hub on that port, gives a line to paste back on the page (where it is, and
 the key only the hub may open its channel with), and joins, links and hosts runs through the hub's channel to it. Its
 line fetches the runner from Binders' own release, as it can't reach the hub for it, and the hub keeps it current from

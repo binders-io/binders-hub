@@ -539,16 +539,16 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
   switch (sub === 'host' ? 'add' : sub) {
     case 'add': {
       let token = String(f.token ?? process.env.BINDERS_TOKEN ?? '')
-      if (!/^bn[dwj]_/.test(token)) throw new Error('binders add needs the agent’s token: --token bnd_… (from its Start the runner on the Agents page), or the line from Settings → Brain → Your machines.')
+      if (!/^bn[dwj]_/.test(token)) throw new Error('binders add needs the agent’s token: --token bnd_… (from its Start the runner on the Agents page), or the line from Settings → Inference providers → Your machines.')
       const hub = String(f.hub ?? process.env.BINDERS_URL ?? '').replace(/\/$/, '')
       if (!/^https?:\/\//.test(hub)) throw new Error('binders add needs the hub: --hub https://…')
       // A brain machine: no workspace, and the servers it was told of besides the usual places.
       const brain = token.startsWith('bnw_') || token.startsWith('bnj_')
-      if (hostRuns && !brain) throw new Error('binders host needs the line from Settings → Brain → Your machines (bnj_…): it hosts cloud runs for the hub as one of your machines.')
+      if (hostRuns && !brain) throw new Error('binders host needs the line from Settings → Inference providers → Your machines (bnj_…): it hosts cloud runs for the hub as one of your machines.')
       // It links with Node's own WebSocket, from Node 22.
       if (brain && typeof WebSocket === 'undefined') throw new Error(`Serving models to the hub needs Node 22 or newer; this is ${process.version}. brew upgrade node, or https://nodejs.org`)
-      // The line from Settings → Brain: this machine joins, under its own name, with a token of its own.
-      if (listen && !token.startsWith('bnj_')) throw new Error('binders host --listen needs the line from Settings → Cloud runs → A machine of yours (bnj_…).')
+      // The line from Settings → Inference providers: this machine joins, under its own name, with a token of its own.
+      if (listen && !token.startsWith('bnj_')) throw new Error('binders host --listen needs the line from Settings → Cloud runners → A machine of yours (bnj_…).')
       // The hub dials it: it can't join yet, and does so through the relay once the hub reaches it, keeping the line meanwhile.
       const joined = token.startsWith('bnj_') && !listen ? await joinMachine(hub, token) : undefined
       if (joined) token = joined.token
@@ -564,11 +564,11 @@ export async function daemonCommand(argv: string[], whoami: WhoAmI, handBack: Ha
         console.log(`✓ ${me.name} ${existing ? 'is serving this machine’s models to the hub again' : 'is serving this machine’s models to the hub'}, in the background.`)
         for (const line of foundLines(await ports.detect(serve))) console.log(line)
         for (const line of diskLines(await ports.disk())) console.log(line)
-        console.log('  Your hub uses the best of them for each job you haven’t set yourself: see Settings → Brain.')
+        console.log('  Your hub uses the best of them for each job you haven’t set yourself: see Settings → Inference providers.')
         if (hostRuns) console.log('  It hosts cloud runs too: each agent’s job in a container of its own here (Docker, or Apple’s container tool on a Mac), gone when the job is.')
         if (listen) {
           const line = pairingLine({ name: me.name, port: listen.port, addresses: dialableAddresses(listen.on), key: (await readFile(keyOf(s.name), 'utf8')).trim() })
-          console.log(`\n  The hub dials it, on port ${listen.port}. Paste this line in Settings → Cloud runs → A machine of yours, where the hub asks for it:\n`)
+          console.log(`\n  The hub dials it, on port ${listen.port}. Paste this line in Settings → Cloud runners → A machine of yours, where the hub asks for it:\n`)
           console.log(line)
           console.log('\n  Only the hub may hold it: it opens this machine’s way in.')
         }
@@ -682,7 +682,7 @@ export const usage = `binders: Binders agents on this machine. Cards kept runnin
                          the background. A hub admin's line also lends this machine's models to the hub
   binders add --token bnj_… [--serve URL,URL]
                          give the hub's brain this machine's models (Ollama, LM Studio, vLLM or NIM, MLX, whisper,
-                         Kokoro and, on a Mac, its voices), in the background; the line is in Settings → Brain →
+                         Kokoro and, on a Mac, its voices), in the background; the line is in Settings → Inference providers →
                          Your machines. --serve adds servers it doesn't find on its own
   binders host --token bnj_… [--most N] [--listen PORT [--on ADDR,ADDR]]
                          one of your machines as a host for cloud runs: each agent's job in a container of its own

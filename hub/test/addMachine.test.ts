@@ -279,7 +279,7 @@ describe('adding a machine with one line', () => {
 
       // The brain's line is for the brain's machines, and this one isn't for it.
       const brainLine = /(bnj_\S+)$/.exec((await boss('POST', '/api/brain/machines/command', {})).body.install)![1]
-      await refused({ ...studio, token: brainLine }, 401, /Settings → Brain.*binders add --token/)
+      await refused({ ...studio, token: brainLine }, 401, /Settings → Inference providers.*binders add --token/)
       const agentLine = (await ana('POST', '/api/agents/join-line', {})).body.token
       const brainJoin = await fetch(`${set.url}/api/brain/machines/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: agentLine, host: 'x' }) })
       assert.equal(brainJoin.status, 401)

@@ -1,12 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Check, Cloud, ExternalLink, Laptop, LoaderCircle, Server, Trash2, TriangleAlert } from 'lucide-react'
+import { Bot, Check, Cloud, ExternalLink, Laptop, LoaderCircle, Server, Trash2, TriangleAlert } from 'lucide-react'
 import { call } from '../../data/api'
 import { attempt } from '../../components/Toast'
 import { ConfirmButton } from '../../components/ConfirmButton'
 import { Row, Rows, Section, Status } from '../../kit'
 import { CopyButton } from './shared'
+import { useStore } from '../../data/store'
+import { CloudDialog } from '../../components/CloudRuns'
+import { isModelAgent } from '../../components/modelAgent'
 
-// Settings → Cloud runs, for the hub's admins: where agents' jobs run when an agent works in the cloud (a machine for
+// Settings → Cloud runners, for the hub's admins: where agents' jobs run when an agent works in the cloud (a machine for
 // each job, gone when the job is), and connecting another in one paste. Azure and AWS: choose a region, open the
 // cloud's own shell (signed in already) and paste the line; the hub does the rest, or, where the shell can't reach the
 // hub, paste back the line it ends with. Cloudflare: make the token its page has ticked, paste it once. A machine of
@@ -72,6 +75,8 @@ export function Clouds() {
         )}
       </Section>
 
+      <CloudAgents backends={backends ?? []} />
+
       <Section title="Connect" lead="One click and one paste: the hub sets up and connects the rest itself.">
         <div className="cloud-tiles" role="radiogroup" aria-label="What to connect">
           {tiles.map((t) => (
@@ -86,6 +91,29 @@ export function Clouds() {
         {open === 'machine' && <MachineSetup backends={backends ?? []} onLinked={() => void load()} />}
       </Section>
     </>
+  )
+}
+
+/** This Binder's agents and where each works: on its own runner, or in the cloud, a machine for each job; changed here too. */
+function CloudAgents({ backends }: { backends: BackendView[] }) {
+  const { state } = useStore()
+  const [open, setOpen] = useState<string>()
+  const agents = state.agents.filter((a) => !a.revoked && !isModelAgent(a) && !a.sandbox)
+  const agent = agents.find((a) => a.id === open)
+  if (!agents.length) return null
+  const where = (id?: string) => (id ? backends.find((b) => b.id === id)?.label ?? id : 'wherever there’s room')
+  return (
+    <Section title="Agents in the cloud" lead="An agent in the cloud gets a machine for each job, started when the job is given out and gone when it’s done. Its own runner, if it has one, takes work beside.">
+      <Rows label="Agents in the cloud">
+        {agents.map((a) => (
+          <Row key={a.id} icon={<Bot size={16} />} title={a.name}
+            meta={a.cloud?.on ? `In the cloud, ${a.cloud.size ?? 'medium'}, on ${where(a.cloud.backend)}` : `On its own runner${a.runsOn ? `, ${a.runsOn}` : ''}`}
+            status={<Status tone={a.cloud?.on ? 'ok' : 'waiting'}>{a.cloud?.on ? 'In the cloud' : 'Not in the cloud'}</Status>}
+            trailing={<button type="button" className="button small" onClick={() => setOpen(a.id)}><Cloud size={13} aria-hidden="true" /> {a.cloud?.on ? 'Change…' : 'In the cloud…'}</button>} />
+        ))}
+      </Rows>
+      {agent && <CloudDialog key={agent.id} agent={agent} onClose={() => setOpen(undefined)} />}
+    </Section>
   )
 }
 

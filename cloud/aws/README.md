@@ -1,6 +1,6 @@
 # Cloud runs on AWS Lambda MicroVMs
 
-Connect it in **Settings → Cloud runs → AWS**: choose a region and click **Open AWS CloudShell**, then paste the line
+Connect it in **Settings → Cloud runners → AWS**: choose a region and click **Open AWS CloudShell**, then paste the line
 the hub put on your clipboard. The line runs the hub's setup script (`hub/src/cloud/scripts/aws.sh`) with the AWS CLI,
 as you, in the account CloudShell is in:
 

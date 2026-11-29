@@ -1,6 +1,6 @@
 # Cloud runs on Azure Container Apps dynamic sessions
 
-Connect it in **Settings → Cloud runs → Azure**: choose a region and click **Open Azure Cloud Shell**, then paste
+Connect it in **Settings → Cloud runners → Azure**: choose a region and click **Open Azure Cloud Shell**, then paste
 the line the hub put on your clipboard. The line runs the hub's setup script
 (`hub/src/cloud/scripts/azure.sh`) with `az`, as you. With several subscriptions it asks which (Enter keeps the one
 Cloud Shell is in; `BINDERS_SUBSCRIPTION` names one without asking). Then it:

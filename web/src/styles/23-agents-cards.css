@@ -35,5 +35,9 @@
 .agent-facts dd { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-facts dd .mono { font-size: var(--font-12); }
 .agent-where > span:not(:last-child)::after { content: "·"; margin: 0 6px; color: var(--faint); font-family: var(--body); }
+/* Where it works, changed from the card: its words, cut short when they're long, and a small button at the line's end. */
+.agent-facts dd.agent-where-row { display: flex; align-items: center; gap: var(--space-8); overflow: visible; }
+.agent-where-row .agent-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-facts .agent-where-change { flex: none; margin-left: auto; }
 .agent-where .agent-model { color: var(--muted); }
 .chip-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

@@ -105,12 +105,12 @@ describe('Sum it up in a note’s menu', () => {
 
   it('says why not, in the hub’s words, when it has no model', async () => {
     withNote(long)
-    standInRoute('POST', '/api/notes/n1/sum-up', () => reply({ error: 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Brain.' }, 422))
+    standInRoute('POST', '/api/notes/n1/sum-up', () => reply({ error: 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Inference providers.' }, 422))
     await mount(<OnPhone />)
     await settle(30)
     await menu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Sum it up' }))
-    await waitFor(() => expect(within(screen.getByRole('alert')).getByText('The hub has no model to sum it up with yet. An admin can set one up in Settings → Brain.')).toBeTruthy())
+    await waitFor(() => expect(within(screen.getByRole('alert')).getByText('The hub has no model to sum it up with yet. An admin can set one up in Settings → Inference providers.')).toBeTruthy())
   })
 
   it('is left out for a note too short to sum up, and for one that has a summary', async () => {

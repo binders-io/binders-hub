@@ -516,7 +516,7 @@ token for runners; a person's `bnp_…` token is accepted there and at the addre
 
 ## The brain
 
-The hub can sum up what your phone and Mac capture, and answer questions from your binders. **Settings → Brain** (an
+The hub can sum up what your phone and Mac capture, and answer questions from your binders. **Settings → Inference providers** (an
 admin's) picks its model: Claude, with the hub's Anthropic key, or a server of your own that speaks OpenAI's API (Ollama,
 LM Studio, vLLM), which keeps the words on your machines. An embeddings model is optional: with one, passages are found
 by what they mean as well as by their words.
@@ -543,7 +543,7 @@ by what they mean as well as by their words.
   such as 100.64/10, `.local` and one-word names): Claude, a gateway's cloud models and any outside address are
   refused.
 - **Your machines.** Any of those jobs can be served by a machine of yours: a Mac, or a GPU box such as a DGX Spark.
-  - **Adding them.** In Settings → Brain, an admin clicks Add your machines and gets one line:
+  - **Adding them.** In Settings → Inference providers, an admin clicks Add your machines and gets one line:
     `curl -fsSL <hub>/install | sh -s -- add --token bnj_…`. It works on any number of machines for 24 hours.
   - **Running the line.** Each machine joins under its host's name, with a token of its own, and the Binders daemon
     starts there in the background: launchd on a Mac, systemd on Linux, Node 22 or newer. Running the line again on

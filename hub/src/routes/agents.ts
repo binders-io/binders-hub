@@ -48,7 +48,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
       const body = bodyOf<{ token: string; host?: string; tools: string[]; folder?: string; repos?: string[] }>(bodies.machineJoin, request)
       const line = await brainMachines?.lineFor(body.token)
       if (!brainMachines || !line) {
-        if (await brainMachines?.isBrainLine(body.token)) return turnedAway(401, 'That line is from Settings → Brain, for a machine that only lends models: run it with binders add --token. To add a machine with code on it, make a line on the Agents page.')
+        if (await brainMachines?.isBrainLine(body.token)) return turnedAway(401, 'That line is from Settings → Inference providers, for a machine that only lends models: run it with binders add --token. To add a machine with code on it, make a line on the Agents page.')
         return turnedAway(401, 'That line has run out or was replaced. Make a new one on the Agents page: Add a machine.')
       }
       const space = await spaces.start(line.binder)
@@ -77,7 +77,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
         await noted(space.hub, { kind: 'user', login: line.by }, `Set up the agent “${agent.name}”, from a machine that joined.`)
       }
       const answer: Record<string, unknown> = { agent: { id: agent.id, name: agent.name, tool: tool.id, token: await auth.issueAgentToken(agent.id, space.id) }, binder: { id: info.id, name: info.name } }
-      // A hub admin's line also lends the machine's models to the brain, as Settings → Brain's own line does.
+      // A hub admin's line also lends the machine's models to the brain, as Settings → Inference providers's own line does.
       if (isAdmin(line.by)) {
         try {
           const { machine, token } = await brainMachines.joinAs(line.by, (body.host ?? '').slice(0, 120))

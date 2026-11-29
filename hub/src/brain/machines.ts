@@ -217,7 +217,7 @@ export class BrainMachines {
     return Date.parse(line.expiresAt) > Date.now() ? line : undefined
   }
 
-  /** Whether a token is a line from Settings → Brain, for a machine that only lends models. */
+  /** Whether a token is a line from Settings → Inference providers, for a machine that only lends models. */
   async isBrainLine(token: string) {
     return token.startsWith('bnj_') && !!(await this.kv.get(joinKey(token)))
   }
@@ -230,7 +230,7 @@ export class BrainMachines {
     const kept = joinToken.startsWith('bnj_') ? await this.kv.get(joinKey(joinToken)) : undefined
     if (!kept) {
       if (await this.lineFor(joinToken)) throw new Refused('That line is for a machine with code on it: run it with binders join, not binders add.')
-      throw new Refused('That command has run out or was replaced. Get a new one in Settings → Brain → Your machines.')
+      throw new Refused('That command has run out or was replaced. Get a new one in Settings → Inference providers → Your machines.')
     }
     const { by } = JSON.parse(kept) as { by: string }
     return this.joinAs(by, host)

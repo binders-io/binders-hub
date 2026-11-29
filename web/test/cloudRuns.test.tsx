@@ -55,11 +55,12 @@ describe('an agent in the cloud', () => {
   })
 
   it('has its owner choose where its machines run, how big and how many at once', async () => {
-    const plain: Agent = { ...cloudy, cloud: undefined }
+    const plain: Agent = { ...cloudy, cloud: undefined, runsOn: 'studio' }
     const { saved } = standIn([plain])
     await mount(<><Agents /><ContextMenuHost /></>)
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Cloudy' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /Run it in the cloud/ }))
+    // Where it works is on its card, with the button that changes it.
+    expect(await screen.findByText('On studio')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /In the cloud…/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Cloudy in the cloud' })
     await within(dialog).findByRole('option', { name: 'Studio (your machine)' })
     fireEvent.change(within(dialog).getByLabelText(/Runs on/), { target: { value: 'host:m1' } })
@@ -71,7 +72,7 @@ describe('an agent in the cloud', () => {
   })
 })
 
-describe('Settings → Cloud runs', () => {
+describe('Settings → Cloud runners', () => {
   it('connects Azure in one paste: a region, its Cloud Shell opened, the line on the clipboard, and its steps as they go', async () => {
     standInHub(() => hubState({ agents: [] }), owner)
     const hub = globalThis.fetch
@@ -122,6 +123,22 @@ describe('Settings → Cloud runs', () => {
     steps = [...steps, { at: 'now', text: 'Connected: Azure is ready for cloud runs' }]
     state = 'done'
     expect(await screen.findByText('Azure Container Apps sessions (Azure eastus2)', {}, { timeout: 4000 })).toBeTruthy()
+  })
+
+  it('lists the Binder’s agents and where each works, and sends one to the cloud from there', async () => {
+    standInHub(() => hubState({ agents: [{ ...cloudy, cloud: undefined, runsOn: 'studio' }] }), owner)
+    const hub = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/cloud/clouds') return json({ clouds: [], backends: [{ id: 'azure:azure-eastus2', kind: 'azure', label: 'Azure Container Apps sessions (Azure eastus2)', ready: true }] })
+      if (url.startsWith('/api/cloud')) return json({ backends: [{ id: 'azure:azure-eastus2', kind: 'azure', label: 'Azure Container Apps sessions (Azure eastus2)', ready: true }], runs: [] })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    expect(await screen.findByText('On its own runner, studio')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /In the cloud…/ }))
+    expect(await screen.findByRole('dialog', { name: 'Cloudy in the cloud' })).toBeTruthy()
   })
 
   it('sets Azure up as a Container Apps job whose machines reach the hub at its private address', async () => {

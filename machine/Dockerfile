@@ -41,6 +41,10 @@ COPY machine/entry.sh /usr/local/bin/binders-machine
 COPY machine/session.mjs /usr/local/lib/binders/session.mjs
 COPY --from=relay /src/runner/dist/binders-relay.mjs /usr/local/lib/binders/relay.mjs
 RUN chmod 755 /usr/local/bin/binders-boot /usr/local/bin/binders-machine && useradd --create-home --uid 1001 agent && mkdir -p /home/agent/.cache && chown agent:agent /home/agent/.cache
+# Claude Code's settings, as on a machine where it's been set up: a run watched in a terminal (a live run) has its folder
+# trusted by the runner there (runner/src/claudeTrust.ts), which writes only to a settings file that exists, so it never
+# waits at "Do you trust this folder?". Runs no one watches (claude -p) never ask.
+RUN printf '{"hasCompletedOnboarding":true,"projects":{}}\n' > /home/agent/.claude.json && chown agent:agent /home/agent/.claude.json && chmod 600 /home/agent/.claude.json
 USER agent
 WORKDIR /home/agent
 ENV BINDERS_WORKSPACE=/home/agent/work

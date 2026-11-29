@@ -56,10 +56,10 @@ describe('an agent on a machine that has a model', () => {
     expect(screen.getByRole('button', { name: 'Start the runner' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
     // Its runner isn't connected, so there's nothing to restart from here: the card says to start it instead.
-    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Change its model', 'Run it in the cloud', 'Revoke'])
+    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Change its model', 'Revoke'])
     // Still named by its tool and machine, and not as one the hub runs.
     expect(document.body.textContent).not.toContain('Runs on this hub')
-    expect(where().slice(0, 2)).toEqual(['studio-mac', 'Binders'])
+    expect(where().slice(0, 2)).toEqual(['On studio-mac', 'Binders'])
   })
 
   it('has its own mark on its avatar, not an initial', async () => {
@@ -89,7 +89,7 @@ describe('its model, on its card', () => {
   it('says it has none yet, and an owner can give it one', async () => {
     await boardWith([onMachine])
     expect(screen.getByText(/No model yet\. It can’t work until it has one\./)).toBeTruthy()
-    expect(where()).toEqual(['studio-mac', 'Binders'])
+    expect(where()).toEqual(['On studio-mac', 'Binders'])
     fireEvent.click(screen.getByRole('button', { name: 'Give it a model' }))
     expect(await screen.findByRole('dialog', { name: 'Give Binders on studio-mac a model' })).toBeTruthy()
   })
@@ -441,7 +441,7 @@ describe('Binders’ own agent with its model on its machine', () => {
     expect(screen.queryByRole('button', { name: 'Give it a model' })).toBeNull()
     expect(screen.queryByText(/No model yet/)).toBeNull()
     // The runner controls are still there, and nothing to change its model with.
-    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Run it in the cloud', 'Revoke'])
+    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Revoke'])
   })
 
   it('shows no “No model yet” line for one with an address and no model on the card, to a member too', async () => {

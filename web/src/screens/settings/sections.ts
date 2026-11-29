@@ -26,9 +26,9 @@ export const sections: Section[] = [
   { id: 'history', group: 'binder', label: 'History', detail: 'What happened here, and what was deleted in the last 30 days.' },
   { id: 'access', group: 'hub', label: 'Who gets in', detail: 'Who may sign in to this hub, and who runs it.' },
   { id: 'hubbinders', group: 'hub', hubAdmin: true, label: 'Binders', detail: 'Every binder on this hub, and who owns it.' },
-  { id: 'brain', group: 'hub', label: 'Brain', detail: 'The models the hub sums up, answers and talks with.' },
+  { id: 'brain', group: 'hub', label: 'Inference providers', detail: 'The models the hub sums up, answers and talks with.' },
   { id: 'agents', group: 'hub', label: 'Agents', detail: 'How change sets merge, and who agents commit as.' },
-  { id: 'clouds', group: 'hub', hubAdmin: true, label: 'Cloud runs', detail: 'Where agents’ jobs run when they work in the cloud: machines of yours and clouds, each machine gone when its job is.' },
+  { id: 'clouds', group: 'hub', hubAdmin: true, label: 'Cloud runners', detail: 'Where agents’ jobs run when they work in the cloud: machines of yours and clouds, each machine gone when its job is.' },
   { id: 'status', group: 'hub', label: 'Status', detail: 'How the hub is doing, and the addresses clients use to reach it.' },
 ]
 

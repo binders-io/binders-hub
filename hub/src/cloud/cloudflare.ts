@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { copyImage } from './oci.ts'
 
-// Cloud runs on Cloudflare Containers, set up by the hub from one API token (Settings → Cloud runs → Cloudflare). The
+// Cloud runs on Cloudflare Containers, set up by the hub from one API token (Settings → Cloud runners → Cloudflare). The
 // token's page is opened with what it needs ticked already; the person pastes the token, and the hub copies
 // binders-machine into the account's own registry (Cloudflare runs only its own registry's images, pinned by digest),
 // uploads a Worker of its own, makes its container application, and turns on its workers.dev address. Each run is a

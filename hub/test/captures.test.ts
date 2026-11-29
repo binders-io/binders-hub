@@ -517,7 +517,7 @@ describe('summing up any note', () => {
       set.settings.useForTests(undefined)
       const noModel = await you('POST', '/api/notes/w1/sum-up', undefined, 'team')
       assert.deepEqual([noModel.status, noModel.body.error], [422, noModelToSum])
-      assert.equal(noModelToSum, 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Brain.')
+      assert.equal(noModelToSum, 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Inference providers.')
       assert.equal(set.team.hub.state.notes.find((n) => n.id === 'w1')!.text, words)
 
       set.settings.useForTests(standInModel())

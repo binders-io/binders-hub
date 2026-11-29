@@ -198,7 +198,7 @@ export class EndpointAgents {
     if (wrong) return { ok: false, why: wrong }
     const model = this.modelAt(endpoint, key)
     if (typeof model === 'string') return { ok: false, why: model }
-    if (!model) return { ok: false, why: 'The hub has no model of its own yet: set one up in Settings → Brain, or give this agent its own.' }
+    if (!model) return { ok: false, why: 'The hub has no model of its own yet: set one up in Settings → Inference providers, or give this agent its own.' }
     if (!model.step || !model.steps) return { ok: false, why: `${model.label} can’t call tools, so it can’t do an agent’s work.` }
     try {
       // Asked with a tool that does nothing: an answer in words, or a refusal, means it can't work as an agent.

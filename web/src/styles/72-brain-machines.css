@@ -1,4 +1,4 @@
-/* Settings → Brain: sections of rows, one card each, with what's open in a dialog. */
+/* Settings → Inference providers: sections of rows, one card each, with what's open in a dialog. */
 .brain-settings, .hub-options { display: grid; gap: var(--space-32); min-width: 0; }
 .settings-wait { padding: var(--space-16); border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); }
 .settings-failed { border-radius: var(--r-lg); border: 1px dashed var(--line-strong); }

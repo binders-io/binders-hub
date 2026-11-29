@@ -64,7 +64,7 @@ const summariesAtOnce = 3
 const waitingKey = 'summaries-waiting'
 
 /** Why a note can't be summed up with no model: Ask's own words for it. */
-export const noModelToSum = 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Brain.'
+export const noModelToSum = 'The hub has no model to sum it up with yet. An admin can set one up in Settings → Inference providers.'
 /** A transcription server is usually one GPU: one recording at a time, the rest in line. */
 export const transcriptionTurns = new Turns(1)
 

@@ -211,7 +211,7 @@ export class FirstAnswers {
       return
     }
     const model = this.settings.model()
-    // The hub's admins can turn the drafts off (Settings → Brain): a stop is still read, as that asks no model.
+    // The hub's admins can turn the drafts off (Settings → Inference providers): a stop is still read, as that asks no model.
     if (!model || !this.settings.get().first || this.budget() <= 0) return
     this.asked.push(this.now())
     const state = this.hub.state

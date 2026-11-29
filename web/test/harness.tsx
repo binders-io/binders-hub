@@ -40,7 +40,7 @@ export const me = { user: { login: 'you', name: 'You', avatar: '' }, github: {} 
 export const entry = (version: number, change: Change): Entry => ({ version, id: `e${version}`, client: 'user:sam:other', at: 'now', change })
 
 /** Stands in for the hub. `posted` has every batch of changes it's sent. */
-export function standInHub(state: () => HubState = hubState, you: unknown = me) {
+export function standInHub(state: () => HubState = hubState, you: unknown = me, presence: Record<string, unknown> = {}) {
   const posted: { changes: { id: string; change: Change }[] }[] = []
   let version = 0
   window.localStorage.clear()
@@ -52,7 +52,7 @@ export function standInHub(state: () => HubState = hubState, you: unknown = me) 
     const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
     if (url === '/api/me') return json(you)
     if (url.endsWith('/doc')) return new Response(null, { status: 404 })
-    if (url.split('?')[0] === '/api/state') return json({ version: 1, state: state(), presence: {} })
+    if (url.split('?')[0] === '/api/state') return json({ version: 1, state: state(), presence })
     if (url === '/api/changes') {
       const body = JSON.parse(String(init?.body)) as { changes: { id: string; change: Change }[] }
       posted.push(body)

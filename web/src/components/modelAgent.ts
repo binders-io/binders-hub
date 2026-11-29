@@ -22,13 +22,13 @@ export const modelOnMachine = (agent: Agent) => usesOwnModel(agent) && !!agent.r
 
 /** The three kinds of model, and what each is, as the forms offer them. */
 export const modelKinds: { id: AgentEndpoint['kind']; name: string; help: string }[] = [
-  { id: 'brain', name: 'The hub’s own model', help: 'Uses the model set up in Settings → Brain. Nothing else to fill in.' },
+  { id: 'brain', name: 'The hub’s own model', help: 'Uses the model set up in Settings → Inference providers. Nothing else to fill in.' },
   { id: 'openai', name: 'A server that speaks OpenAI’s chat API', help: 'Azure OpenAI and Microsoft Foundry, OpenAI, or any server with the same API.' },
   { id: 'anthropic', name: 'Claude, by Anthropic’s API', help: 'At Anthropic, or a Claude deployment in Microsoft Foundry.' },
 ]
 
 /**
- * A server on one of the hub's machines (Settings → Brain) that an agent's model can be on, with the models it has to
+ * A server on one of the hub's machines (Settings → Inference providers) that an agent's model can be on, with the models it has to
  * talk to: a proxy or a model server on the hub's own host among them, which the hub reaches through that machine.
  */
 export interface HubServer {
@@ -41,7 +41,7 @@ export interface HubServer {
 }
 
 /** The fourth kind a form offers, to a hub admin whose machines serve something: an OpenAI-style server reached through one. */
-export const machineKind = { name: 'A server on one of the hub’s machines', help: 'A proxy or a model server on the hub’s own host, or on a machine linked in Settings → Brain. The hub reaches it through that machine.' }
+export const machineKind = { name: 'A server on one of the hub’s machines', help: 'A proxy or a model server on the hub’s own host, or on a machine linked in Settings → Inference providers. The hub reaches it through that machine.' }
 
 /** A server as a choice in a list: "hub-server · gateway on :4000 · 300 models". */
 export function serverWords(server: HubServer) {

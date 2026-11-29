@@ -6,7 +6,7 @@ import { BrainPanel } from '../src/components/BrainPanel'
 import { HubOptionsPanel } from '../src/components/HubOptionsPanel'
 import { me, mount, standInHub } from './harness'
 
-// Settings → Brain, Agents and Who gets in: sections of rows, each saying how it stands, pressed (by an admin) to change it
+// Settings → Inference providers, Agents and Who gets in: sections of rows, each saying how it stands, pressed (by an admin) to change it
 // in a dialog; switches for what's on or off; everyone else sees the same rows as they are.
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
@@ -22,7 +22,7 @@ const machines = [
 ]
 const candidates = { chat: [{ machine: 'm1', machineName: 'Studio Mac', url: 'http://127.0.0.1:11434/v1', model: 'qwen3:32b', kind: 'ollama', state: 'running' }] }
 
-/** Settings → Brain with a stand-in hub: what it was sent, by method and address. */
+/** Settings → Inference providers with a stand-in hub: what it was sent, by method and address. */
 function brainHub(admin = true, brain: object = { provider: 'machine', summarize: true, inUse: 'gpt-oss on DGX Spark', autoJobs: ['chat'] }) {
   const sent: { method: string; url: string; body?: unknown }[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -37,7 +37,7 @@ function brainHub(admin = true, brain: object = { provider: 'machine', summarize
   return sent
 }
 
-describe('Settings → Brain', () => {
+describe('Settings → Inference providers', () => {
   it('lists your machines as a table, each saying what it serves and whether it’s linked, and opens one to remove it', async () => {
     const sent = brainHub()
     const table = await screen.findByRole('table', { name: 'Your machines' })
