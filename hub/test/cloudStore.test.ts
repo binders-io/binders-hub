@@ -12,7 +12,10 @@ describe('clouds set up from Settings', () => {
     assert.throws(() => cloudFrom({ kind: 'gcp' }, 'boss'), /Choose Azure/)
     assert.throws(() => cloudFrom({ kind: 'azure', endpoint: 'https://evil.example.com', identity: 'managed' }, 'boss'), /That isn’t the session pool’s management endpoint/)
     assert.throws(() => cloudFrom({ kind: 'azure', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io', identity: 'principal', tenant: 't' }, 'boss'), /needs its tenant, its client id and a secret/)
-    assert.deepEqual(cloudFrom({ kind: 'azure', name: 'East', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io/x', identity: 'managed' }, 'boss').config, { id: 'azure:east', kind: 'azure', name: 'East', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io', identity: 'managed', addedBy: 'boss', addedAt: cloudFrom({ kind: 'azure', name: 'East', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io', identity: 'managed' }, 'boss').config.addedAt })
+    // When it was added is its own: two made a millisecond apart differ there.
+    const { addedAt, ...east } = cloudFrom({ kind: 'azure', name: 'East', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io/x', identity: 'managed' }, 'boss').config
+    assert.deepEqual(east, { id: 'azure:east', kind: 'azure', name: 'East', endpoint: 'https://pool.env.eastus2.azurecontainerapps.io', identity: 'managed', addedBy: 'boss' })
+    assert.ok(!Number.isNaN(Date.parse(addedAt)))
     assert.throws(() => cloudFrom({ kind: 'cloudflare', endpoint: 'http://w.example', secret: 'x'.repeat(20) }, 'boss'), /isn’t your Worker’s address/)
     assert.throws(() => cloudFrom({ kind: 'cloudflare', endpoint: 'https://w.example.workers.dev', secret: 'short' }, 'boss'), /sixteen characters/)
     assert.throws(() => cloudFrom({ kind: 'aws', region: 'mars', image: 'arn:aws:lambda:eu-west-1:1:microvm-image:x', role: 'arn:aws:iam::1:role/r' }, 'boss'), /AWS region/)

@@ -47,6 +47,27 @@ function client(at: ImageAt, scope: string, fetchImpl: typeof fetch) {
 }
 
 /**
+ * An image by its digest, as its registry has it now (`host/repo@sha256:…`), for a cloud to run exactly that: a tag
+ * like `latest` moves, and a cloud may keep an old one under it a while (Azure's session pools did). An image named by
+ * its digest already is given back as it is.
+ */
+export async function pinnedImage(image: string, options: { fetch?: typeof fetch } = {}): Promise<string> {
+  if (image.includes('@sha256:')) return image
+  const slash = image.indexOf('/')
+  const host = image.slice(0, slash)
+  const rest = image.slice(slash + 1)
+  const colon = rest.lastIndexOf(':')
+  const repo = colon > 0 ? rest.slice(0, colon) : rest
+  const tag = colon > 0 ? rest.slice(colon + 1) : 'latest'
+  if (slash < 1 || !host.includes('.') || !repo) throw new Error(`${image} isn’t an image a registry names`)
+  const registry = client({ host, repo, tag }, `repository:${repo}:pull`, options.fetch ?? fetch)
+  const answer = await registry.ask(`${registry.base}/manifests/${tag}`, { method: 'HEAD', headers: { accept: manifestTypes } })
+  const digest = answer.headers.get('docker-content-digest')
+  if (!answer.ok || !digest || !/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error(`${host} didn’t say which ${repo}:${tag} it has (${answer.status})`)
+  return `${host}/${repo}@${digest}`
+}
+
+/**
  * Copies one platform of an image (linux/amd64 unless said) from one registry to another, and gives its manifest's
  * digest there, for a deployment pinned to it. `say` hears each blob as it goes.
  */

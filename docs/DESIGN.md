@@ -747,7 +747,9 @@ Built so far:
   step. A shell that can't reach the hub (a hub on a private network) says so once, carries on, and ends with a line to
   paste back on the page (`POST /api/cloud/setup/<code>/paste`): what it made, sealed with OpenSSL to an X25519 key the
   hub made for that setup alone (AES-256-CBC, HMAC-SHA256; `openSealed`), so a secret in it is never in the shell in
-  the clear. Azure: a resource group `binders-runs`, a workload-profiles environment with no log workspace, a session
+  the clear. The script names binders-machine by its digest as its registry has it then (`pinnedImage` in
+  `hub/src/cloud/oci.ts`): Azure's live run kept a session pool on an older image it still had under `latest`. Azure: a
+  resource group `binders-runs`, a workload-profiles environment with no log workspace, a session
   pool of binders-machine (Azure keeps one session of it ready: a pool won't keep none), and the Session Executor role for the hub's own managed identity when it
   has one (asked of Azure's instance metadata), else for a service principal made for it. AWS: a bucket with the
   image's Dockerfile, the image's build and run roles, the MicroVM image, a network connector in the default VPC, and an
@@ -780,7 +782,9 @@ Built so far:
   only for what a machine asks of a hub (the runner, its run's own routes, the model gateway, MCP, the live links), and
   with what says where it came from written by the relay alone: one address of the shared space (100.64.0.0/10) for
   each run, so rate limits count each apart and nothing a machine wrote passes for a proxy's word. binders-machine
-  carries the relay's end (`/usr/local/lib/binders/relay.mjs`, built from the runner's).
+  carries the relay's end (`/usr/local/lib/binders/relay.mjs`, built from the runner's). Proven live on Azure on
+  2026-11-29: a setup run from a shell that couldn't reach the hub, its line pasted back, and a card done on a session
+  through the relay (its job, MCP and model all through it).
 
 Cloud runs are built. What's left: Container Apps Jobs on a network that reaches the hub privately (Azure, nothing
 idle) and the same for AWS's VPCs, `binders host --listen` for a machine of yours the hub dials, and running the AWS

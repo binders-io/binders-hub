@@ -17,6 +17,7 @@ import { Webhooks } from '../src/webhooks.ts'
 import { Backends } from '../src/cloud/runs.ts'
 import { CloudStore } from '../src/cloud/store.ts'
 import { CloudSetups, openSealed } from '../src/cloud/setup.ts'
+import { pinnedImage } from '../src/cloud/oci.ts'
 import { oneSpace, until } from './helpers.ts'
 
 // A cloud set up in one paste: the hub makes a code and a line for the cloud's own shell (the whole script), the script
@@ -271,6 +272,37 @@ esac`)
       assert.equal(ran.code, 0, ran.out)
       const calls = await aws.calls()
       assert.ok(!calls.some((c) => c.startsWith('lambda-microvms create-network-connector') || c.startsWith('ec2 ')), 'no network connector: the hub reaches it')
+    } finally {
+      await set.close()
+    }
+  })
+})
+
+describe('the machine image a setup gives its cloud', () => {
+  it('is named by its digest now, so a cloud that keeps an old image under its tag doesn’t run that', async () => {
+    const digest = `sha256:${'ab'.repeat(32)}`
+    const asked: string[] = []
+    // A registry that wants a token first, as GHCR does even for a public image.
+    const registry = (async (url: string | URL, init?: RequestInit) => {
+      const at = String(url)
+      asked.push(`${init?.method ?? 'GET'} ${at}`)
+      if (at.startsWith('https://ghcr.io/token')) return new Response(JSON.stringify({ token: 'anon' }))
+      const auth = (init?.headers as Record<string, string> | undefined)?.authorization
+      if (!auth) return new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:binders-io/binders-machine:pull"' } })
+      if (at.endsWith('/manifests/latest')) return new Response(null, { status: 200, headers: { 'docker-content-digest': digest } })
+      return new Response(null, { status: 404 })
+    }) as typeof fetch
+    assert.equal(await pinnedImage('ghcr.io/binders-io/binders-machine:latest', { fetch: registry }), `ghcr.io/binders-io/binders-machine@${digest}`)
+    assert.ok(asked.some((a) => a.startsWith('HEAD https://ghcr.io/v2/binders-io/binders-machine/manifests/latest')))
+    assert.equal(await pinnedImage(`ghcr.io/binders-io/binders-machine@${digest}`, { fetch: registry }), `ghcr.io/binders-io/binders-machine@${digest}`, 'a digest already is kept')
+    await assert.rejects(pinnedImage('ghcr.io/binders-io/binders-machine:gone', { fetch: registry }), /didn’t say which/)
+
+    const set = await setUp(azure())
+    try {
+      ;(set.setups as unknown as { o: { pin: (image: string) => Promise<string> } }).o.pin = (image) => pinnedImage(image.replace(/:[^:/]+$/, ':latest'), { fetch: registry })
+      assert.match((await set.setups.start('boss', 'azure', 'eastus2')).script, new RegExp(`IMAGE='ghcr.io/binders-io/binders-machine@${digest}'`))
+      ;(set.setups as unknown as { o: { pin: (image: string) => Promise<string> } }).o.pin = async () => { throw new Error('offline') }
+      assert.match((await set.setups.start('boss', 'azure', 'eastus2')).script, /IMAGE='ghcr.io\/binders-io\/binders-machine:0.1.48'/, 'its tag, when the registry can’t be asked')
     } finally {
       await set.close()
     }

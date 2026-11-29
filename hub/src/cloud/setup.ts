@@ -113,6 +113,11 @@ export interface CloudSetupsOptions {
   publicUrl: string
   /** The machine image the cloud runs. */
   image: string
+  /**
+   * The image as the cloud is to run it: by its digest now (oci.ts, pinnedImage), so a cloud that keeps an old image
+   * under a tag doesn't run that. Unsaid, the image as it's named.
+   */
+  pin?: (image: string) => Promise<string>
   /** The hub's own Azure identity, when it has one (azurePrincipal). */
   principal?: () => Promise<string | undefined>
   /** How long to keep trying a cloud that was just made, while its permissions reach it: tries, and the wait between. */
@@ -172,7 +177,11 @@ export class CloudSetups {
     const read = (name: string) => readFile(new URL(`./scripts/${name}.sh`, import.meta.url), 'utf8')
     const [template, common] = await Promise.all([read(kept.kind), read('common')])
     const principal = kept.kind === 'azure' ? ((await this.o.principal?.()) ?? '') : ''
-    const values: Record<string, string> = { __HUB__: this.o.publicUrl, __CODE__: kept.code, __REGION__: kept.region ?? '', __IMAGE__: this.o.image, __PRINCIPAL__: principal, __REACH__: kept.reach, __SEAL__: seal }
+    const image = this.o.pin ? await this.o.pin(this.o.image).catch((error: Error) => {
+      log.warn({ image: this.o.image, why: error.message }, 'The machine image’s digest wasn’t found: the setup names it by its tag')
+      return this.o.image
+    }) : this.o.image
+    const values: Record<string, string> = { __HUB__: this.o.publicUrl, __CODE__: kept.code, __REGION__: kept.region ?? '', __IMAGE__: image, __PRINCIPAL__: principal, __REACH__: kept.reach, __SEAL__: seal }
     for (const value of Object.values(values)) if (/['\n\\]/.test(value)) throw new Refused('A setup value can’t go in the script as it is.')
     return template.replace('# __COMMON__\n', common).replace(/__(HUB|CODE|REGION|IMAGE|PRINCIPAL|REACH|SEAL)__/g, (name) => values[name] ?? '')
   }

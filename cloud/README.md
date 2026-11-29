@@ -14,6 +14,8 @@ Each line is good for an hour and for one setup, and safe to paste again if it s
 is the whole script (gzipped, in base64; **See what it runs** shows it), so the shell needs nothing from the hub to run
 it. A shell that can't reach the hub ends with one more line, `binders-setup:…`, to paste back on the page: what it
 made, sealed to a key the hub made for that setup alone, so even a secret in it is never in the shell in the clear.
+The line names binders-machine by its digest as the registry has it then (`binders-machine@sha256:…`), not by a tag a
+cloud may keep an old image under: set a cloud up again to give it a newer binders-machine.
 
 ## How machines and the hub talk
 

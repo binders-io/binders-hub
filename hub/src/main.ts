@@ -34,6 +34,7 @@ import { syncHosts } from './cloud/host.ts'
 import { cloudsFrom } from './cloud/sessions.ts'
 import { CloudStore } from './cloud/store.ts'
 import { CloudSetups, azurePrincipal } from './cloud/setup.ts'
+import { pinnedImage } from './cloud/oci.ts'
 import { log as hubLog } from './logger.ts'
 import { BrainSettingsStore } from './brain/settings.ts'
 import { BrainMachines } from './brain/machines.ts'
@@ -370,7 +371,7 @@ for (const cloud of cloudsFrom(env)) cloudBackends.add(cloud)
 const cloudStore = await new CloudStore({ kv, sealer, backends: cloudBackends }).load()
 // Setting a cloud up in one paste, in its own shell; the hub's own Azure identity asked of once, for an Azure setup.
 let hubPrincipal: Promise<string | undefined> | undefined
-const cloudSetups = new CloudSetups({ kv, clouds: cloudStore, publicUrl, image: env.BINDERS_MACHINE_IMAGE ?? defaultImage, principal: () => (hubPrincipal ??= azurePrincipal()) })
+const cloudSetups = new CloudSetups({ kv, clouds: cloudStore, publicUrl, image: env.BINDERS_MACHINE_IMAGE ?? defaultImage, pin: (image) => pinnedImage(image), principal: () => (hubPrincipal ??= azurePrincipal()) })
 // Hosts of yours (binders host): a backend for each of the hub's machines that hosts runs, kept in step as they link and
 // go. One runs the jobs of the Binders a hub admin lent it to, or else of those its adder owns or admins.
 const keepHosts = () => syncHosts(cloudBackends, brainMachines, (binder, machine) => (machine.hostFor ? machine.hostFor.includes(binder) : spaces.mayManage(binder, machine.addedBy, false)))
