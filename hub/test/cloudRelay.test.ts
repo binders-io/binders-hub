@@ -240,3 +240,71 @@ await (await import('node:fs/promises')).writeFile(${JSON.stringify(seen)}, JSON
   })
 })
 
+
+describe('a machine of yours the hub dials (binders host --listen)', () => {
+  it('joins with its line and links to the hub, all through the channel the hub opened to it', { timeout: 60_000 }, async () => {
+    // A hub standing in: a machine joining with its line, then its brain link.
+    const hellos: Array<{ token: string; forwarded?: string }> = []
+    const server = createServer((request, response) => {
+      if (request.url === '/api/brain/machines/join' && request.method === 'POST') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        return response.end(JSON.stringify({ id: 'm-1', name: 'Studio', token: 'bnw_joined' }))
+      }
+      response.writeHead(404)
+      response.end()
+    })
+    const links = new WebSocketServer({ server, path: '/api/brain/machine' })
+    links.on('connection', (socket, request) => socket.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { type: string; token: string }
+      if (message.type !== 'hello') return
+      hellos.push({ token: message.token, forwarded: request.headers['x-forwarded-for'] as string | undefined })
+      socket.send(JSON.stringify({ type: 'welcome', id: 'm-1', name: 'Studio' }))
+    }))
+    const hubPort = await listening(server)
+    const machinePort = await new Promise<number>((done) => {
+      const probe = createServer()
+      probe.listen(0, '127.0.0.1', () => {
+        const free = (probe.address() as AddressInfo).port
+        probe.close(() => done(free))
+      })
+    })
+    const key = randomBytes(32).toString('base64url')
+    const saved: string[] = []
+    const stop = new AbortController()
+    const { serve } = await import('../../runner/src/brain.ts')
+    void serve({ hub: 'https://hub.unreachable.example', token: 'bnj_the-line', only: true, log: () => undefined, signal: stop.signal, listen: { port: machinePort, on: ['127.0.0.1'], key, saveToken: (token) => void saved.push(token) } })
+    // The hub, with the machine's pairing line: it dials it.
+    const { DialedMachines } = await import('../src/brain/dialed.ts')
+    const { MemoryKV } = await import('../src/kv.ts')
+    const { Sealer } = await import('../src/secrets.ts')
+    const relays = new Relays({ target: { host: '127.0.0.1', port: hubPort } })
+    const dialed = new DialedMachines({ kv: new MemoryKV(), sealer: new Sealer('test-secret'), relays })
+    const { pairingLine } = await import('../../runner/src/listen.ts')
+    try {
+      const machine = await dialed.add('boss', pairingLine({ name: 'Studio', port: machinePort, addresses: ['127.0.0.1'], key }))
+      await until(() => hellos.length > 0, 30_000)
+      assert.deepEqual(saved, ['bnw_joined'], 'it joined through the relay and kept its own token')
+      assert.equal(hellos[0]!.token, 'bnw_joined')
+      assert.equal(hellos[0]!.forwarded, relayAddress(`dial:${machine.id}`), 'its link came through the hub’s channel')
+      await until(() => dialed.views()[0]!.open, 10_000)
+      await dialed.remove(machine.id)
+      assert.deepEqual(dialed.views(), [])
+    } finally {
+      stop.abort()
+      relays.stopAll()
+      links.close()
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('takes only a whole pairing line', async () => {
+    const { pairingFrom } = await import('../src/brain/dialed.ts')
+    const line = (value: unknown) => `binders-host:${Buffer.from(JSON.stringify(value)).toString('base64url')}`
+    assert.deepEqual(pairingFrom(line({ v: 1, name: 'Studio', port: 4410, addresses: ['100.64.0.7', 'fd7a::1', 'studio.mesh'], key: 'k'.repeat(43) })), { name: 'Studio', port: 4410, addresses: ['100.64.0.7', 'fd7a::1', 'studio.mesh'], key: 'k'.repeat(43) })
+    assert.throws(() => pairingFrom('binders-host:not json'), /paste all of it/)
+    assert.throws(() => pairingFrom(line({ v: 1, port: 4410, addresses: ['10.0.0.1'], key: 'short' })), /isn’t whole/)
+    assert.throws(() => pairingFrom(line({ v: 1, port: 70000, addresses: ['10.0.0.1'], key: 'k'.repeat(43) })), /isn’t whole/)
+    assert.throws(() => pairingFrom(line({ v: 1, port: 4410, addresses: ['not an address; rm -rf'], key: 'k'.repeat(43) })), /isn’t whole/)
+  })
+})

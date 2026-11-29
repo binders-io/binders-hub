@@ -201,6 +201,27 @@ describe('binders join', () => {
     assert.ok(said.some((line) => /Ollama on :11434: qwen3:14b, nomic-embed-text/.test(line)))
     assert.ok(said.includes('  binders list · binders logs studio-mac -f · binders restart studio-mac · binders remove studio-mac'))
   })
+
+  it('sets up a machine the hub dials with --listen: nothing asked of the hub, and the line to paste in it', async () => {
+    const machine = standIns()
+    assert.equal(await run(['host', '--listen', '4410', '--on', '100.64.0.7', '--token', 'bnj_the-line', '--hub', 'https://hub.private.example'], machine.ports), 0)
+    assert.deepEqual(hub.asked, [], 'it can’t reach the hub: it joins once the hub dials it')
+    assert.deepEqual(machine.installed.map((s) => [s.name, s.kind, s.host, s.listen]), [['studio-mac-local', 'brain', true, { port: 4410, on: ['100.64.0.7'] }]])
+    assert.equal((await readFile(join(home, 'agents', 'studio-mac-local.token'), 'utf8')).trim(), 'bnj_the-line', 'its line, until it joins through the relay')
+    const keyFile = join(home, 'agents', 'studio-mac-local.relay-key')
+    const key = (await readFile(keyFile, 'utf8')).trim()
+    assert.equal((await stat(keyFile)).mode & 0o777, 0o600)
+    const line = said.find((l) => l.startsWith('binders-host:'))!
+    assert.deepEqual(JSON.parse(Buffer.from(line.slice('binders-host:'.length), 'base64url').toString('utf8')), { v: 1, name: 'studio-mac.local', port: 4410, addresses: ['100.64.0.7'], key })
+    // Again: the same service, the same key, so the line pasted before still holds.
+    said.length = 0
+    assert.equal(await run(['host', '--listen', '4410', '--on', '100.64.0.7', '--token', 'bnj_the-line', '--hub', 'https://hub.private.example'], machine.ports), 0)
+    assert.equal((await readFile(keyFile, 'utf8')).trim(), key)
+    assert.equal(said.find((l) => l.startsWith('binders-host:')), line)
+    await assert.rejects(run(['host', '--listen', 'soon', '--token', 'bnj_x', '--hub', 'https://h.example'], machine.ports), /needs the port/)
+    await assert.rejects(run(['add', '--listen', '4410', '--token', 'bnj_x', '--hub', 'https://h.example'], machine.ports), /--listen is for binders host/)
+    await assert.rejects(run(['host', '--listen', '4410', '--token', 'bnw_x', '--hub', 'https://h.example'], machine.ports), /needs the line/)
+  })
 })
 
 describe('what it finds on the machine', () => {

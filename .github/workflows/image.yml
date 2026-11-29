@@ -12,6 +12,27 @@ permissions:
   packages: write
 
 jobs:
+  # The runner as one file, on the release: a machine of yours the hub dials (binders host --listen) can't reach the hub
+  # to fetch it, so its line fetches it from here, and the hub keeps it current through the relay once it dials it.
+  runner:
+    if: github.repository == 'binders-io/binders-hub' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build
+        run: npm ci --prefix shared && npm ci --prefix runner --ignore-scripts && npm run build --prefix runner
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Binders Hub ${GITHUB_REF_NAME#v}" --notes "Binders Hub ${GITHUB_REF_NAME#v}: the hub's image is ghcr.io/binders-io/binders-hub:${GITHUB_REF_NAME#v}." --latest
+          gh release upload "$GITHUB_REF_NAME" runner/dist/binders-runner.mjs --clobber
+
   image:
     if: github.repository == 'binders-io/binders-hub'
     runs-on: ubuntu-latest

@@ -786,9 +786,19 @@ Built so far:
   2026-11-29: a setup run from a shell that couldn't reach the hub, its line pasted back, and a card done on a session
   through the relay (its job, MCP and model all through it).
 
+- **A machine of yours the hub dials** (`binders host --listen PORT [--on ADDR]`, `runner/src/listen.ts`,
+  `hub/src/brain/dialed.ts`): for a hub the machine can't reach. The daemon serves the relay's channel on that port
+  with a key it keeps (`<name>.relay-key`), and calls a proxy of the relay as its hub: its join (with the line it was
+  added with, `bnj_`, kept in its token file until it has joined), its brain link, its updates; its runs' containers
+  reach the same proxy (Docker Desktop's `host.docker.internal`, Linux Docker's bridge gateway with `--add-host`,
+  Apple's container tool's vmnet bridge). It prints a pairing line (`binders-host:…`: its name, its addresses, the
+  port and the key), which a hub admin pastes in Settings → Cloud runs (`POST /api/brain/dialed`); the hub keeps it
+  (the key sealed) and keeps a channel open to it, trying each address in turn (`dial:<id>` in `Relays`). Its line
+  from the page carries the installer itself and fetches the runner from Binders' release (each release attaches
+  `binders-runner.mjs`), as it can't reach the hub; runner 0.23.0.
+
 Cloud runs are built. What's left: Container Apps Jobs on a network that reaches the hub privately (Azure, nothing
-idle) and the same for AWS's VPCs, `binders host --listen` for a machine of yours the hub dials, and running the AWS
-and Cloudflare setups against live accounts.
+idle) and the same for AWS's VPCs, and running the AWS and Cloudflare setups against live accounts.
 
 ## Binders' own agent, for work that needs code (built)
 

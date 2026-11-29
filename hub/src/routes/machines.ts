@@ -191,8 +191,13 @@ if ($args.Count -gt 0) { & $Command @args; if ($LASTEXITCODE) { throw "binders s
 }
 
 /** The shell script /install serves: installs or updates the runner and the `binders` command, then runs `binders`. */
-export function installer(publicUrl: string) {
+/**
+ * The installer, for a machine that reaches this hub; or, given where else the runner comes from (`runnerUrl`, Binders'
+ * own release), for one the hub dials, which can't reach the hub to fetch it (binders host --listen).
+ */
+export function installer(publicUrl: string, runnerUrl?: string) {
   const hub = publicUrl.replace(/\/$/, '').replace(/[^\w:/.@%+~-]/g, '')
+  const runner = runnerUrl ? runnerUrl.replace(/[^\w:/.@%+~-]/g, '') : '$HUB/runner/binders-runner.mjs'
   return `#!/bin/sh
 # Binders: installs (or updates) the runner and its \`binders\` command for ${hub}, then runs binders with what was passed.
 #   curl -fsSL ${hub}/install | sh -s -- add --token bnd_… --workspace ~/code/app
@@ -204,7 +209,7 @@ command -v node >/dev/null 2>&1 || { echo "Binders needs Node 22 or newer: https
 MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 [ "$MAJOR" -ge 22 ] || { echo "Binders needs Node 22 or newer; this is $(node -v). brew upgrade node, or https://nodejs.org"; exit 1; }
 mkdir -p "$DIR/bin"
-curl -fsSL "$HUB/runner/binders-runner.mjs" -o "$DIR/binders-runner.mjs.new"
+curl -fsSL "${runner}" -o "$DIR/binders-runner.mjs.new"
 mv "$DIR/binders-runner.mjs.new" "$DIR/binders-runner.mjs"
 NODE=$(command -v node)
 printf '#!/bin/sh\\nBINDERS_URL="\${BINDERS_URL:-%s}" exec "%s" "$HOME/.binders/binders-runner.mjs" "$@"\\n' "$HUB" "$NODE" > "$DIR/bin/binders"

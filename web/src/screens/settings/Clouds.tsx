@@ -16,6 +16,7 @@ import { CopyButton } from './shared'
 interface BackendView { id: string; kind: string; label: string; ready: boolean }
 interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; addedBy: string; ready: boolean }
 type Reach = 'hub' | 'machine'
+interface Dialed { id: string; name: string; addresses: string[]; port: number; open: boolean }
 interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string }
 interface SetupView { code: string; kind: string; state: 'waiting' | 'running' | 'connecting' | 'choosing' | 'done' | 'failed'; steps: { at: string; text: string }[]; error?: string; cloud?: string }
 type Kind = 'azure' | 'aws' | 'cloudflare' | 'machine'
@@ -34,11 +35,15 @@ export function Clouds() {
   const [clouds, setClouds] = useState<CloudView[]>([])
   const [problem, setProblem] = useState<string>()
   const [open, setOpen] = useState<Kind>()
+  const [dialed, setDialed] = useState<Dialed[]>([])
 
-  const load = () => call<{ clouds?: CloudView[]; backends?: BackendView[] }>('GET', '/api/cloud/clouds').then((got) => {
-    setClouds(got.clouds ?? [])
-    setBackends(got.backends ?? [])
-  }, (error: Error) => setProblem(error.message))
+  const load = () => Promise.all([
+    call<{ clouds?: CloudView[]; backends?: BackendView[] }>('GET', '/api/cloud/clouds').then((got) => {
+      setClouds(got.clouds ?? [])
+      setBackends(got.backends ?? [])
+    }, (error: Error) => setProblem(error.message)),
+    call<{ machines?: Dialed[] }>('GET', '/api/brain/dialed').then((got) => setDialed(got.machines ?? []), () => undefined),
+  ])
   useEffect(() => {
     void load()
   }, [])
@@ -57,6 +62,14 @@ export function Clouds() {
           })}
           {backends && !backends.length && <Row icon={<Cloud size={16} />} title="Nowhere yet" meta="Connect a cloud or a machine of yours below." trailing="none" />}
         </Rows>
+        {dialed.length > 0 && (
+          <Rows label="Machines the hub dials">
+            {dialed.map((m) => (
+              <Row key={m.id} icon={<Laptop size={16} />} title={m.name} meta={`The hub dials it at ${m.addresses.join(', ')}, port ${m.port}`} status={<Status tone={m.open ? 'ok' : 'waiting'}>{m.open ? 'Reached' : 'Not reached'}</Status>}
+                trailing={<ConfirmButton className="icon-button" question="Stop dialing it? Press again" label={`Stop dialing ${m.name}`} onConfirm={() => void attempt(async () => { await call('DELETE', `/api/brain/dialed/${encodeURIComponent(m.id)}`); await load() })}><Trash2 size={14} /></ConfirmButton>} />
+            ))}
+          </Rows>
+        )}
       </Section>
 
       <Section title="Connect" lead="One click and one paste: the hub sets up and connects the rest itself.">
@@ -286,27 +299,64 @@ function CloudflareSetup({ onDone }: { onDone: () => void }) {
   )
 }
 
-/** A machine of yours: the line to run on it, and the machine as it links. */
+/** A machine of yours: the line to run on it, and the machine as it links; or, the hub dialing it, its line pasted back. */
 function MachineSetup({ backends, onLinked }: { backends: BackendView[]; onLinked: () => void }) {
   const [line, setLine] = useState<string>()
+  const [dials, setDials] = useState(false)
+  const [pairing, setPairing] = useState('')
+  const [paired, setPaired] = useState(false)
+  const [problem, setProblem] = useState<string>()
+  const name = useId()
   const before = useRef(new Set(backends.filter((b) => b.kind === 'host').map((b) => b.id)))
   const linked = backends.find((b) => b.kind === 'host' && !before.current.has(b.id))
   const look = useRef(onLinked)
   look.current = onLinked
   useEffect(() => {
-    if (!line || linked) return
+    if (!line || linked || (dials && !paired)) return
     const timer = window.setInterval(() => look.current(), 3000)
     return () => window.clearInterval(timer)
-  }, [line, linked])
+  }, [line, linked, dials, paired])
   const make = () => void attempt(async () => {
-    const made = await call<{ install: string }>('POST', '/api/brain/machines/command', {})
-    setLine(made.install.replace(/ (add|join) --token /, ' host --token '))
+    const made = await call<{ install: string; listen?: string }>('POST', '/api/brain/machines/command', {})
+    setLine(dials && made.listen ? made.listen : made.install.replace(/ (add|join) --token /, ' host --token '))
   })
+  const pair = async (event: FormEvent) => {
+    event.preventDefault()
+    setProblem(undefined)
+    try {
+      await call('POST', '/api/brain/dialed', { line: pairing })
+      setPaired(true)
+      look.current()
+    } catch (error) {
+      setProblem((error as Error).message)
+    }
+  }
   return (
     <div className="cloud-setup">
+      <fieldset className="cloud-reach" disabled={!!line}>
+        <legend className="field-label">How it and the hub talk</legend>
+        <label>
+          <input type="radio" name={name} checked={!dials} onChange={() => setDials(false)} />
+          <span><strong>It reaches the hub</strong> <span className="faint">At the hub’s address, over the internet or a network they share.</span></span>
+        </label>
+        <label>
+          <input type="radio" name={name} checked={dials} onChange={() => setDials(true)} />
+          <span><strong>The hub reaches it</strong> <span className="faint">For a hub it can’t reach: it listens on a port (4410) that only the hub may open, and gives a line to paste back here.</span></span>
+        </label>
+      </fieldset>
       <p>Run one line on the machine. Each job then runs there in a container of its own: Docker, or Apple’s container tool on a Mac; on Linux with Kata Containers, a Firecracker microVM.</p>
-      {!line ? <button type="button" className="button primary" onClick={make}>Make the line</button> : <div className="token-value mono"><span>{line}</span><CopyButton value={line} label="the line" /></div>}
-      {line && <p role="status">{linked ? <><Check size={14} aria-hidden="true" /> {linked.label} is linked and hosts cloud runs.</> : <><LoaderCircle size={14} className="spin" aria-hidden="true" /> Waiting for it to link…</>}</p>}
+      {!line ? <button type="button" className="button primary" onClick={make}>Make the line</button> : <div className="token-value mono cloud-line"><span>{line}</span><CopyButton value={line} label="the line" /></div>}
+      {line && dials && !paired && (
+        <form className="cloud-paste" onSubmit={(e) => void pair(e)}>
+          <label className="field">
+            <span className="field-label">It ends with a line for the hub: paste it here.</span>
+            <input value={pairing} onChange={(e) => setPairing(e.target.value)} autoComplete="off" spellCheck={false} placeholder="binders-host:…" />
+          </label>
+          {problem && <p className="model-agent-result bad" role="alert"><TriangleAlert size={14} aria-hidden="true" /> {problem}</p>}
+          <footer className="form-actions"><button type="submit" className="button" disabled={!pairing.trim().startsWith('binders-host:')}>Dial it</button></footer>
+        </form>
+      )}
+      {line && (!dials || paired) && <p role="status">{linked ? <><Check size={14} aria-hidden="true" /> {linked.label} is linked and hosts cloud runs.</> : <><LoaderCircle size={14} className="spin" aria-hidden="true" /> {dials ? 'Dialing it…' : 'Waiting for it to link…'}</>}</p>}
     </div>
   )
 }

@@ -103,11 +103,13 @@ export const cacheVolume = (binder: string) => `binders-cache-${binder.toLowerCa
 export const containerName = (id: string) => `binders-${id.replace(/[^\w.-]/g, '-')}`
 
 /** The engine's arguments to start a run's container, with its variables from a file rather than the command line. */
-export function runArgs(engine: Engine, launch: HostLaunch, envFile: string, runtime?: string): string[] {
+export function runArgs(engine: Engine, launch: HostLaunch, envFile: string, runtime?: string, hostGateway = false): string[] {
   const memory = engine === 'docker' ? `${launch.memoryGb}g` : `${launch.memoryGb}G`
   // A Binder's cache, on Docker: a named volume at the machine's cache folder, which mise, npm, Go, pip and the rest use.
   const cache = engine === 'docker' && launch.cache ? ['--volume', `${cacheVolume(launch.cache)}:/home/agent/.cache`] : []
-  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...cache, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`, ...(runtime ? ['--runtime', runtime] : [])] : []), launch.image]
+  // Linux Docker names this machine to its containers only when asked: for a hub reached through the relay here.
+  const gateway = engine === 'docker' && hostGateway ? ['--add-host', 'host.docker.internal:host-gateway'] : []
+  return ['run', '--rm', '--name', containerName(launch.id), '--cpus', String(launch.cpus), '--memory', memory, '--env-file', envFile, ...cache, ...gateway, ...(engine === 'docker' ? ['--label', `binders.run=${launch.id}`, ...(runtime ? ['--runtime', runtime] : [])] : []), launch.image]
 }
 
 /** The runs this host has going: each container's engine process, followed to its end. */
@@ -119,14 +121,20 @@ export class HostRuns {
   private changed: () => void
   private spawnImpl: typeof spawn
   private run: Run
+  private hub?: { url: string; gateway?: boolean }
 
-  constructor(options: { engine: Engine; runtime?: string; log: (line: string) => void; changed: () => void; spawn?: typeof spawn; run?: Run }) {
+  /**
+   * `hub`, for a machine the hub reaches (binders host --listen): the address its runs' containers reach the hub at,
+   * the relay's proxy here, in place of the one the hub gives, and whether Docker is to name this machine to them.
+   */
+  constructor(options: { engine: Engine; runtime?: string; log: (line: string) => void; changed: () => void; spawn?: typeof spawn; run?: Run; hub?: { url: string; gateway?: boolean } }) {
     this.engine = options.engine
     this.runtime = options.runtime
     this.log = options.log
     this.changed = options.changed
     this.spawnImpl = options.spawn ?? spawn
     this.run = options.run ?? runCommand
+    this.hub = options.hub
   }
 
   /** The runs going now, by id. */
@@ -156,8 +164,9 @@ export class HostRuns {
     if (!/^[\w./:@-]+$/.test(launch.image)) throw new Error('That isn’t an image’s name.')
     const dir = await mkdtemp(join(tmpdir(), 'binders-run-'))
     const envFile = join(dir, 'env')
-    await writeFile(envFile, Object.entries(launch.env).filter(([name]) => /^[A-Z][A-Z0-9_]*$/.test(name)).map(([name, value]) => `${name}=${value.replace(/[\r\n]/g, '')}`).join('\n') + '\n', { mode: 0o600 })
-    const child = this.spawnImpl(this.engine, runArgs(this.engine, launch, envFile, this.runtime), { stdio: ['ignore', 'pipe', 'pipe'] })
+    const env = this.hub ? { ...launch.env, BINDERS_URL: this.hub.url } : launch.env
+    await writeFile(envFile, Object.entries(env).filter(([name]) => /^[A-Z][A-Z0-9_]*$/.test(name)).map(([name, value]) => `${name}=${value.replace(/[\r\n]/g, '')}`).join('\n') + '\n', { mode: 0o600 })
+    const child = this.spawnImpl(this.engine, runArgs(this.engine, launch, envFile, this.runtime, this.hub?.gateway), { stdio: ['ignore', 'pipe', 'pipe'] })
     this.running.set(launch.id, child)
     const label = `[${launch.id}]`
     child.stdout?.on('data', (chunk: Buffer) => process.stdout.write(`${label} ${chunk.toString('utf8')}`))

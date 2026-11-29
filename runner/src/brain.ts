@@ -1,4 +1,5 @@
 import { dockerRoom, engineHere, HostRuns, roomHere, runtimeHere, type Engine, type HostLaunch, type Hosting, type Run } from './hosting.ts'
+import { listenForHub } from './listen.ts'
 import type { spawn as spawnProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -658,9 +659,28 @@ async function replaceWith(hub: string, version: string, file: string, log: (lin
   }
 }
 
-export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string; runs?: { most?: number; engine?: Engine; runtime?: string | null; spawn?: typeof spawnProcess; run?: Run } }) {
+export async function serve(options: { hub: string; token: string; name?: string; extra?: string[]; log?: (line: string) => void; signal?: AbortSignal; lookEveryMs?: number; host?: string; only?: boolean; selfUpdate?: string; runs?: { most?: number; engine?: Engine; runtime?: string | null; spawn?: typeof spawnProcess; run?: Run }; listen?: { port: number; on?: string[]; key: string; saveToken?: (token: string) => Promise<void> | void } }) {
   const log = options.log ?? ((line: string) => console.log(`${new Date().toISOString()} ${line}`))
-  const url = `${options.hub.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/brain/machine`
+  // A machine the hub dials (binders host --listen): the hub is the relay's proxy here, once the hub has opened its
+  // channel to this machine (listen.ts); its runs' containers reach it there too.
+  const engine = options.runs ? options.runs.engine ?? await engineHere() : undefined
+  const listening = options.listen ? await listenForHub({ port: options.listen.port, on: options.listen.on, key: options.listen.key, engine, run: options.runs?.run, log }) : undefined
+  options.signal?.addEventListener('abort', () => listening?.close(), { once: true })
+  const hub = listening?.hub ?? options.hub
+  let token = options.token
+  // Its line from Settings → Brain, kept until the hub reaches it: it joins through the relay, and keeps its own token.
+  while (listening && token.startsWith('bnj_') && !options.signal?.aborted) {
+    try {
+      const joined = await joinMachine(hub, token, options.host ?? hostname())
+      token = joined.token
+      await options.listen?.saveToken?.(token)
+      log(`Joined the hub as ${joined.name}.`)
+    } catch (error) {
+      log(`Not joined yet: ${(error as Error).message}`)
+      await sleep(10_000)
+    }
+  }
+  const url = `${hub.replace(/\/+$/, '').replace(/^http/, 'ws')}/api/brain/machine`
   let servers = await detect(options.extra, options.only)
   let failures = 0
   // The engines the models here need, installed ahead, so a first request doesn't wait for an install; what this daemon
@@ -677,13 +697,12 @@ export async function serve(options: { hub: string; token: string; name?: string
   let hosting: Hosting | undefined
   let hostRuns: HostRuns | undefined
   if (options.runs) {
-    const engine = options.runs.engine ?? await engineHere()
     if (!engine) log('Hosting cloud runs needs a container engine: Docker, or on a Mac Apple’s container tool (container system start). Serving models only, for now.')
     else {
       // The strongest isolation Docker has here: a Firecracker microVM per run (Kata Containers on KVM), or gVisor.
       const runtime = options.runs.runtime === null ? undefined : options.runs.runtime ?? await runtimeHere(engine)
       hosting = roomHere(engine, options.runs.most, runtime, engine === 'docker' ? await dockerRoom(options.runs.run) : undefined)
-      const runs = new HostRuns({ engine, runtime, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}) })
+      const runs = new HostRuns({ engine, runtime, log, changed: () => { if (live?.readyState === WebSocket.OPEN) live.send(JSON.stringify({ type: 'runs', runs: runs.ids() })) }, ...(options.runs.spawn ? { spawn: options.runs.spawn } : {}), ...(options.runs.run ? { run: options.runs.run } : {}), ...(listening?.containers ? { hub: listening.containers } : {}) })
       hostRuns = runs
       await runs.sweep()
       log(`Hosting cloud runs with ${engine === 'container' ? 'Apple’s container tool, a lightweight VM each' : `Docker${runtime ? ` on ${runtime}` : ''}`}: up to ${hosting.most} at once.`)
@@ -711,7 +730,7 @@ export async function serve(options: { hub: string; token: string; name?: string
           const disk = options.only ? { models: [], looked: [] } : await lookOnDisk()
           // Each model with what serves it here, or why nothing does.
           const noted = disk.models.map((m) => ({ ...m, ...(notesNow.find((n) => n.name === m.name) ?? {}) }))
-          socket.send(JSON.stringify({ type: 'hello', token: options.token, name: options.name ?? hostname(), host: options.host ?? hostname(), version: runnerVersion, platform: `${process.platform} ${process.arch}`, servers, facts: facts(), onDisk: noted, looked: disk.looked, runtimes: options.only ? [] : runtimes(), running: runningNow(), ...(hosting && hostRuns ? { hosting, runs: hostRuns.ids() } : {}) }))
+          socket.send(JSON.stringify({ type: 'hello', token, name: options.name ?? hostname(), host: options.host ?? hostname(), version: runnerVersion, platform: `${process.platform} ${process.arch}`, servers, facts: facts(), onDisk: noted, looked: disk.looked, runtimes: options.only ? [] : runtimes(), running: runningNow(), ...(hosting && hostRuns ? { hosting, runs: hostRuns.ids() } : {}) }))
         })()
         const lookAgain = async () => {
           const now = await detect(options.extra, options.only)
@@ -734,7 +753,7 @@ export async function serve(options: { hub: string; token: string; name?: string
           failures = 0
           log(`Linked to the hub as ${String(message.name ?? 'a machine')}.`)
           // The hub hands out a newer daemon: this one takes its place, and the service starts it again on it.
-          if (typeof message.latest === 'string' && options.selfUpdate && newer(message.latest, runnerVersion) && (await replaceWith(options.hub, message.latest, options.selfUpdate, log))) {
+          if (typeof message.latest === 'string' && options.selfUpdate && newer(message.latest, runnerVersion) && (await replaceWith(hub, message.latest, options.selfUpdate, log))) {
             log(`Updated to ${message.latest}: starting again on it.`)
             socket.close(1000)
             process.exit(0)
@@ -803,7 +822,11 @@ export async function serve(options: { hub: string; token: string; name?: string
   }
 }
 
-/** binders-runner brain --hub URL --token-file FILE [--name NAME] [--serve URL,URL]: the daemon, in the foreground. */
+/**
+ * binders-runner brain --hub URL --token-file FILE [--name NAME] [--serve URL,URL] [--host [--most N]]
+ *   [--listen PORT [--on ADDR,ADDR] --key-file FILE]: the daemon, in the foreground. With --listen the hub dials it, and
+ *   its token file may hold the line it was added with (bnj_) until it has joined through the relay.
+ */
 export async function brainCommand(argv: string[]): Promise<number> {
   const value = (flag: string) => {
     const at = argv.indexOf(flag)
@@ -812,8 +835,15 @@ export async function brainCommand(argv: string[]): Promise<number> {
   const hub = value('--hub') ?? process.env.BINDERS_URL
   const file = value('--token-file')
   const token = file ? readFileSync(file, 'utf8').trim() : process.env.BINDERS_TOKEN
-  if (!hub || !token?.startsWith('bnw_')) {
+  const port = Number(value('--listen'))
+  const keyFile = value('--key-file')
+  const listening = Number.isInteger(port) && port > 0 && port < 65536
+  if (!hub || !(token?.startsWith('bnw_') || (listening && token?.startsWith('bnj_')))) {
     console.error('binders-runner brain needs --hub and the machine’s token (--token-file, or BINDERS_TOKEN=bnw_…).')
+    return 1
+  }
+  if (argv.includes('--listen') && (!listening || !keyFile)) {
+    console.error('binders-runner brain --listen needs a port and the relay’s key (--key-file).')
     return 1
   }
   if (typeof WebSocket === 'undefined') {
@@ -825,6 +855,13 @@ export async function brainCommand(argv: string[]): Promise<number> {
   const self = import.meta.url.endsWith('.mjs') ? fileURLToPath(import.meta.url) : undefined
   // binders host: it hosts cloud runs too, up to --most at once.
   const runs = argv.includes('--host') ? { most: Number(value('--most')) || undefined } : undefined
-  await serve({ hub, token, name: value('--name'), extra, ...(self ? { selfUpdate: self } : {}), ...(runs ? { runs } : {}) })
+  const listen = listening && keyFile ? {
+    port,
+    key: readFileSync(keyFile, 'utf8').trim(),
+    ...(value('--on') ? { on: value('--on')!.split(',').map((a) => a.trim()).filter(Boolean) } : {}),
+    // Joined through the relay: its own token takes the line's place in its file.
+    ...(file ? { saveToken: (joined: string) => writeFile(file, joined, { mode: 0o600 }) } : {}),
+  } : undefined
+  await serve({ hub, token: token!, name: value('--name'), extra, ...(self ? { selfUpdate: self } : {}), ...(runs ? { runs } : {}), ...(listen ? { listen } : {}) })
   return 0
 }

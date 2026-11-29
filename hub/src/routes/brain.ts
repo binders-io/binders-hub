@@ -8,6 +8,8 @@ import { personalId, readerWords } from '../spaces.ts'
 import { ask, search, type AskPlace, type AskResult } from '../brain/brain.ts'
 import { carryOut, takeProposal } from '../brain/board.ts'
 import type { BrainSettings } from '../brain/settings.ts'
+import { gzipSync } from 'node:zlib'
+import { installer } from './machines.ts'
 import { candidates, gateways, isGateway, jobs, offers } from '../brain/autoPick.ts'
 import { runnerVersion } from '../../../shared/agents.ts'
 import { viewBinders } from '../../../shared/view.ts'
@@ -26,7 +28,7 @@ const askLimit = { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }
 const searchLimit = { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } }
 
 export async function brainRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, brainSettings, brainMachines, sp, login, isAdmin, act, bodyOf, webUrl, param, options } = context
+  const { spaces, auth, brainSettings, brainMachines, dialed, sp, login, isAdmin, act, bodyOf, webUrl, param, options } = context
 
   // Your machines serving the brain's models: an admin's to add and remove, with the line that sets the daemon up on one.
   const admin = (request: Parameters<typeof login>[0], what: string) => {
@@ -66,10 +68,30 @@ export async function brainRoutes(app: FastifyInstance, context: Context) {
     brainSettings?.refresh()
     return { machine, token, install: installLine(token) }
   }))
-  // The command for adding machines: one line, run on as many as you like for a day. Each joins on its own.
+  // The command for adding machines: one line, run on as many as you like for a day. Each joins on its own. And the line
+  // for a machine the hub dials, which can't reach the hub: the installer in the line itself, the runner from Binders'
+  // own release, and the machine listening for the hub (binders host --listen), whose pairing line comes back here.
+  const runnerDownload = process.env.BINDERS_RUNNER_DOWNLOAD ?? 'https://github.com/binders-io/binders-hub/releases/latest/download/binders-runner.mjs'
+  const listenLine = (token: string) => `echo ${gzipSync(installer(options.publicUrl, runnerDownload), { level: 9 }).toString('base64')} | base64 -d | gunzip | sh -s -- host --listen 4410 --token ${token}`
   app.post('/api/brain/machines/command', act(async (request) => {
     const { token, expiresAt } = await admin(request, 'add machines').joinToken(login(request))
-    return { install: installLine(token), expiresAt }
+    return { install: installLine(token), listen: listenLine(token), expiresAt }
+  }))
+  // Machines of yours the hub dials (brain/dialed.ts): their pairing lines kept, and whether each is reached now.
+  const dialing = (request: Parameters<typeof login>[0], what: string) => {
+    admin(request, what)
+    if (!dialed) throw new Refused('This hub dials no machines.')
+    return dialed
+  }
+  app.get('/api/brain/dialed', act(async (request) => ({ machines: dialing(request, 'see the machines it dials').views() })))
+  app.post('/api/brain/dialed', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, bodyLimit: 16 * 1024 }, act(async (request) => {
+    const line = (request.body as { line?: unknown } | undefined)?.line
+    if (typeof line !== 'string' || !line.trim()) throw new Refused('Paste the line binders host --listen gave you.')
+    return { machine: await dialing(request, 'dial a machine').add(login(request), line) }
+  }))
+  app.delete('/api/brain/dialed/:id', act(async (request) => {
+    await dialing(request, 'stop dialing a machine').remove(param(request, 'id'))
+    return { ok: true }
   }))
   // A machine running that command: it joins under its host's name, with a token of its own (binders add asks).
   app.post('/api/brain/machines/join', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {

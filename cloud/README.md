@@ -29,8 +29,11 @@ A machine asks the hub for its job, its models and its tools' MCP as it works. E
 Through the relay the machine's runner, tools and links call a proxy on the machine as their hub, and the hub answers
 each request as if it had come to it directly: a WebSocket to the machine on AWS and Cloudflare, plain POSTs on Azure,
 whose session pools aren't said to pass WebSockets. Each run's channel has a key of its own, and the hub counts each
-run apart. Container Apps Jobs on a network that reaches the hub privately, and `binders host --listen` for a machine of
-yours that the hub dials, are next.
+run apart. A machine of yours works the same way: `binders host --listen 4410` (Settings → Cloud runs → A machine of
+yours → The hub reaches it) listens for the hub on that port, gives a line to paste back on the page (where it is, and
+the key only the hub may open its channel with), and joins, links and hosts runs through the hub's channel to it. Its
+line fetches the runner from Binders' own release, as it can't reach the hub for it, and the hub keeps it current from
+then on. Container Apps Jobs on a network that reaches the hub privately are next.
 
 The AWS and Cloudflare setups are written from each cloud's documentation and haven't yet been run against a live
 account. Azure's has run against stand-ins of its CLI in the tests.

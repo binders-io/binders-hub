@@ -156,4 +156,34 @@ describe('Settings → Cloud runs', () => {
     expect(await screen.findByText('curl -fsSL https://hub.example/install | sh -s -- host --token bnj_abc')).toBeTruthy()
     expect(screen.getByText(/Waiting for it to link/)).toBeTruthy()
   })
+
+  it('has the hub dial a machine of yours that can’t reach it: the line, then its pairing line pasted back', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const posted: unknown[] = []
+    let dialed: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/cloud/clouds') return json({ clouds: [], backends: [] })
+      if (url === '/api/brain/dialed' && init?.method === 'POST') {
+        posted.push(JSON.parse(String(init.body)))
+        dialed = [{ id: 'd1', name: 'Studio', addresses: ['100.64.0.7'], port: 4410, open: false }]
+        return json({ machine: dialed[0] })
+      }
+      if (url === '/api/brain/dialed') return json({ machines: dialed })
+      if (url === '/api/brain/machines/command') return json({ install: 'curl -fsSL https://hub.example/install | sh -s -- add --token bnj_abc', listen: 'echo H4sI | base64 -d | gunzip | sh -s -- host --listen 4410 --token bnj_abc' })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    fireEvent.click(await screen.findByRole('radio', { name: /A machine of yours/ }))
+    fireEvent.click(await screen.findByRole('radio', { name: /The hub reaches it/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make the line' }))
+    expect(await screen.findByText('echo H4sI | base64 -d | gunzip | sh -s -- host --listen 4410 --token bnj_abc')).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('binders-host:…'), { target: { value: 'binders-host:eyJ2IjoxfQ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Dial it' }))
+    await waitFor(() => expect(posted).toEqual([{ line: 'binders-host:eyJ2IjoxfQ' }]))
+    expect(await screen.findByText(/Dialing it/)).toBeTruthy()
+    expect(await screen.findByText('The hub dials it at 100.64.0.7, port 4410', {}, { timeout: 4000 })).toBeTruthy()
+  })
 })
