@@ -2038,7 +2038,9 @@ if (mode === 'permission-unanswered') {
     return [...inside(runner).sessions.values()].find((s) => s.info.run)!
   }
 
-  it('opens, reads, types to and waits on terminals of its own, kept to its work, ending with its card', async () => {
+  // Its terminals are real processes in holders: on the hub server's two processors, under the whole suite, setting them
+  // up and seeing them end takes longer than the suite's minute a test.
+  it('opens, reads, types to and waits on terminals of its own, kept to its work, ending with its card', { timeout: 180_000 }, async () => {
     const set = await setUpAgent('terminals')
     const runner = set.newRunner()
     await runner.start(true)

@@ -88,29 +88,32 @@ describe('Cloudflare Containers', () => {
 })
 
 describe('AWS Lambda MicroVMs', () => {
-  it('run a MicroVM for each run, reach it with a proxy token, and end it', async () => {
-    const asked: string[][] = []
-    const aws = async (args: string[]) => {
-      asked.push(args)
-      if (args[1] === 'run-microvm') return { microvmId: 'microvm-1', state: 'RUNNING', endpoint: 'mv1.lambda-microvm.eu-west-1.on.aws' }
-      if (args[1] === 'create-microvm-auth-token') return { authToken: { 'X-aws-proxy-auth': 'jwe-token' } }
+  it('run a MicroVM for each run through AWS’s SDK, reach it with a proxy token, and end it', async () => {
+    const sent: { name: string; input: Record<string, unknown> }[] = []
+    const send = async (command: { constructor: { name: string }; input: unknown }) => {
+      sent.push({ name: command.constructor.name, input: command.input as Record<string, unknown> })
+      if (command.constructor.name === 'RunMicrovmCommand') return { microvmId: 'microvm-1', state: 'RUNNING', endpoint: 'mv1.lambda-microvm.eu-west-1.on.aws' }
+      if (command.constructor.name === 'CreateMicrovmAuthTokenCommand') return { authToken: { 'X-aws-proxy-auth': 'jwe-token' } }
       return {}
     }
     const cloud = standIn((s) => (s.url.includes('/status') ? { body: { state: 'ended', code: 0 } } : { status: 202, body: {} }))
-    const microvms = new LambdaMicroVMs({ region: 'eu-west-1', image: 'arn:aws:lambda:eu-west-1:1:microvm-image:binders', role: 'arn:aws:iam::1:role/run', connector: 'arn:conn', aws, fetch: cloud.impl })
+    const microvms = new LambdaMicroVMs({ region: 'eu-west-1', image: 'arn:aws:lambda:eu-west-1:1:microvm-image:binders', role: 'arn:aws:iam::1:role/run', connector: 'arn:conn', send: send as never, fetch: cloud.impl })
     const { ref } = await microvms.start(launch)
     assert.deepEqual(JSON.parse(ref), { id: 'microvm-1', endpoint: 'mv1.lambda-microvm.eu-west-1.on.aws' })
-    const run = asked[0]
-    assert.deepEqual(run.slice(0, 2), ['lambda-microvms', 'run-microvm'])
-    assert.equal(run[run.indexOf('--image-identifier') + 1], 'arn:aws:lambda:eu-west-1:1:microvm-image:binders')
-    assert.deepEqual(JSON.parse(run[run.indexOf('--idle-policy') + 1]), { maxIdleDurationSeconds: 4200, autoResumeEnabled: false })
-    assert.deepEqual(JSON.parse(run[run.indexOf('--egress-network-connectors') + 1]), ['arn:conn'])
-    assert.equal(cloud.seen[0].url, 'https://mv1.lambda-microvm.eu-west-1.on.aws:8080/start')
+    assert.equal(sent[0].name, 'RunMicrovmCommand')
+    assert.equal(sent[0].input.imageIdentifier, 'arn:aws:lambda:eu-west-1:1:microvm-image:binders')
+    assert.equal(sent[0].input.executionRoleArn, 'arn:aws:iam::1:role/run')
+    assert.deepEqual((sent[0].input.idlePolicy as { maxIdleDurationSeconds: number }).maxIdleDurationSeconds, 4200)
+    assert.deepEqual(sent[0].input.egressNetworkConnectors, ['arn:conn'])
+    assert.deepEqual(sent[1].input, { microvmIdentifier: 'microvm-1', expirationInMinutes: 60, allowedPorts: [{ port: 8080 }] })
+    assert.equal(cloud.seen[0].url, 'https://mv1.lambda-microvm.eu-west-1.on.aws/start', 'port 8080 is the proxy’s own: no port in the address')
     assert.equal(cloud.seen[0].headers['X-aws-proxy-auth'], 'jwe-token')
+    assert.equal(cloud.seen[0].headers['X-aws-proxy-port'], undefined)
     assert.equal(await microvms.alive(ref), false, 'its run ended')
     await microvms.stop(ref)
-    assert.deepEqual(asked.at(-1), ['lambda-microvms', 'terminate-microvm', '--microvm-identifier', 'microvm-1'])
-    assert.equal(asked.filter((a) => a[1] === 'create-microvm-auth-token').length, 1, 'its proxy token kept while it lasts')
+    assert.deepEqual(sent.at(-1), { name: 'TerminateMicrovmCommand', input: { microvmIdentifier: 'microvm-1' } })
+    assert.equal(sent.filter((c) => c.name === 'CreateMicrovmAuthTokenCommand').length, 1, 'its proxy token kept while it lasts')
+    assert.equal(await microvms.check(), undefined)
   })
 })
 

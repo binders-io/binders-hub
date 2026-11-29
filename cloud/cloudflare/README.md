@@ -1,21 +1,20 @@
 # Cloud runs on Cloudflare Containers
 
-Each run is a container instance of binders-machine behind a Worker of yours: the hub reaches it through the Worker,
-with a secret both hold, by the run's id. Containers need a Workers Paid plan. An instance is `standard-4` (4 vCPUs,
-12 GiB) unless you change `instance_type` in `wrangler.jsonc`.
+Connect it in **Settings → Cloud runs → Cloudflare**: click **Create the token** (Cloudflare's page opens with
+Workers scripts and Containers to edit and the account to read ticked; if Containers isn't, tick it), create it, and
+paste it. The hub, with that token (`hub/src/cloud/cloudflare.ts`):
 
-```sh
-cd cloud/cloudflare
-npm install
-npx wrangler secret put BINDERS_SECRET     # a long random secret; the same goes on the hub
-npx wrangler deploy
-```
+1. copies binders-machine (linux/amd64) from GHCR into your account's Cloudflare registry, which is where Containers
+   take their images from, with no Docker;
+2. uploads its Worker, with a secret it makes and alone holds;
+3. makes the Worker's container application (`standard-4`: 4 vCPUs, 12 GiB), pinned to the image's digest;
+4. turns on its workers.dev address, and connects.
 
-Then, on the hub:
+Containers need a Workers Paid plan. This setup is written from Cloudflare's API reference and hasn't yet been run
+against a live account.
 
-```sh
-BINDERS_CLOUD_CLOUDFLARE_URL=https://binders-machines.<your-subdomain>.workers.dev
-BINDERS_CLOUD_CLOUDFLARE_SECRET=<the same secret>
-```
+## By hand
 
-Cloudflare builds the image for linux/amd64 from `Dockerfile` here, which starts from binders-machine.
+The files here are the same Worker for wrangler, with the `@cloudflare/containers` package: `npm install`,
+`npx wrangler secret put BINDERS_SECRET`, `npx wrangler deploy`, then set `BINDERS_CLOUD_CLOUDFLARE_URL` and
+`BINDERS_CLOUD_CLOUDFLARE_SECRET` on the hub.

@@ -72,31 +72,76 @@ describe('an agent in the cloud', () => {
 })
 
 describe('Settings → Cloud runs', () => {
-  it('lists where machines run, makes a host line, and adds a cloud', async () => {
+  it('connects Azure in one paste: a region, its Cloud Shell opened, the line on the clipboard, and its steps as they go', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const posted: unknown[] = []
+    let steps: { at: string; text: string }[] = []
+    let state = 'waiting'
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url === '/api/cloud/clouds') return json({ clouds: [], backends: state === 'done' ? [{ id: 'azure:azure-eastus2', kind: 'azure', label: 'Azure Container Apps sessions (Azure eastus2)', ready: true }] : [] })
+      if (url === '/api/cloud/regions') return json({ azure: [{ id: 'eastus2', name: 'East US 2' }, { id: 'westeurope', name: 'West Europe' }], aws: [{ id: 'eu-west-1', name: 'Europe (Ireland)' }], cloudflareToken: 'https://dash.cloudflare.com/profile/api-tokens?x' })
+      if (url === '/api/cloud/setup') {
+        posted.push(JSON.parse(String(init?.body)))
+        return json({ code: 'code-123456789012345678', command: 'curl -fsSL https://hub.example/cloud/setup/code-123456789012345678 | bash', open: 'https://shell.azure.com/bash' })
+      }
+      if (url === '/api/cloud/setup/code-123456789012345678') return json({ code: 'code-123456789012345678', kind: 'azure', state, steps })
+      return hub(url, init)
+    }))
+    const opened: string[] = []
+    vi.stubGlobal('open', (href: string) => { opened.push(href); return null })
+    const clipboard: string[] = []
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { clipboard.push(text) } }, configurable: true })
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    fireEvent.click(await screen.findByRole('radio', { name: /Azure/ }))
+    const region = await screen.findByLabelText('Region')
+    await waitFor(() => expect((region as HTMLSelectElement).value).toBe('eastus2'))
+    fireEvent.change(region, { target: { value: 'westeurope' } })
+    fireEvent.click(screen.getByRole('button', { name: /Open Azure Cloud Shell/ }))
+    expect(opened).toEqual(['https://shell.azure.com/bash'])
+    await waitFor(() => expect(posted).toEqual([{ kind: 'azure', region: 'westeurope' }]))
+    expect(await screen.findByText(/The line is on your clipboard: paste it in Azure Cloud Shell/)).toBeTruthy()
+    expect(clipboard).toEqual(['curl -fsSL https://hub.example/cloud/setup/code-123456789012345678 | bash'])
+    steps = [{ at: 'now', text: 'Making the session pool of binders-machine' }]
+    state = 'running'
+    expect(await screen.findByText('Making the session pool of binders-machine', {}, { timeout: 4000 })).toBeTruthy()
+    steps = [...steps, { at: 'now', text: 'Connected: Azure is ready for cloud runs' }]
+    state = 'done'
+    expect(await screen.findByText('Azure Container Apps sessions (Azure eastus2)', {}, { timeout: 4000 })).toBeTruthy()
+  })
+
+  it('connects Cloudflare from the token its page made, and makes a line for a machine of yours', async () => {
     standInHub(() => hubState({ agents: [] }), owner)
     const hub = globalThis.fetch
     const posted: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-      if (url === '/api/cloud/clouds' && (init?.method ?? 'GET') === 'GET') return json({ clouds: [], backends: [{ id: 'host:m1', kind: 'host', label: 'Studio (your machine)', ready: true }] })
-      if (url === '/api/cloud/clouds') {
-        posted.push(JSON.parse(String(init?.body)))
-        return json({ cloud: { id: 'cloudflare:edge' } })
+      if (url === '/api/cloud/clouds') return json({ clouds: [], backends: [] })
+      if (url === '/api/cloud/regions') return json({ azure: [], aws: [], cloudflareToken: 'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=x' })
+      if (url === '/api/cloud/cloudflare') {
+        const body = JSON.parse(String(init?.body)) as { account?: string }
+        posted.push(body)
+        return json(body.account ? { code: 'cf-code-1234567890123456' } : { accounts: [{ id: 'a1', name: 'Acme' }, { id: 'a2', name: 'Side' }] })
       }
+      if (url === '/api/cloud/setup/cf-code-1234567890123456') return json({ code: 'cf-code-1234567890123456', kind: 'cloudflare', state: 'running', steps: [{ at: 'now', text: 'Copying binders-machine into your Cloudflare registry' }] })
       if (url === '/api/brain/machines/command') return json({ install: 'curl -fsSL https://hub.example/install | sh -s -- add --token bnj_abc' })
       return hub(url, init)
     }))
     const { Clouds } = await import('../src/screens/settings/Clouds')
     await mount(<Clouds />)
-    expect(await screen.findByText('Studio (your machine)')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Make a line for a machine' }))
+    fireEvent.click(await screen.findByRole('radio', { name: /Cloudflare/ }))
+    expect((await screen.findByRole('link', { name: /Create the token/ })).getAttribute('href')).toBe('https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=x')
+    fireEvent.change(screen.getByLabelText(/Paste it/), { target: { value: 'cf-token-abcdefghijklmnopqrstuvwxyz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    fireEvent.change(await screen.findByLabelText('Which account'), { target: { value: 'a2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    expect(await screen.findByText('Copying binders-machine into your Cloudflare registry', {}, { timeout: 4000 })).toBeTruthy()
+    expect(posted).toEqual([{ token: 'cf-token-abcdefghijklmnopqrstuvwxyz' }, { token: 'cf-token-abcdefghijklmnopqrstuvwxyz', account: 'a2' }])
+    fireEvent.click(screen.getByRole('radio', { name: /A machine of yours/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make the line' }))
     expect(await screen.findByText('curl -fsSL https://hub.example/install | sh -s -- host --token bnj_abc')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a cloud' }))
-    fireEvent.click(screen.getByRole('radio', { name: 'Cloudflare' }))
-    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Edge' } })
-    fireEvent.change(screen.getByLabelText(/Your Worker’s address/), { target: { value: 'https://binders.example.workers.dev' } })
-    fireEvent.change(screen.getByLabelText(/Its secret/), { target: { value: 'the-right-secret-123' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add it' }))
-    await waitFor(() => expect(posted).toEqual([{ kind: 'cloudflare', identity: 'managed', name: 'Edge', endpoint: 'https://binders.example.workers.dev', secret: 'the-right-secret-123' }]))
+    expect(screen.getByText(/Waiting for it to link/)).toBeTruthy()
   })
 })

@@ -27,11 +27,12 @@ import { GitHubPoller } from './poller.ts'
 import { Teller } from './tell.ts'
 import { OptionsStore, optionsFromEnv } from './options.ts'
 import { Sandboxes } from './sandbox.ts'
-import { Backends, CloudRuns } from './cloud/runs.ts'
+import { Backends, CloudRuns, defaultImage } from './cloud/runs.ts'
 import { LocalBackend } from './cloud/local.ts'
 import { syncHosts } from './cloud/host.ts'
 import { cloudsFrom } from './cloud/sessions.ts'
 import { CloudStore } from './cloud/store.ts'
+import { CloudSetups, azurePrincipal } from './cloud/setup.ts'
 import { log as hubLog } from './logger.ts'
 import { BrainSettingsStore } from './brain/settings.ts'
 import { BrainMachines } from './brain/machines.ts'
@@ -364,6 +365,9 @@ if (env.BINDERS_CLOUD_LOCAL === '1') cloudBackends.add(new LocalBackend({ root: 
 for (const cloud of cloudsFrom(env)) cloudBackends.add(cloud)
 // And those its admins set up in Settings → Cloud runs, kept with their secrets sealed.
 const cloudStore = await new CloudStore({ kv, sealer, backends: cloudBackends }).load()
+// Setting a cloud up in one paste, in its own shell; the hub's own Azure identity asked of once, for an Azure setup.
+let hubPrincipal: Promise<string | undefined> | undefined
+const cloudSetups = new CloudSetups({ kv, clouds: cloudStore, publicUrl, image: env.BINDERS_MACHINE_IMAGE ?? defaultImage, principal: () => (hubPrincipal ??= azurePrincipal()) })
 // Hosts of yours (binders host): a backend for each of the hub's machines that hosts runs, kept in step as they link and
 // go. One runs the jobs of the Binders a hub admin lent it to, or else of those its adder owns or admins.
 const keepHosts = () => syncHosts(cloudBackends, brainMachines, (binder, machine) => (machine.hostFor ? machine.hostFor.includes(binder) : spaces.mayManage(binder, machine.addedBy, false)))
@@ -378,7 +382,7 @@ const sandboxes = new Sandboxes({ url: env.BINDERS_SANDBOX_URL, secret: env.BIND
 // Listening comes first and the Binders start after: with thousands of them that takes a while, and a server that
 // watches /health must see a hub that's busy rather than one that's gone. Until they're up, /ready and every other
 // request say so (see server.ts).
-const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends, clouds: cloudStore }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
+const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends, clouds: cloudStore, setups: cloudSetups }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
 await app.listen({ port, host })
 console.log(`Binders hub listening on http://${host}:${port}; starting its Binders.`)
 

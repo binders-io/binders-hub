@@ -736,13 +736,25 @@ Built so far:
   computer's, so a run is never sized past what the engine can give it. Runner 0.22.0 carries it all, so runners and
   daemons update themselves to it.
 
-- **Clouds from Settings** (Settings → Cloud runs, the hub's admins; `hub/src/cloud/store.ts`): where machines run,
-  with each backend's state; a line that makes one of your machines a host (Settings → Brain's, with `binders host`);
-  and a cloud added in a form (Azure sessions as the hub's VM's identity or a service principal, a Cloudflare Worker
-  and its secret, an AWS MicroVM image and role). Each is checked as it's added (Azure: a token and the pool's list of
-  sessions; Cloudflare: the Worker takes the secret, asked with a run id that can't be one so no container starts;
-  AWS: the CLI reaches the image), kept in the hub's store with its secret sealed, a backend at once, and back with the
-  hub when it starts again.
+- **Connecting a cloud in one paste** (Settings → Cloud runs → Connect, the hub's admins; `hub/src/cloud/setup.ts`).
+  No cloud lets a self-hosted app sign a person in without registering an app of its own, but each cloud's own shell
+  is signed in already: the hub makes a one-time code (an hour, one setup) and a line, `curl -fsSL <hub>/cloud/setup/<code>
+  | bash`, which the page puts on the clipboard as it opens Azure Cloud Shell or AWS CloudShell in the region chosen.
+  The script (`hub/src/cloud/scripts/`) makes what the hub needs with the cloud's own CLI, says each step to the hub
+  (`POST /api/cloud/setup/<code>/report`, the code its proof), and gives the hub what it made, which the hub checks
+  and connects (`CloudStore`, waiting the minutes a new Azure role takes to arrive) while the page follows each step.
+  Azure: a resource group `binders-runs`, a workload-profiles environment with no log workspace, a session pool of
+  binders-machine that keeps nothing running, and the Session Executor role for the hub's own managed identity when it
+  has one (asked of Azure's instance metadata), else for a service principal made for it. AWS: a bucket with the
+  image's Dockerfile, the image's build and run roles, the MicroVM image, a network connector in the default VPC, and an
+  IAM user that can only run, reach and end those MicroVMs, whose key the hub keeps sealed and uses through AWS's SDK
+  (`@aws-sdk/client-lambda-microvms`). Cloudflare is the hub's alone: the token page opens with its permissions ticked,
+  the token is pasted once, and the hub copies binders-machine into the account's own registry over the registries'
+  HTTP API with no Docker (`hub/src/cloud/oci.ts`; Containers run only their own registry's images, pinned by digest),
+  uploads a Worker of its own with a secret it makes, makes the container application and turns on its address
+  (`hub/src/cloud/cloudflare.ts`). A machine of yours: the line that makes it a host, and the page saying when it links.
+  Each cloud is kept in the hub's store with its secret sealed, a backend at once, and back when the hub starts
+  again; one set up again takes the place of the one before.
 - **Templates**: an agent's cloud settings can say what each machine runs in its workspace before the job
   (`setup`, Before each job: `mise install && npm ci`), with its output said as it goes and a failure ending the run
   with why. On a Docker host each Binder has a cache volume (`binders-cache-<binder>`, at the machine's
@@ -751,8 +763,8 @@ Built so far:
 - **Codex through the hub**: a cloud run's Codex asks the agent's model through the hub's Responses API
   (`-c model_providers.binders…`, with the run's token from `BINDERS_MODEL_KEY`), as Claude Code and OpenCode do.
 
-Cloud runs are built. What's left is proving AWS Lambda MicroVMs against a live account, and Cloudflare and Azure
-against yours.
+Cloud runs are built. What's left is running the AWS and Cloudflare setups against live accounts, and Azure's against
+a real subscription (its script has run against stand-ins of `az`).
 
 ## Binders' own agent, for work that needs code (built)
 

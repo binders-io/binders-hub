@@ -48,7 +48,9 @@ export function backendOf(config: CloudConfig, secret: string | undefined, fetch
     return withId(new AzureSessions({ endpoint: config.endpoint!, auth, name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
   }
   if (config.kind === 'cloudflare') return withId(new CloudflareContainers({ url: config.endpoint!, secret: secret ?? '', name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
-  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
+  // Its keys, sealed as one: the IAM user its setup made for the hub.
+  const keys = secret ? (JSON.parse(secret) as { accessKeyId: string; secretAccessKey: string }) : undefined
+  return withId(new LambdaMicroVMs({ region: config.region!, image: config.image!, version: config.version, role: config.role!, connector: config.connector, port: config.port, name: config.name, ...(keys ? { credentials: keys } : {}), ...(fetchImpl ? { fetch: fetchImpl } : {}) }), config.id)
 }
 
 /** The backend under the id the store gave it, whatever the cloud would call itself. */
@@ -98,7 +100,11 @@ export function cloudFrom(input: Record<string, unknown>, by: string): { config:
   const region = text(input.region, 30)
   if (!region || !/^[a-z]{2}(-[a-z]+)+-\d$/.test(region)) throw new Refused('Give the AWS region its MicroVMs run in, such as eu-west-1.')
   const port = Number(input.port)
+  const accessKeyId = text(input.accessKeyId, 128)
+  const secretAccessKey = text(input.secretAccessKey, 256)
+  if (!!accessKeyId !== !!secretAccessKey || (accessKeyId && !/^A[KS]IA[A-Z0-9]{12,}$/.test(accessKeyId))) throw new Refused('Give the hub’s AWS keys whole: an access key id and its secret.')
   return {
+    ...(accessKeyId ? { secret: JSON.stringify({ accessKeyId, secretAccessKey }) } : {}),
     config: {
       ...base, region, image: arn(input.image, 'the MicroVM image'), role: arn(input.role, 'the role its MicroVMs run as'),
       ...(arn(input.connector, 'its network connector', true) ? { connector: arn(input.connector, 'its network connector', true) } : {}),
@@ -141,17 +147,26 @@ export class CloudStore {
   }
 
   list(): CloudView[] {
-    return this.clouds.map((c) => ({ ...c, ready: this.backends.get(c.id)?.ready() ?? false, hasSecret: c.identity !== 'managed' && c.kind !== 'aws' }))
+    return this.clouds.map((c) => ({ ...c, ready: this.backends.get(c.id)?.ready() ?? false, hasSecret: c.identity !== 'managed' }))
   }
 
-  /** A cloud added: checked that the hub reaches it with what it was given, kept, and a backend at once. */
-  async add(by: string, input: Record<string, unknown>) {
+  /**
+   * A cloud added: checked that the hub reaches it with what it was given, kept, and a backend at once. With replace,
+   * one of the same name (a setup run again) gives way to it, once the new one answers.
+   */
+  async add(by: string, input: Record<string, unknown>, options: { replace?: boolean } = {}) {
     const { config, secret } = cloudFrom(input, by)
-    if (this.clouds.some((c) => c.id === config.id) || this.backends.get(config.id)) throw new Refused(`There’s a ${config.name} already: give this one another name, or remove that one first.`)
+    const there = this.clouds.some((c) => c.id === config.id) || !!this.backends.get(config.id)
+    if (there && !options.replace) throw new Refused(`There’s a ${config.name} already: give this one another name, or remove that one first.`)
     const backend = backendOf(config, secret, this.fetchImpl)
     const wrong = await (backend as RunBackend & { check?: () => Promise<string | undefined> }).check?.()
     if (wrong) throw new Refused(wrong)
+    if (there) {
+      this.clouds = this.clouds.filter((c) => c.id !== config.id)
+      this.backends.remove(config.id)
+    }
     if (secret) await this.kv.set(secretKey(config.id), this.sealer.seal(secret))
+    else await this.kv.del(secretKey(config.id))
     this.clouds.push(config)
     await this.kv.set(listKey, JSON.stringify(this.clouds))
     this.backends.add(backend)

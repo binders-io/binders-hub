@@ -1,3 +1,4 @@
+import type { CloudSetups } from './cloud/setup.ts'
 import type { CloudStore } from './cloud/store.ts'
 import type { Backends } from './cloud/runs.ts'
 import Fastify, { LogController, type FastifyBaseLogger } from 'fastify'
@@ -78,7 +79,7 @@ declare module 'fastify' {
  * the one a request names with x-binders-space, or the first the person may open. Who may open which is the
  * Binder's members; the hub's admins make Binders and look after those that have no owner.
  */
-export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends; clouds?: CloudStore }, options: ServerOptions) {
+export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: OptionsStore; brain?: BrainSettingsStore; machines?: BrainMachines; sandboxes?: Sandboxes; backends?: Backends; clouds?: CloudStore; setups?: CloudSetups }, options: ServerOptions) {
   const context = makeContext(spaces, deps, options)
   const { auth, isAdmin, secure, signInSpace } = context
   // A Binder with no owner is looked after by the hub's admins: the Binders' roles ask who they are.
@@ -152,6 +153,8 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
     if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end', '/api/cloud/run/session'].includes(request.url.split('?')[0])) return
     // Its agent tool asking for a step of its model through the hub, with the run's token as its key.
     if (request.url.startsWith('/api/cloud/model/')) return
+    // A cloud's setup script, in its own shell, saying how it's going: its one-time code is the proof.
+    if (/^\/api\/cloud\/setup\/[\w-]+\/report$/.test(request.url.split('?')[0]!)) return
     // An app's person token. A browser only sends this header when a page sets it, and no other site's page may (no
     // CORS here), so it needs no x-binders header.
     const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? '')?.[1]

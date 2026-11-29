@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { CreateMicrovmAuthTokenCommand, GetMicrovmImageCommand, LambdaMicrovmsClient, RunMicrovmCommand, TerminateMicrovmCommand } from '@aws-sdk/client-lambda-microvms'
 import { log } from '../logger.ts'
 import type { RunBackend, RunLaunch } from './runs.ts'
 
@@ -187,64 +187,59 @@ export class CloudflareContainers extends SessionBackend {
 
 // AWS Lambda MicroVMs ------------------------------------------------------------------------------------------------
 
-type Aws = (args: string[]) => Promise<unknown>
-
-/** The AWS CLI on the hub's machine, with whatever credentials it has there: its JSON answer, or why not. */
-const awsCli = (region: string): Aws => (args) => new Promise((done, fail) => {
-  execFile('aws', [...args, '--region', region, '--output', 'json'], { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-    if (error) return fail(new Error((stderr || error.message).trim().slice(0, 400)))
-    try {
-      done(stdout.trim() ? JSON.parse(stdout) : {})
-    } catch {
-      fail(new Error('The AWS CLI didn’t answer in JSON.'))
-    }
-  })
-})
+/** How the backend reaches AWS: the SDK's send, so a test stands in for it. */
+export type AwsSend = (command: RunMicrovmCommand | TerminateMicrovmCommand | CreateMicrovmAuthTokenCommand | GetMicrovmImageCommand) => Promise<unknown>
 
 /**
- * A MicroVM for each run, from a MicroVM image of binders-machine (cloud/aws), through the AWS CLI on the hub's machine
- * (2.35.10 or newer, with credentials that may run, reach and end MicroVMs). Each request to its session server carries
- * a short-lived proxy token, asked for as it's needed. Its ref keeps its id and its endpoint, so a hub that restarts can
- * still reach it.
+ * A MicroVM for each run, from a MicroVM image of binders-machine (its setup made it, cloud/aws), through AWS's own SDK
+ * with the keys its setup made for the hub (or, set by the hub's environment, whatever credentials its machine has).
+ * Each request to its session server carries a short-lived proxy token, asked for as it's needed, and names the port
+ * when it isn't 8080. Its ref keeps its id and its endpoint, so a hub that restarts can still reach it.
  */
 export class LambdaMicroVMs extends SessionBackend {
   readonly kind = 'aws' as const
   readonly id: string
   readonly label: string
   private image: string
-  private version: string
+  private version?: string
   private role: string
   private connector?: string
   private port: number
-  private aws: Aws
+  private send: AwsSend
   private tokens = new Map<string, { value: string; until: number }>()
 
-  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; aws?: Aws; fetch?: typeof fetch }) {
+  constructor(options: { name?: string; region: string; image: string; version?: string; role: string; connector?: string; port?: number; credentials?: { accessKeyId: string; secretAccessKey: string }; send?: AwsSend; fetch?: typeof fetch }) {
     super(options.fetch)
     this.image = options.image
-    this.version = options.version ?? '1.0'
+    this.version = options.version
     this.role = options.role
     this.connector = options.connector
     this.port = options.port ?? 8080
-    this.aws = options.aws ?? awsCli(options.region)
+    if (options.send) this.send = options.send
+    else {
+      const client = new LambdaMicrovmsClient({ region: options.region, ...(options.credentials ? { credentials: options.credentials } : {}) })
+      this.send = (command) => client.send(command as never)
+    }
     this.id = `aws:${options.name ?? options.region}`
     this.label = `AWS Lambda MicroVMs (${options.name ?? options.region})`
   }
 
-  /** Whether the hub's AWS CLI reaches the MicroVM image with the credentials it has. */
+  /** Whether the hub reaches the MicroVM image with the keys it has. */
   async check(): Promise<string | undefined> {
     try {
-      await this.aws(['lambda-microvms', 'get-microvm-image', '--image-identifier', this.image])
+      await this.send(new GetMicrovmImageCommand({ imageIdentifier: this.image }))
       return undefined
     } catch (error) {
-      return `The AWS CLI on the hub’s machine didn’t reach the MicroVM image: ${error instanceof Error ? error.message : String(error)}`
+      return `AWS didn’t let the hub reach the MicroVM image: ${error instanceof Error ? error.message : String(error)}`
     }
   }
 
   protected async make(launch: RunLaunch) {
-    const made = (await this.aws(['lambda-microvms', 'run-microvm', '--image-identifier', this.image, '--image-version', this.version, '--execution-role-arn', this.role,
-      '--idle-policy', JSON.stringify({ maxIdleDurationSeconds: Math.min(launch.minutes * 60, 8 * 3600), autoResumeEnabled: false }),
-      ...(this.connector ? ['--egress-network-connectors', JSON.stringify([this.connector])] : [])])) as { microvmId?: string; endpoint?: string }
+    const made = (await this.send(new RunMicrovmCommand({
+      imageIdentifier: this.image, ...(this.version ? { imageVersion: this.version } : {}), executionRoleArn: this.role,
+      idlePolicy: { maxIdleDurationSeconds: Math.min(launch.minutes * 60, 8 * 3600), suspendedDurationSeconds: undefined, autoResumeEnabled: false },
+      ...(this.connector ? { egressNetworkConnectors: [this.connector] } : {}),
+    }))) as { microvmId?: string; endpoint?: string }
     if (!made.microvmId || !made.endpoint) throw new Error('AWS didn’t say which MicroVM it started, or where.')
     return JSON.stringify({ id: made.microvmId, endpoint: made.endpoint })
   }
@@ -252,7 +247,7 @@ export class LambdaMicroVMs extends SessionBackend {
   private async proxyToken(id: string) {
     const kept = this.tokens.get(id)
     if (kept && kept.until > Date.now() + 60_000) return kept.value
-    const got = (await this.aws(['lambda-microvms', 'create-microvm-auth-token', '--microvm-id', id, '--expiration-in-minutes', '60', '--allowed-ports', JSON.stringify([{ port: this.port }])])) as { authToken?: Record<string, string> }
+    const got = (await this.send(new CreateMicrovmAuthTokenCommand({ microvmIdentifier: id, expirationInMinutes: 60, allowedPorts: [{ port: this.port }] }))) as { authToken?: Record<string, string> }
     const value = got.authToken?.['X-aws-proxy-auth']
     if (!value) throw new Error('AWS didn’t give the hub a token to reach the MicroVM.')
     this.tokens.set(id, { value, until: Date.now() + 55 * 60_000 })
@@ -261,15 +256,17 @@ export class LambdaMicroVMs extends SessionBackend {
 
   protected async way(ref: string): Promise<Way> {
     const { id, endpoint } = JSON.parse(ref) as { id: string; endpoint: string }
-    const base = `https://${endpoint}${this.port === 443 ? '' : `:${this.port}`}`
-    return { url: (path) => `${base}${path}`, headers: async () => ({ 'X-aws-proxy-auth': await this.proxyToken(id) }) }
+    return {
+      url: (path) => `https://${endpoint}${path}`,
+      headers: async () => ({ 'X-aws-proxy-auth': await this.proxyToken(id), ...(this.port === 8080 ? {} : { 'X-aws-proxy-port': String(this.port) }) }),
+    }
   }
 
   async stop(ref: string) {
     const { id } = JSON.parse(ref) as { id: string }
     this.tokens.delete(id)
-    await this.aws(['lambda-microvms', 'terminate-microvm', '--microvm-identifier', id]).catch((error: Error) => {
-      if (!/not ?found/i.test(error.message)) throw error
+    await this.send(new TerminateMicrovmCommand({ microvmIdentifier: id })).catch((error: Error) => {
+      if (error.name !== 'ResourceNotFoundException' && !/not ?found/i.test(error.message)) throw error
     })
   }
 }

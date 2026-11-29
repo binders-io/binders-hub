@@ -322,6 +322,8 @@ const notAPersonsRequest = [
   // A cloud run's machine says it's done, and asks its model, with its run's token: no person is signed in.
   'POST /api/cloud/run/end', 'PUT /api/cloud/run/session', 'POST /api/cloud/model/anthropic/v1/messages', 'POST /api/cloud/model/anthropic/v1/messages/count_tokens',
   'POST /api/cloud/model/openai/v1/chat/completions', 'POST /api/cloud/model/openai/v1/responses',
+  // A cloud's setup script, in its own shell, says how it's going with its one-time code.
+  'POST /api/cloud/setup/:code/report',
 ]
 /** Leaving is the one address with a person in it: taking yourself out is allowed, taking another isn’t. */
 const leaving = 'DELETE /api/spaces/:id/members/:login'

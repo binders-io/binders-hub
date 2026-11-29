@@ -1,44 +1,18 @@
 # Cloud runs on Azure Container Apps dynamic sessions
 
-Each run is a session of a custom-container session pool: allocated by the hub's first request, by the run's id, and
-stopped when the run ends (or when its container exits). Sessions run in Hyper-V isolation, start from a pool of ready
-instances, and cost nothing between runs beyond the ready instances you keep.
+Connect it in **Settings → Cloud runs → Azure**: choose a region and click **Open Azure Cloud Shell**, then paste
+the line the hub put on your clipboard. The line runs the hub's setup script
+(`hub/src/cloud/scripts/azure.sh`) with `az`, as you. With several subscriptions it asks which (Enter keeps the one
+Cloud Shell is in; `BINDERS_SUBSCRIPTION` names one without asking). Then it:
 
-## Make the pool
+1. registers Container Apps (`Microsoft.App`) in the subscription;
+2. makes the resource group `binders-runs`;
+3. makes a Container Apps environment with workload profiles and no log workspace;
+4. makes a custom-container session pool of `ghcr.io/binders-io/binders-machine` (port 8080, 2 cores, 4 GiB, ends a
+   session when its container exits, egress on, nothing kept ready);
+5. gives the hub the **Azure ContainerApps Session Executor** role on the pool: the hub's own managed identity when
+   it runs on an Azure VM with one, else a service principal made for it alone;
+6. tells the hub, which connects (waiting the few minutes a new role takes to arrive).
 
-In a Container Apps environment of yours (one with workload profiles, in a region that has dynamic sessions):
-
-```sh
-az containerapp sessionpool create \
-  --name binders-runs --resource-group <rg> --environment <environment> --location <region> \
-  --container-type CustomContainer \
-  --image ghcr.io/binders-io/binders-machine:latest \
-  --target-port 8080 --env-vars BINDERS_SESSION_PORT=8080 \
-  --cpu 2 --memory 4Gi \
-  --lifecycle-type OnContainerExit --max-alive-period 28800 \
-  --network-status EgressEnabled \
-  --max-sessions 20 --ready-sessions 1
-```
-
-`--lifecycle-type OnContainerExit` ends a session when its machine does, which is when its run is done.
-`--network-status EgressEnabled` lets it reach the hub and GitHub. Every session gets the pool's cores and memory, so
-make one pool for each size you want, each set on its own hub, or choose the size that suits most of your work. A
-session goes up to 2 cores and 4 GiB (`az containerapp sessionpool create --help` says what your CLI allows).
-
-## Let the hub in
-
-The hub calls the pool's data plane with a Microsoft Entra token for `https://dynamicsessions.io`. Give the identity
-it signs in with the **Azure ContainerApps Session Executor** role on the pool:
-
-```sh
-az role assignment create --role "Azure ContainerApps Session Executor" \
-  --assignee <principal-id> --scope $(az containerapp sessionpool show -n binders-runs -g <rg> --query id -o tsv)
-```
-
-Then, on the hub:
-
-```sh
-BINDERS_CLOUD_AZURE_ENDPOINT=$(az containerapp sessionpool show -n binders-runs -g <rg> --query properties.poolManagementEndpoint -o tsv)
-BINDERS_CLOUD_AZURE_IDENTITY=managed   # a hub on an Azure VM with a managed identity (BINDERS_CLOUD_AZURE_CLIENT_ID for a user-assigned one)
-# or a service principal: BINDERS_CLOUD_AZURE_TENANT_ID, BINDERS_CLOUD_AZURE_CLIENT_ID, BINDERS_CLOUD_AZURE_CLIENT_SECRET
-```
+You need to be able to make resource groups and assign roles in the subscription (Owner, or Contributor with User
+Access Administrator), and, without a hub identity, to register applications in the tenant.
