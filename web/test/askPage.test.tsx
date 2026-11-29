@@ -345,3 +345,29 @@ describe('Home’s question line', () => {
     expect(await screen.findByRole('heading', { name: 'Why Redis?' })).toBeTruthy()
   })
 })
+
+describe('the model a conversation is asked of', () => {
+  it('offers the chat models the Binder may use, and asks the one chosen', async () => {
+    const { mountAsk, asked, standInRoute } = await load()
+    standInRoute('GET', '/api/inference', () => ({ providers: [], models: [
+      { id: 'lab/qwen3', provider: 'lab', name: 'qwen3', label: 'qwen3', jobs: ['chat'], api: 'openai-chat', local: true, source: 'listed' },
+      { id: 'anthropic/claude-opus-5-5', provider: 'anthropic', name: 'claude-opus-5-5', label: 'claude-opus-5-5', jobs: ['chat'], api: 'anthropic', local: false, source: 'listed' },
+      { id: 'lab/bge-m3', provider: 'lab', name: 'bge-m3', label: 'bge-m3', jobs: ['embeddings'], local: true, source: 'listed' },
+    ] }))
+    await mountAsk()
+    const menu = (await screen.findByRole('combobox', { name: 'Model' })) as HTMLSelectElement
+    expect([...menu.options].map((o) => o.textContent)).toEqual(['The hub’s model', 'qwen3', 'claude-opus-5-5 (cloud)'])
+    await ask('Plain?')
+    expect(asked.at(-1)).not.toHaveProperty('model')
+    fireEvent.change(menu, { target: { value: 'anthropic/claude-opus-5-5' } })
+    await ask('Chosen?')
+    expect(asked.at(-1)).toMatchObject({ question: 'Chosen?', model: 'anthropic/claude-opus-5-5' })
+  })
+
+  it('shows no menu when the hub has no catalogue models', async () => {
+    const { mountAsk } = await load()
+    await mountAsk()
+    await screen.findByRole('textbox', { name: 'Ask or tell the Brain' })
+    expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull()
+  })
+})

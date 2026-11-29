@@ -4,6 +4,17 @@ import { Refusal } from '../auth.ts'
 import { BrainUnavailable, ClaudeModel, OpenAICompatibleEmbedder, OpenAICompatibleModel, OpenAICompatibleSpeaker, OpenAICompatibleTranscriber, tryModel, type BrainModel, type Embedder, type Speaker, type Transcriber, type Via } from './models.ts'
 import { sayServer, type BrainMachines, type MachineView } from './machines.ts'
 import { bestPicks, candidates, defaultVoice, gateways, isGateway, scoreOf, type Job } from './autoPick.ts'
+import type { Inference } from '../inference/catalogue.ts'
+
+/**
+ * What the hub uses a model for: its four jobs, and, within chat, summing up, answering in Ask, talking (the phone and
+ * Mac apps) and drafting first answers to agents' questions, each the chat model's unless given one of its own.
+ */
+export type Slot = Job | 'summarize' | 'ask' | 'talk' | 'first'
+export const slots: Slot[] = ['chat', 'embeddings', 'transcription', 'speech', 'summarize', 'ask', 'talk', 'first']
+/** The job a slot's model does. */
+const jobOfSlot = (slot: Slot): Job => (slot === 'summarize' || slot === 'ask' || slot === 'talk' || slot === 'first' ? 'chat' : slot)
+const jobWords: Record<Job, string> = { chat: 'chat', embeddings: 'finding by meaning', transcription: 'writing down audio', speech: 'reading out' }
 
 // Which models the hub's brain uses, set by an admin in Settings, under Brain, and kept in the hub's store with its
 // keys sealed. An environment variable set for one fixes it, as with the hub's other options:
@@ -63,6 +74,11 @@ export interface BrainSettings {
   autoJobs: Job[]
   /** The jobs an admin set, even to nothing (the brain off): never chosen for them. */
   ownJobs: Job[]
+  /**
+   * Models from the catalogue (inference/catalogue.ts), by id, for any slot: one given here is used over what the job's
+   * other settings say. Summing up, Ask, Talk and first drafts use the chat model unless given their own.
+   */
+  models: Partial<Record<Slot, string>>
 }
 
 /** What Settings shows: the settings, whether each key is set (never the key), and what the environment fixes. */
@@ -84,6 +100,9 @@ export interface BrainView extends BrainSettings {
   transcriptionNeeds?: string
   speechInUse?: string
   speechNeeds?: string
+  /** Each catalogue model in use, in words, and what one chosen still needs. */
+  modelsInUse?: Partial<Record<Slot, string>>
+  modelsNeeds?: Partial<Record<Slot, string>>
 }
 
 type KeyName = 'apiKey' | 'embeddingsKey' | 'transcriptionKey' | 'speechKey'
@@ -94,7 +113,7 @@ export const defaultModel = 'claude-opus-5-5'
 const defaults: BrainSettings = {
   provider: 'off', model: '', baseUrl: '', summarize: true, first: true, embeddingsBaseUrl: '', embeddingsModel: '',
   transcriptionBaseUrl: '', transcriptionModel: '', speechBaseUrl: '', speechModel: '', speechVoice: '', localOnly: false,
-  machine: '', embeddingsMachine: '', transcriptionMachine: '', speechMachine: '', autoJobs: [], ownJobs: [],
+  machine: '', embeddingsMachine: '', transcriptionMachine: '', speechMachine: '', autoJobs: [], ownJobs: [], models: {},
 }
 
 const variables = {
@@ -117,6 +136,7 @@ const variables = {
   speechMachine: 'SPEECH_MACHINE',
   autoJobs: 'BRAIN_AUTO_JOBS',
   ownJobs: 'BRAIN_OWN_JOBS',
+  models: 'BRAIN_MODELS',
   apiKey: 'BRAIN_API_KEY',
   embeddingsKey: 'EMBEDDINGS_API_KEY',
   transcriptionKey: 'TRANSCRIPTION_API_KEY',
@@ -204,6 +224,17 @@ function checked(fields: Partial<BrainSettings>): Partial<BrainSettings> {
   for (const name of ['autoJobs', 'ownJobs'] as const) {
     if (fields[name] !== undefined) out[name] = (Array.isArray(fields[name]) ? fields[name] : []).filter((j): j is Job => ['chat', 'embeddings', 'transcription', 'speech'].includes(String(j)))
   }
+  if (fields.models !== undefined) {
+    const given = fields.models && typeof fields.models === 'object' ? (fields.models as Record<string, unknown>) : {}
+    const models: Partial<Record<Slot, string>> = {}
+    for (const [slot, id] of Object.entries(given)) {
+      if (!slots.includes(slot as Slot)) throw new Refusal('That isn’t one of the hub’s jobs.')
+      const text = String(id ?? '').trim()
+      if (text.length > 300 || /\s/.test(text) || (text && !text.includes('/'))) throw new Refusal('A model from the catalogue goes by its id: <provider>/<model>.')
+      models[slot as Slot] = text
+    }
+    out.models = models
+  }
   return out
 }
 
@@ -240,6 +271,10 @@ function fromEnv(env: Record<string, string | undefined>) {
 }
 
 interface Made {
+  /** Summing up, Ask, Talk and first drafts, each given a model of its own. */
+  slots?: Partial<Record<Slot, BrainModel>>
+  modelsInUse?: Partial<Record<Slot, string>>
+  modelsNeeds?: Partial<Record<Slot, string>>
   model?: BrainModel
   embedder?: Embedder
   transcriber?: Transcriber
@@ -334,6 +369,8 @@ export class BrainSettingsStore {
       ...(this.made.transcriptionNeeds ? { transcriptionNeeds: this.made.transcriptionNeeds } : {}),
       ...(this.made.speaker ? { speechInUse: this.made.speaker.label } : {}),
       ...(this.made.speechNeeds ? { speechNeeds: this.made.speechNeeds } : {}),
+      ...(this.made.modelsInUse && Object.keys(this.made.modelsInUse).length ? { modelsInUse: this.made.modelsInUse } : {}),
+      ...(this.made.modelsNeeds && Object.keys(this.made.modelsNeeds).length ? { modelsNeeds: this.made.modelsNeeds } : {}),
     }
   }
 
@@ -350,6 +387,20 @@ export class BrainSettingsStore {
     }
     const checkedFields = checked(rest)
     const next: Kept = { ...this.stored, ...checkedFields }
+    // A model given for a slot is checked against the catalogue now, so a mistyped one never goes in; '' clears it.
+    if (checkedFields.models) {
+      const merged: Partial<Record<Slot, string>> = { ...this.get().models }
+      for (const [slot, id] of Object.entries(checkedFields.models) as [Slot, string][]) {
+        if (!id) {
+          delete merged[slot]
+          continue
+        }
+        const made = this.fromCatalogue(slot, id)
+        if (typeof made === 'string') throw new Refusal(made)
+        merged[slot] = id
+      }
+      next.models = merged
+    }
     // Another provider: its address, model and key were for the old one, and go with it unless given now.
     const before = this.get().provider
     if (checkedFields.provider !== undefined && checkedFields.provider !== before) {
@@ -371,7 +422,7 @@ export class BrainSettingsStore {
       else delete next[name]
     }
     const before3 = this.get()
-    const touched = (Object.keys(jobFields) as Job[]).filter((job) => jobFields[job].some((name) => name in fields))
+    const touched = (Object.keys(jobFields) as Job[]).filter((job) => jobFields[job].some((name) => name in fields) || (checkedFields.models && job in checkedFields.models))
     next.autoJobs = by === 'hub' ? (givenAuto ?? before3.autoJobs) : before3.autoJobs.filter((job) => !touched.includes(job))
     next.ownJobs = by === 'hub' ? (givenOwn ?? before3.ownJobs) : [...new Set([...before3.ownJobs, ...touched])]
     this.stored = next
@@ -388,7 +439,7 @@ export class BrainSettingsStore {
     const own = new Set(now.ownJobs)
     const auto = new Set(now.autoJobs)
     return (['chat', 'embeddings', 'transcription', 'speech'] as Job[]).filter((job) => {
-      if (own.has(job) || jobFields[job].some((name) => name in this.fixed.fields)) return false
+      if (own.has(job) || jobFields[job].some((name) => name in this.fixed.fields) || now.models[job]) return false
       if (job === 'chat') return now.provider === 'off' || (auto.has('chat') && now.provider === 'machine')
       return (!now[`${job}BaseUrl`] && !now[`${job}Machine`]) || auto.has(job)
     })
@@ -403,6 +454,9 @@ export class BrainSettingsStore {
       else Object.assign(fields, { [`${job}Machine`]: '', [`${job}BaseUrl`]: '', [`${job}Model`]: '', ...(job === 'speech' ? { speechVoice: '' } : {}) })
     }
     const now = this.get()
+    const models = { ...now.models }
+    for (const job of jobs) delete models[job]
+    this.stored = { ...this.stored, models }
     await this.set({ ...fields, autoJobs: now.autoJobs.filter((j) => !jobs.includes(j)), ownJobs: now.ownJobs.filter((j) => !jobs.includes(j)) } as Partial<BrainSettings>, 'hub')
     if (this.machines) await this.autoPick(this.machines.list())
     return this.view()
@@ -428,7 +482,7 @@ export class BrainSettingsStore {
     const fields: Record<string, string> = {}
     const own = new Set(now.ownJobs)
     for (const job of ['chat', 'embeddings', 'transcription', 'speech'] as Job[]) {
-      if (fixed(jobFields[job]) || own.has(job)) continue
+      if (fixed(jobFields[job]) || own.has(job) || now.models[job]) continue
       const chosen = auto.has(job)
       const machine = job === 'chat' ? now.machine : now[`${job}Machine`]
       const url = job === 'chat' ? now.baseUrl : now[`${job}BaseUrl`]
@@ -527,6 +581,32 @@ export class BrainSettingsStore {
     else if (speech?.base === sayServer && speech.machine && this.machines) made.speaker = this.machines.speaker(speech.machine, now.speechVoice || speech.model)
     // One voice, always: a model that has several (Qwen's CustomVoice) picks another for each request without one.
     else if (speech) made.speaker = new OpenAICompatibleSpeaker({ baseURL: speech.base, model: speech.model, voice: now.speechVoice || defaultVoice(speech.model) || undefined, apiKey: speech.key, via: speech.via })
+    // Models from the catalogue, over what each job's other settings say.
+    made.slots = {}
+    made.modelsInUse = {}
+    made.modelsNeeds = {}
+    for (const [slot, id] of Object.entries(now.models) as [Slot, string][]) {
+      if (!id) continue
+      const built = this.fromCatalogue(slot, id)
+      if (typeof built === 'string') {
+        made.modelsNeeds[slot] = built
+        continue
+      }
+      made.modelsInUse[slot] = built.label
+      if (slot === 'chat') {
+        made.model = built as BrainModel
+        delete made.needs
+      } else if (slot === 'embeddings') {
+        made.embedder = built as Embedder
+        delete made.embeddingsNeeds
+      } else if (slot === 'transcription') {
+        made.transcriber = built as Transcriber
+        delete made.transcriptionNeeds
+      } else if (slot === 'speech') {
+        made.speaker = built as Speaker
+        delete made.speechNeeds
+      } else made.slots[slot] = built as BrainModel
+    }
     this.made = made
     this.gatewaysSeen = this.gatewaysInUse()
   }
@@ -608,9 +688,57 @@ export class BrainSettingsStore {
     return { name: this.machines.name(id), fetch: this.machines.fetchVia(id), ...(this.gatewayAt(id, url) ? { gateway: true } : {}) }
   }
 
-  /** The model to sum up and answer with, when there is one. */
-  model(): BrainModel | undefined {
-    return this.tests ? this.tests.model : this.made.model
+  /** The model to sum up and answer with, when there is one: a slot's own when it has one, else the chat model. */
+  model(slot?: 'summarize' | 'ask' | 'talk' | 'first'): BrainModel | undefined {
+    if (this.tests) return (slot && this.tests.slots?.[slot]) || this.tests.model
+    return (slot && this.made.slots?.[slot]) || this.made.model
+  }
+
+  /**
+   * A chat model from the catalogue for one question, chosen by whoever asks (Ask's model menu): any their Binder may
+   * use, within Local AI only. Made each time; nothing is kept.
+   */
+  modelFor(id: string, binder: string): BrainModel {
+    const built = this.fromCatalogue('ask', id, binder)
+    if (typeof built === 'string') throw new Refusal(built)
+    return built as BrainModel
+  }
+
+  private inference?: Inference
+
+  /** The hub's catalogue of models, for the jobs given one of its models: what each uses is made again as it changes. */
+  useInference(inference: Inference) {
+    this.inference = inference
+    inference.onChange(() => this.changed())
+    this.changed()
+  }
+
+  /** A slot's model from the catalogue, made, or why it can't be, in words. */
+  private fromCatalogue(slot: Slot, id: string, binder?: string): BrainModel | Embedder | Transcriber | Speaker | string {
+    if (!this.inference) return 'This hub keeps no catalogue of models.'
+    const found = this.inference.resolve(id, binder)
+    if (typeof found === 'string') return found
+    const job = jobOfSlot(slot)
+    const name = found.model.name
+    if (!found.model.jobs.includes(job)) return `${name} isn’t a model for ${jobWords[job]}.`
+    if (this.get().localOnly && !found.model.local) return `Local AI only is on, and ${name} runs ${found.model.gateway ? 'in a cloud, through a gateway' : 'outside the hub’s own network'}.`
+    let via: Via | undefined
+    if (found.machine) {
+      const reached = this.via(found.machine, found.baseURL)
+      if (typeof reached === 'string') return reached
+      via = reached
+    }
+    if (job === 'chat') {
+      if (found.api === 'anthropic') {
+        if (!found.apiKey) return `${name} needs its provider’s key.`
+        return new ClaudeModel({ model: name, apiKey: found.apiKey, ...(found.baseURL ? { baseURL: found.baseURL } : {}), fallbacks: !!found.native })
+      }
+      return new OpenAICompatibleModel({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via })
+    }
+    if (found.api === 'anthropic') return `${name} is asked in Anthropic’s API, which has no ${jobWords[job]}.`
+    if (job === 'embeddings') return new OpenAICompatibleEmbedder({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via })
+    if (job === 'transcription') return new OpenAICompatibleTranscriber({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via })
+    return new OpenAICompatibleSpeaker({ baseURL: found.baseURL!, model: name, voice: defaultVoice(name) || undefined, apiKey: found.apiKey, via })
   }
 
   /** The embeddings model, when there is one. */
@@ -629,12 +757,12 @@ export class BrainSettingsStore {
   }
 
   /** For tests: models of their own, standing in. */
-  useForTests(model?: BrainModel, embedder?: Embedder, transcriber?: Transcriber, speaker?: Speaker) {
-    this.tests = { model, embedder, transcriber, speaker }
+  useForTests(model?: BrainModel, embedder?: Embedder, transcriber?: Transcriber, speaker?: Speaker, slots?: Partial<Record<Slot, BrainModel>>) {
+    this.tests = { model, embedder, transcriber, speaker, slots }
     this.version++
   }
 
-  private tests?: { model?: BrainModel; embedder?: Embedder; transcriber?: Transcriber; speaker?: Speaker }
+  private tests?: { model?: BrainModel; embedder?: Embedder; transcriber?: Transcriber; speaker?: Speaker; slots?: Partial<Record<Slot, BrainModel>> }
 }
 
 function hostOf(address: string) {

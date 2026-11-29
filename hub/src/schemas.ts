@@ -137,6 +137,7 @@ export const bodies = {
     speechBaseUrl: z.string().max(500).optional(), speechModel: z.string().max(200).optional(), speechVoice: z.string().max(200).optional(), speechKey: z.string().max(500).optional(),
     localOnly: flag,
     machine: z.string().max(40).optional(), embeddingsMachine: z.string().max(40).optional(), transcriptionMachine: z.string().max(40).optional(), speechMachine: z.string().max(40).optional(),
+    models: z.partialRecord(z.enum(['chat', 'embeddings', 'transcription', 'speech', 'summarize', 'ask', 'talk', 'first']), z.string().max(300)).optional(),
   }),
   machine: z.looseObject({ name: text.max(60) }),
   /** A machine joining with a line from the Agents page: what it found on itself, as ids of tools and owner/name repos. */
@@ -152,7 +153,7 @@ export const bodies = {
     speakers: z.record(z.string().max(80), z.string().max(80)).optional(), language: z.string().max(12).regex(/^[A-Za-z-]*$/).optional(),
     clock: z.array(z.object({ file: z.number().min(0), wall: z.number() })).max(20_000).optional(),
   }),
-  brainAsk: z.looseObject({ question: text.max(2000), everywhere: flag }),
+  brainAsk: z.looseObject({ question: text.max(2000), everywhere: flag, model: z.string().max(300).optional() }),
   brainSearch: z.looseObject({ query: text.max(500), everywhere: flag }),
   brainDo: z.looseObject({ id: text.max(100), go: z.boolean() }),
   /** Repos to check before adding them together, as owner/name. */

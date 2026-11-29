@@ -17,6 +17,7 @@ import { space } from '../data/space'
 import { go } from '../route'
 import { useUI } from '../ui'
 import { readView, viewOffers } from '../../../shared/view.ts'
+import type { CatalogueModel } from '../../../shared/inference.ts'
 
 // The Brain: where the hub's questions and its doings meet. Ask it about this binder's notes and cards, or every
 // binder you're in, and it answers with the notes and cards the answer rests on numbered under it, and from how the work
@@ -97,6 +98,8 @@ interface Turn {
 
 /** The last question from ⌘K or Home this tab asked: this screen goes away and comes back, and asks each only once. */
 let lastAsked = 0
+/** The model the conversation is asked of, while the page is open: '' for the hub's own. */
+let askModel = ''
 /** The conversation as this tab last had it, oldest first: shown at once when you come back, while the hub's is read again. */
 let history: Turn[] = []
 
@@ -339,6 +342,12 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   const fresh = fromPalette && lastAsked !== fromPalette.at
   const [question, setQuestion] = useState(fresh ? fromPalette.question : '')
   const [everywhere, setEverywhere] = useState(history.at(-1)?.everywhere ?? false)
+  // The model this conversation is asked of: the hub's, or any chat model the Binder may use, chosen here.
+  const [model, setModel] = useState(askModel)
+  const [chatModels, setChatModels] = useState<CatalogueModel[]>([])
+  useEffect(() => {
+    void call<{ models?: CatalogueModel[] }>('GET', '/api/inference').then((r) => setChatModels(Array.isArray(r?.models) ? r.models.filter((m) => !m.hidden && m.jobs.includes('chat')) : []), () => undefined)
+  }, [])
   // The question on its way, shown where its answer will be.
   const [pending, setPending] = useState<string>()
   const [turns, setTurns] = useState(history)
@@ -377,7 +386,7 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
     const mine = ++asks.current
     setPending(q)
     await reading.current
-    const result = await attempt(() => call<Result>('POST', '/api/brain/ask', { question: q, everywhere: all, turns: earlier(history) }))
+    const result = await attempt(() => call<Result>('POST', '/api/brain/ask', { question: q, everywhere: all, turns: earlier(history), ...(askModel ? { model: askModel } : {}) }))
     if (mine !== asks.current) return
     setPending(undefined)
     if (result) {
@@ -561,6 +570,12 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
                 <span aria-hidden="true" />
                 Every binder I’m in
               </label>
+              {chatModels.length > 0 && (
+                <select className="ask-model" aria-label="Model" value={model} onChange={(e) => { askModel = e.target.value; setModel(e.target.value) }}>
+                  <option value="">The hub’s model</option>
+                  {chatModels.map((m) => <option key={m.id} value={m.id}>{m.label}{m.local ? '' : ' (cloud)'}</option>)}
+                </select>
+              )}
               {empty
                 ? <p className="ask-follows">It remembers this conversation, so you can ask a follow-up.</p>
                 : <ConfirmButton className="button small quiet ask-new" question="Start over? Press again" disabled={!!pending} onConfirm={() => void startOver()}><MessageSquarePlus size={14} /> New conversation</ConfirmButton>}

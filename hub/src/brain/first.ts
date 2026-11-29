@@ -210,7 +210,7 @@ export class FirstAnswers {
       if (passes(why) && (card.stopped?.times ?? 1) < 3) await this.keep({ ...base, kind: 'again', words: `It stopped on something that often passes on another try: ${clip(why, 300)}` })
       return
     }
-    const model = this.settings.model()
+    const model = this.settings.model('first')
     // The hub's admins can turn the drafts off (Settings → Inference providers): a stop is still read, as that asks no model.
     if (!model || !this.settings.get().first || this.budget() <= 0) return
     this.asked.push(this.now())

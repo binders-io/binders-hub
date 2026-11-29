@@ -279,7 +279,7 @@ export class SpaceBrain {
 
   /** Whether a capture gets a summary now: the hub has a model, summing up is on, and it's one the hub sums up. */
   wantsSummary(capture: Capture) {
-    return Boolean(this.settings.model()) && this.settings.get().summarize && this.summarizable(capture)
+    return Boolean(this.settings.model('summarize')) && this.settings.get().summarize && this.summarizable(capture)
   }
 
   /**
@@ -329,7 +329,7 @@ export class SpaceBrain {
    * What a person has put in the note stays: the summary goes in beside it, never over it.
    */
   private async summarize(id: string, capture: Capture, chosen?: string): Promise<Summary | undefined> {
-    const model = this.settings.model()
+    const model = this.settings.model('summarize')
     if (!model || this.stopped) return undefined
     try {
       const summary = await model.summarize({ kind: capture.kind, text: capture.text, title: capture.title, at: capture.recordedAt })
@@ -406,7 +406,7 @@ export class SpaceBrain {
         this.keepUnsummed()
       }
     }
-    while (!this.stopped && this.settings.model() && this.settings.get().summarize) {
+    while (!this.stopped && this.settings.model('summarize') && this.settings.get().summarize) {
       const batch = [...this.unsummed].filter(([id]) => !tried.has(id) && !this.summarizing.has(id))
         .sort((a, b) => a[1].since.localeCompare(b[1].since)).slice(0, summariesAtOnce)
       if (!batch.length) break
@@ -433,7 +433,7 @@ export class SpaceBrain {
    * their words stay as they are. A locked note is changed only by whom the lock lets.
    */
   async sumUp(id: string, who: { login: string; manager: boolean }) {
-    const model = this.settings.model()
+    const model = this.settings.model('summarize')
     if (!model) throw new Refused(noModelToSum)
     const note = this.hub.state.notes.find((n) => n.id === id)
     if (!note) throw new Refused('That note isn’t there any more.')
@@ -741,14 +741,14 @@ function searchFor(before: Turn[], question: string) {
  * it's asked can draw a view, so the model may end its answer with one. `loop`: a model that can call tools may look
  * things up in steps before it answers (tools.ts), with `heard` to say what a place's listeners brought in.
  */
-export async function ask(settings: BrainSettingsStore, places: AskPlace[], question: string, options: { most?: number; onSources?: (sources: AskSource[]) => void; person?: string; may?: boolean; turns?: unknown; about?: { place: string; note: string }; views?: boolean; loop?: boolean; heard?: (place: string) => Promise<Outcome[]> } = {}): Promise<AskResult> {
+export async function ask(settings: BrainSettingsStore, places: AskPlace[], question: string, options: { most?: number; onSources?: (sources: AskSource[]) => void; person?: string; may?: boolean; turns?: unknown; about?: { place: string; note: string }; views?: boolean; loop?: boolean; heard?: (place: string) => Promise<Outcome[]>; model?: BrainModel } = {}): Promise<AskResult> {
   const asked = question.trim().slice(0, 2000)
   if (!asked) throw new Refused('Ask a question.')
   const before = earlier(options.turns)
   const about = options.about ? aboutNote(places, options.about) : undefined
   // The note is the first source, so the passages found for it are the ones from anywhere else.
   const where = about ? places.map((p) => (p.id === options.about!.place ? { ...p, keep: (kind: SourceKind, id: string) => !(kind === 'note' && id === options.about!.note) && (p.keep?.(kind, id) ?? true) } : p)) : places
-  const model = settings.model()
+  const model = options.model ?? settings.model('ask')
   // With no model, the passages are the answer, and they're for what was asked, not for what it follows.
   const found = await find(settings, where, searchFor(model ? before : [], asked), (options.most ?? 8) - (about ? 1 : 0))
   let sources = about ? [about.source, ...found.sources.map((s) => ({ ...s, n: s.n + 1 }))] : found.sources
@@ -869,7 +869,7 @@ export interface TalkResult {
 export async function talk(settings: BrainSettingsStore, places: AskPlace[], turns: Turn[], options: { onSources?: (sources: AskSource[]) => void; person?: string } = {}): Promise<TalkResult> {
   const said = conversation(turns.slice(-12).map((t): Turn => ({ role: t.role === 'assistant' ? 'assistant' : 'user', text: String(t.text ?? '').slice(0, 2000) })))
   if (!said.length) throw new Refused('Say something first.')
-  const model = settings.model()
+  const model = settings.model('talk')
   if (!model) throw new Refused('Your hub has no model to talk with.')
   const theirs = said.filter((t) => t.role === 'user').map((t) => t.text)
   const latest = theirs[theirs.length - 1]

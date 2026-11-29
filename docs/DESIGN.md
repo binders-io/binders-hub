@@ -1024,9 +1024,9 @@ whether to do something on the board.
 
 ## Inference providers (building)
 
-Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The first
-part, the catalogue, is built; the hub's jobs, an agent's model, and a gateway that translates between Anthropic's and
-OpenAI's APIs follow it.
+Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The
+catalogue and the hub's jobs are built; an agent's model, and a gateway that translates between Anthropic's and
+OpenAI's APIs, follow them.
 
 - **The catalogue** (`hub/src/inference/catalogue.ts`, `shared/inference.ts`). Every provider of models: Anthropic and
   OpenAI by a key, Azure OpenAI or Foundry by its resource with its deployments typed in, any server that speaks
@@ -1040,6 +1040,12 @@ OpenAI's APIs follow it.
   address to another host.
 - **Listing.** Anthropic's and OpenAI's `/models`, and any server's, list what they offer when a provider is added and
   when asked again; Azure's deployments are typed in, since its list is of base models, not deployments.
+- **The hub's jobs** (`hub/src/brain/settings.ts`, `models`). Chat, finding by meaning, writing down audio and reading
+  out may each be given any catalogue model, used over what the job's other settings say (which stay, for when it's
+  given back); summing up, Ask, Talk and first drafts each use the chat model unless given one of their own. Only a
+  provider every Binder uses serves the hub's jobs. Ask's model menu asks one question of any chat model the asking
+  Binder may use, its own providers among them. Local AI only refuses a model outside the hub's network everywhere, and
+  a job given one before says so rather than reach it. Azure is reached at its `/openai/v1` and `/anthropic` routes.
 
 ## The hub as an iPhone's brain (phase 1, building)
 

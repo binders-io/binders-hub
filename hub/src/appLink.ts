@@ -974,7 +974,7 @@ export class AppLinkSession {
     const settings = this.deps.settings
     if (!settings || Date.now() - this.warmed < 60_000) return
     this.warmed = Date.now()
-    void settings.model()?.warm?.().catch(() => undefined)
+    void settings.model('talk')?.warm?.().catch(() => undefined)
     void settings.speaker()?.speak('Hello.').catch(() => undefined)
   }
 

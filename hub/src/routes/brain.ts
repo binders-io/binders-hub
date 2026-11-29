@@ -154,7 +154,7 @@ export async function brainRoutes(app: FastifyInstance, context: Context) {
     // Only admins see where the models are and how they're reached; everyone sees what answers.
     const brain = view && (admin ? view : {
       provider: view.provider, summarize: view.summarize, first: view.first, localOnly: view.localOnly, inUse: view.inUse, embeddingsInUse: view.embeddingsInUse,
-      transcriptionInUse: view.transcriptionInUse, speechInUse: view.speechInUse,
+      transcriptionInUse: view.transcriptionInUse, speechInUse: view.speechInUse, ...(view.modelsInUse ? { modelsInUse: view.modelsInUse } : {}),
     })
     return { brain, admin, ...(index ? { index } : {}) }
   }))
@@ -189,8 +189,10 @@ export async function brainRoutes(app: FastifyInstance, context: Context) {
 
   app.post('/api/brain/ask', askLimit, act(async (request) => {
     if (!brainSettings) throw new Refused('This hub has no brain.')
-    const body = bodyOf<{ question: string; everywhere?: boolean; turns?: z.infer<typeof said> }>(asking, request)
-    const result = await ask(brainSettings, await placesFor(request, body.everywhere), body.question, { person: login(request), may: true, turns: body.turns, views: true, loop: true, heard: async (place) => (await (await spaces.start(place))?.inbox?.feed()) ?? [] })
+    const body = bodyOf<{ question: string; everywhere?: boolean; turns?: z.infer<typeof said>; model?: string }>(asking, request)
+    // A model chosen for this question: any the Binder may use.
+    const model = body.model ? brainSettings.modelFor(body.model, sp(request).id) : undefined
+    const result = await ask(brainSettings, await placesFor(request, body.everywhere), body.question, { person: login(request), may: true, turns: body.turns, views: true, loop: true, heard: async (place) => (await (await spaces.start(place))?.inbox?.feed()) ?? [], ...(model ? { model } : {}) })
     // Ask's own page sends the conversation so far, even when it's empty: what it asks is kept for the person, to open
     // again on any device. An offer to do something isn't, as it can't be taken up later. Another client asking alone
     // adds nothing to it.

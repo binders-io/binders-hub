@@ -393,6 +393,8 @@ const sandboxes = new Sandboxes({ url: env.BINDERS_SANDBOX_URL, secret: env.BIND
 const dialedMachines = await new DialedMachines({ kv, sealer, relays: cloudRelays }).load()
 // The hub's inference catalogue: every provider of models it has, its machines' among them.
 const inference = await new Inference({ kv, sealer, machines: () => brainMachines.list() }).load()
+// Each of the hub's jobs may be given any model in it.
+brainSettings.useInference(inference)
 const app = await buildServer(spaces, { auth, options, brain: brainSettings, machines: brainMachines, sandboxes, backends: cloudBackends, clouds: cloudStore, setups: cloudSetups, dialed: dialedMachines, inference }, { publicUrl, logger: hubLog, logRequests: env.LOG === '1', webDir: env.WEB_DIR, enforceCsp: env.CSP_ENFORCE === '1' })
 await app.listen({ port, host })
 console.log(`Binders hub listening on http://${host}:${port}; starting its Binders.`)

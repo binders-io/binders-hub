@@ -75,6 +75,19 @@ export function whatsWrongWithAddress(address: string, admin: boolean): string |
   return refusal(address)
 }
 
+/** A model as the hub reaches it (Inference.resolve): never sent anywhere. */
+export interface Resolved {
+  model: CatalogueModel
+  api: ModelApi
+  /** Its address; none for Anthropic's own. */
+  baseURL?: string
+  apiKey?: string
+  /** On one of the hub's machines: reached through it. */
+  machine?: string
+  /** Anthropic's own: it takes Anthropic's server-side fallback. */
+  native?: boolean
+}
+
 export interface InferenceOptions {
   kv: KV
   sealer: Sealer
@@ -102,6 +115,53 @@ export class Inference {
   private async save() {
     this.version += 1
     await this.o.kv.set(storeKey, JSON.stringify({ version: 1, providers: this.stored }))
+    for (const listener of this.listeners) listener()
+  }
+
+  private listeners: (() => void)[] = []
+
+  /** Called after every change, for whatever made a model from the catalogue. */
+  onChange(listener: () => void) {
+    this.listeners.push(listener)
+  }
+
+  /**
+   * One model, as the hub reaches it: its address, its key unsealed, the API it's asked in, and the machine it's on. The
+   * hub's alone, never sent anywhere. With no Binder, only a provider every Binder uses (the hub's own jobs); with one,
+   * that Binder's own too.
+   */
+  resolve(id: string, binder?: string): Resolved | string {
+    const split = splitModelId(id)
+    if (!split) return 'That isn’t a model’s id.'
+    const stored = this.stored.find((p) => p.id === split.provider)
+    if (stored) {
+      if (stored.scope && stored.scope.binder !== binder) return binder ? 'That model’s provider is another Binder’s.' : 'That model’s provider is one Binder’s own: a hub admin shares it with every Binder first.'
+      const model = this.modelsOf(stored).find((m) => m.name === split.name)
+      if (!model) return `${stored.name} has no ${split.name}.`
+      const key = stored.key ? this.openKey(stored.key) : undefined
+      if (stored.kind !== 'compatible' && !key) return `${stored.name} needs its key again.`
+      const base = (stored.baseUrl ?? defaultBase[stored.kind] ?? '').replace(/\/+$/, '')
+      const api: ModelApi = model.api ?? (stored.kind === 'anthropic' ? 'anthropic' : 'openai-chat')
+      if (stored.kind === 'anthropic') return { model, api: 'anthropic', ...(stored.baseUrl ? { baseURL: base } : {}), ...(key ? { apiKey: key } : {}), native: true }
+      if (stored.kind === 'azure') {
+        const resource = base.replace(/\/(openai|anthropic)(\/v1)?$/, '')
+        return { model, api, baseURL: api === 'anthropic' ? `${resource}/anthropic` : `${resource}/openai/v1`, ...(key ? { apiKey: key } : {}) }
+      }
+      return { model, api, baseURL: base, ...(key ? { apiKey: key } : {}) }
+    }
+    const derived = this.derived().find((d) => d.view.id === split.provider)
+    if (!derived) return `There’s no ${split.provider} on this hub: it may be a machine that isn’t linked now.`
+    const model = derived.models.find((m) => m.name === split.name)
+    if (!model) return `${derived.view.name} doesn’t serve ${split.name} now.`
+    return { model, api: 'openai-chat', baseURL: derived.view.baseUrl!, machine: derived.view.machine! }
+  }
+
+  private openKey(sealed: string) {
+    try {
+      return this.o.sealer.open(sealed)
+    } catch {
+      return undefined
+    }
   }
 
   /** The model servers and gateways on the hub's machines that are linked now. */

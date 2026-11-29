@@ -7,7 +7,8 @@ import { href } from '../route'
 import { ConfirmButton } from './ConfirmButton'
 import { Segmented, SettingNote, Switch } from './HubOptionsPanel'
 import { DataTable, Dialog, EmptyState, Guided, More, Row, Rows, Section, Skeleton, Status, type Column, type Tone } from '../kit'
-import { InferenceProviders } from './InferenceProviders'
+import { InferenceProviders, ModelPicker } from './InferenceProviders'
+import type { CatalogueModel } from '../../../shared/inference.ts'
 
 // The hub's brain: the model that sums up what phones and Macs capture and answers questions from the binders, the
 // embeddings that find passages by what they mean, the transcription model that writes down what phones send as audio,
@@ -52,9 +53,22 @@ interface BrainView {
   /** The jobs the hub chose itself from your machines, and those an admin set. */
   autoJobs?: Job[]
   ownJobs?: Job[]
+  /** Models from the catalogue, by id, for each job and use; what each is in words; what one chosen still needs. */
+  models?: Partial<Record<Slot, string>>
+  modelsInUse?: Partial<Record<Slot, string>>
+  modelsNeeds?: Partial<Record<Slot, string>>
 }
 
 type Job = 'chat' | 'embeddings' | 'transcription' | 'speech'
+/** The chat model's uses, each the chat model's unless given one of its own. */
+type Use = 'summarize' | 'ask' | 'talk' | 'first'
+type Slot = Job | Use
+const uses: { use: Use; title: string; detail: string }[] = [
+  { use: 'summarize', title: 'Summing up', detail: 'What phones and Macs send, and notes summed up on request.' },
+  { use: 'ask', title: 'Answering in Ask', detail: 'Questions asked in Ask, unless whoever asks chooses another model there.' },
+  { use: 'talk', title: 'Talking', detail: 'Conversations in the phone and Mac apps.' },
+  { use: 'first', title: 'First drafts', detail: 'Answers drafted for agents’ questions.' },
+]
 
 interface MachineServer {
   url: string
@@ -413,6 +427,12 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
     setAdmin(r.admin)
     setIndex(r.index)
   }).catch(() => setFailed(true))
+  /** The hub's catalogue of models, to give a job or a use any of them. */
+  const [catalogue, setCatalogue] = useState<CatalogueModel[]>([])
+  const [useOpen, setUseOpen] = useState<Use>()
+  useEffect(() => {
+    void call<{ models?: CatalogueModel[] }>('GET', '/api/inference').then((r) => setCatalogue(Array.isArray(r?.models) ? r.models : []), () => undefined)
+  }, [])
   useEffect(() => {
     void load()
   }, [])
@@ -476,7 +496,25 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
   )
 
   const inUseFor: Record<Job, string | undefined> = { chat: brain.inUse, embeddings: brain.embeddingsInUse, transcription: brain.transcriptionInUse, speech: brain.speechInUse }
-  const needsFor: Record<Job, string | undefined> = { chat: brain.needs, embeddings: brain.embeddingsNeeds, transcription: brain.transcriptionNeeds, speech: brain.speechNeeds }
+  const needsFor: Record<Job, string | undefined> = { chat: brain.modelsNeeds?.chat ?? brain.needs, embeddings: brain.modelsNeeds?.embeddings ?? brain.embeddingsNeeds, transcription: brain.modelsNeeds?.transcription ?? brain.transcriptionNeeds, speech: brain.modelsNeeds?.speech ?? brain.speechNeeds }
+  /** Any model the hub has, for a job or a use: chosen, it's used over what else is set; given back, what else is set is. */
+  const fromCatalogue = (slot: Slot, job: Job) => {
+    const chosen = brain.models?.[slot]
+    const fit = catalogue.filter((m) => m.jobs.includes(job) && (!brain.localOnly || m.local))
+    if (!fit.length && !chosen) return null
+    return (
+      <div className="field" role="group" aria-label="Any model the hub has">
+        <span className="field-label">Any model the hub has {note(`models-${slot}`)}</span>
+        <ModelPicker models={fit} label={`Models for ${jobs.find((j) => j.job === slot)?.title ?? uses.find((u) => u.use === slot)?.title ?? slot}`} job={job} value={chosen} onChoose={(id) => void save({ models: { [slot]: id } }, `models-${slot}`)} />
+        {chosen && (
+          <p className="faint">
+            {brain.modelsNeeds?.[slot] ? <span className="option-error">It needs: {brain.modelsNeeds[slot]} </span> : null}
+            <button type="button" className="text-button" onClick={() => void save({ models: { [slot]: '' } }, `models-${slot}`)}>{slot === job ? 'Stop using it' : 'Use the hub’s model'}</button>
+          </p>
+        )}
+      </div>
+    )
+  }
   /** What a job uses, as people read it: without its publisher. */
   const shownInUse = (job: Job) => inUseFor[job]?.replace(/^[\w.-]+\/(?=[^\s/]+(,| on ))/, '')
   const lockedJob: Record<Job, string> = { chat: 'provider', embeddings: 'embeddingsBaseUrl', transcription: 'transcriptionBaseUrl', speech: 'speechBaseUrl' }
@@ -762,6 +800,18 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
         {read && <div className="brain-read">{read}</div>}
       </Section>
 
+      {(catalogue.some((m) => m.jobs.includes('chat')) || Object.keys(brain.models ?? {}).some((k) => uses.some((u) => u.use === k))) && (
+        <Section title="For each use" lead="The hub’s model, unless one is given its own.">
+          <Rows label="For each use">
+            {uses.map(({ use, title }) => (
+              <Row key={use} icon={<Sparkles size={16} />} title={title} meta={brain.modelsInUse?.[use] ?? 'The hub’s model'}
+                status={brain.modelsNeeds?.[use] ? <Status tone="bad" title={`It needs: ${brain.modelsNeeds[use]}`}>Needs a look</Status> : note(`models-${use}`)}
+                onPress={admin ? () => setUseOpen(use) : undefined} label={admin ? `${title}: ${brain.modelsInUse?.[use] ?? 'the hub’s model'}. Change it` : undefined} />
+            ))}
+          </Rows>
+        </Section>
+      )}
+
       <Section title="What it does" lead={noModel ? 'With the hub’s model, once it has one.' : 'With the hub’s model.'}
         more={<p>When someone looks at what’s waiting on them, the Brain drafts an answer from the binder’s notes for them to send. Nothing goes to an agent until they press Send.</p>}>
         <Rows label="What it does">
@@ -778,11 +828,20 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
             <div className="job-dialog">
               <p className="choice-dialog-lead">{job.detail}</p>
               {inUse(job.job)}
+              {admin && fromCatalogue(job.job, job.job)}
               {download(job.job)}
               {list(job.job)}
               {throughGateway(job.job)}
               {job.job === 'speech' && voicePicker()}
               {job.job === 'chat' ? claudeOrAddress : byAddress(job.job)}
+            </div>
+          </Dialog>
+        )}
+        {useOpen && (
+          <Dialog key={`use-${useOpen}`} title={uses.find((u) => u.use === useOpen)!.title} onClose={() => setUseOpen(undefined)} footer={<button type="button" className="button primary" onClick={() => setUseOpen(undefined)}>Done</button>}>
+            <div className="job-dialog">
+              <p className="choice-dialog-lead">{uses.find((u) => u.use === useOpen)!.detail}</p>
+              {fromCatalogue(useOpen, 'chat')}
             </div>
           </Dialog>
         )}
