@@ -6,8 +6,21 @@ import { accountsOf, deployCloudflare, tokenPage } from '../cloud/cloudflare.ts'
 import { defaultImage, monthOf, resourcesOf, type RunBackend, type RunRecord } from '../cloud/runs.ts'
 import { idleCost, ratesFor, runCost, type Pricing } from '../cloud/cost.ts'
 import type { Context } from './context.ts'
+import type { Inference } from '../inference/catalogue.ts'
+import type { Agent } from '../../../shared/work.ts'
 
 // Cloud runs (hub/src/cloud): what people see of them, and what a run's machine asks, with its run's token (bnr_).
+
+/**
+ * The model a cloud run's tool reaches through the hub (cloudModel.ts), as its machine is told it: the agent's own from
+ * the catalogue, else its endpoint's, by the API it speaks.
+ */
+export function runModelOf(agent: Agent, inference: Inference | undefined, binder: string): { protocol: 'anthropic' | 'openai'; name?: string } | undefined {
+  const fromHub = agent.model && inference ? inference.resolve(agent.model, binder) : undefined
+  if (fromHub && typeof fromHub !== 'string') return { protocol: fromHub.api === 'anthropic' ? 'anthropic' : 'openai', name: fromHub.model.name }
+  const endpoint = agent.endpoint
+  return endpoint && endpoint.kind !== 'brain' ? { protocol: endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
+}
 
 export async function cloudRoutes(app: FastifyInstance, context: Context) {
   const machineImage = process.env.BINDERS_MACHINE_IMAGE ?? defaultImage
@@ -176,9 +189,9 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
       return reply.code(422).send({ error: (error as Error).message })
     }
     cloud.booted(run.id)
-    // The model its tool reaches through the hub (cloudModel.ts): the agent's own, by the protocol it speaks.
-    const endpoint = agent.endpoint
-    const model = endpoint && endpoint.kind !== 'brain' ? { protocol: endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
+    // The model its tool reaches through the hub (cloudModel.ts): the agent's own from the catalogue, else its endpoint's,
+    // by the protocol it speaks.
+    const model = runModelOf(agent, context.inference, space.id)
     return { run: { id: run.id, job: run.job, title: run.title, until: run.until }, agent: { id: agent.id, name: agent.name }, binder: space.id, clones, ...(model ? { model } : {}), ...(agent.cloud?.setup ? { setup: agent.cloud.setup } : {}) }
   })
 

@@ -20,7 +20,7 @@ const passedBack = ['content-type', 'request-id', 'x-request-id', 'retry-after',
 const bodyLimit = 64 * 1024 * 1024
 
 export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, brainMachines } = context
+  const { spaces, auth, brainMachines, inference, brainSettings } = context
 
   /** The run a key is for, while it's on, with its Binder and agent. Claude Code sends it as a bearer token or x-api-key. */
   const runOf = async (request: FastifyRequest) => {
@@ -39,8 +39,32 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     ? { type: 'error', error: { type: status === 401 ? 'authentication_error' : status >= 500 ? 'api_error' : 'invalid_request_error', message } }
     : { error: { message, type: status === 401 ? 'invalid_api_key' : 'invalid_request_error' } })
 
+  /**
+   * The agent's model from the hub's catalogue for a protocol (its small one for a tool's small jobs), with its key and
+   * how it's reached, or why it can't be. Until the hub translates, a tool reaches a model that speaks its own API.
+   */
+  const fromCatalogue = (space: Space, agent: Agent, protocol: Protocol, small: boolean) => {
+    const id = (small && agent.smallModel) || agent.model!
+    if (!inference) return 'This hub keeps no catalogue of models.'
+    const found = inference.resolve(id, space.id)
+    if (typeof found === 'string') return `${agent.name}’s model: ${found}`
+    if (brainSettings?.get().localOnly && !found.model.local) return `Local AI only is on, and ${agent.name}’s model, ${found.model.name}, runs outside the hub’s own network.`
+    const speaks = found.api === 'anthropic' ? 'anthropic' : 'openai'
+    if (speaks !== protocol) return protocol === 'anthropic'
+      ? `${agent.name}’s model, ${found.model.name}, speaks OpenAI’s API, which Claude Code doesn’t: give it a Claude model, or have it run OpenCode or Binders’ own agent.`
+      : `${agent.name}’s model, ${found.model.name}, is asked in Anthropic’s API, which its tool doesn’t speak: give it one that speaks OpenAI’s.`
+    let reach: typeof fetch = fetch
+    if (found.machine) {
+      if (!brainMachines?.get(found.machine)) return `The machine ${agent.name}’s model is on isn’t on this hub any more.`
+      reach = brainMachines.fetchVia(found.machine)
+    }
+    const base = protocol === 'anthropic' ? (found.baseURL ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : found.baseURL!.replace(/\/+$/, '')
+    return { model: found.model.name, key: found.apiKey, base, reach }
+  }
+
   /** Where the agent's model is for a protocol, with its key and how it's reached, or why it can't be. */
-  const modelFor = async (space: Space, agent: Agent, protocol: Protocol) => {
+  const modelFor = async (space: Space, agent: Agent, protocol: Protocol, small = false) => {
+    if (agent.model) return fromCatalogue(space, agent, protocol, small)
     const endpoint = agent.endpoint
     if (!endpoint || endpoint.kind === 'brain') return `${agent.name}’s cloud runs ask the model it was given, and it has none of its own: give it one on its card (Claude by Anthropic’s API, or a server that speaks OpenAI’s).`
     if (protocol === 'anthropic' && endpoint.kind !== 'anthropic') return `${agent.name}’s model speaks OpenAI’s API, which Claude Code doesn’t: give it a Claude model, or have it run OpenCode or Binders’ own agent.`
@@ -59,7 +83,11 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
   const forward = (protocol: Protocol, path: string) => async (request: FastifyRequest, reply: FastifyReply) => {
     const found = await runOf(request)
     if (!found) return fail(reply, protocol, 401, 'This hub has no run on for that key.')
-    const to = await modelFor(found.space, found.agent, protocol)
+    const body0 = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? (request.body as Record<string, unknown>) : {}
+    // A tool's small jobs (Claude Code's Haiku, or the small model named), on the agent's small model when it has one.
+    const named = typeof body0.model === 'string' ? body0.model : ''
+    const small = !!found.agent.smallModel && (named === found.agent.smallModel || /haiku|small|mini\b/i.test(named))
+    const to = await modelFor(found.space, found.agent, protocol, small)
     if (typeof to === 'string') return fail(reply, protocol, 422, to)
     const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? { ...(request.body as Record<string, unknown>) } : {}
     // The run's agent was given one model: it's the one asked, whatever the tool named.
@@ -92,7 +120,7 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
   const models = (protocol: Protocol) => async (request: FastifyRequest, reply: FastifyReply) => {
     const found = await runOf(request)
     if (!found) return fail(reply, protocol, 401, 'This hub has no run on for that key.')
-    const id = found.agent.endpoint?.model ?? 'default'
+    const id = found.agent.model ? found.agent.model.slice(found.agent.model.indexOf('/') + 1) : found.agent.endpoint?.model ?? 'default'
     return protocol === 'anthropic'
       ? { data: [{ type: 'model', id, display_name: id, created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: id, last_id: id }
       : { object: 'list', data: [{ id, object: 'model', owned_by: 'binders' }] }

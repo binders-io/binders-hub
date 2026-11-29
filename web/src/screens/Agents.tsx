@@ -26,6 +26,8 @@ import { ScheduleList } from '../components/Schedules'
 import { CloudDialog, CloudRunList } from '../components/CloudRuns'
 import { dollars, duration, type Usage } from '../components/CloudUsage'
 import { SettingsLink } from '../components/SettingsLink'
+import { ModelPicker } from '../components/InferenceProviders'
+import type { CatalogueModel } from '../../../shared/inference.ts'
 import { Dialog, EmptyState, Field, Guided, MenuButton, More, PageHeader, Section, type GuidedOption, type GuidedStep, type MenuItem } from '../kit'
 import { useMayChangeBinder, useMayManageBinder } from './settings/access'
 
@@ -37,6 +39,12 @@ const shortAccess: Record<Access, string> = { full: 'Full access', auto: 'Auto',
 const modelHomeWords = (tool: AgentTool): [string, string] => (tool === 'binders'
   ? ['On the hub', 'The hub reaches the model and keeps its key. Give it one from its card.']
   : [`${toolInfo(tool).name}’s own`, tool === 'claude' ? 'Claude Code signs in and picks its model as it does on its own.' : 'The models in OpenCode’s own config on the machine.'])
+
+/** A model from the hub's catalogue, in words: its name, from the hub. */
+const hubModelWords = (id: string) => `${id.slice(id.indexOf('/') + 1)} from the hub`
+
+/** Whether a catalogue model speaks what a tool asks in, until the hub translates: Binders' own agent takes any. */
+const fitsTool = (tool: AgentTool, m: CatalogueModel) => m.jobs.includes('chat') && !m.hidden && (tool === 'claude' ? m.api === 'anthropic' : tool === 'opencode' ? m.api !== 'anthropic' : true)
 
 /** What a model server on the machine has to speak, for each tool that can use one. */
 const machineModelHelp = (tool: AgentTool) => (tool === 'claude'
@@ -225,8 +233,8 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
   const binders = agent.binders.map((b) => state.binders.find((x) => x.id === b)?.name).filter((n): n is string => !!n)
   // Its model, in words: on its machine, the one the hub holds for Binders' own agent, or the name its tool is given.
   const model = hosted ? modelWords(agent.endpoint)
-    : ownModel ? (onItsMachine && runner ? machineModelWords(runner) : agent.endpoint ? modelWords(agent.endpoint) : undefined)
-      : runner?.model
+    : ownModel ? (onItsMachine && runner ? machineModelWords(runner) : agent.model ? hubModelWords(agent.model) : agent.endpoint ? modelWords(agent.endpoint) : undefined)
+      : agent.model && !runner?.modelUrl ? hubModelWords(agent.model) : runner?.model
   // Its runner restarts when asked from here (0.8.1 on): what it runs goes back on the board, and it starts again on the
   // newest runner. Asked, until it's back or a few minutes go by.
   const restartable = online && atLeast(agent.runnerSeen?.version, restartSince)
@@ -270,7 +278,7 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
       {manager && <button type="button" className="button small model-agent-fix" onClick={fixModel}>Put it right</button>}
     </p>,
   )
-  if (ownModel && !agent.endpoint && !onItsMachine) notes.push(
+  if (ownModel && !agent.endpoint && !agent.model && !onItsMachine) notes.push(
     <p key="none" className="agent-warning model-agent-warning" role="status">
       <span>{manager ? 'No model yet. It can’t work until it has one.' : 'No model yet. It can’t work until it has one. Ask one of this Binder’s owners or admins to give it a model.'}</span>
       {manager && <button type="button" className="button small model-agent-fix" onClick={onModel}>Give it a model</button>}
@@ -417,8 +425,18 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
   const [more, setMore] = useState(() => !!agent && setBeyondDefaults(agent))
   // Binders' own agent's model: on the hub, which holds its key, or on the agent's own machine, where the runner calls it.
   const [onMachine, setOnMachine] = useState(() => !!agent?.runner?.modelUrl)
-  const chooseWhere = (machine: boolean) => {
+  // From the hub: a model from its catalogue (Settings → Inference providers), and one for small jobs. Claude Code and
+  // OpenCode otherwise use their own sign-in and config.
+  const [fromHub, setFromHub] = useState(() => !agent?.runner?.modelUrl && !!agent?.model)
+  const [hubModel, setHubModel] = useState(agent?.model ?? '')
+  const [smallModel, setSmallModel] = useState(agent?.smallModel ?? '')
+  const [catalogue, setCatalogue] = useState<CatalogueModel[]>([])
+  useEffect(() => {
+    void call<{ models?: CatalogueModel[] }>('GET', '/api/inference').then((r) => setCatalogue(Array.isArray(r?.models) ? r.models : []), () => undefined)
+  }, [])
+  const chooseWhere = (machine: boolean, hub = false) => {
     setOnMachine(machine)
+    setFromHub(hub)
     // On the hub, there is no address and no name here: the hub's own model is set from the agent's card.
     if (!machine) setRun({ modelUrl: undefined, model: undefined })
   }
@@ -427,7 +445,12 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
   const pickTool = (id: AgentTool) => {
     const next = toolInfo(id)
     setRunner((r) => ({ ...r, tool: id, access: next.access.includes(r.access) ? r.access : next.access[0], model: id === r.tool ? r.model : undefined, modelUrl: id === r.tool ? r.modelUrl : undefined }))
-    if (id !== runner.tool) setOnMachine(false)
+    if (id !== runner.tool) {
+      setOnMachine(false)
+      setFromHub(false)
+      setHubModel('')
+      setSmallModel('')
+    }
   }
   // The models its runner found on its machine, once it has connected with this tool.
   // Found by this agent's runner, or by any runner on a machine with the tool installed, or its fixed names.
@@ -442,14 +465,25 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
     event.preventDefault()
     setProblem(undefined)
     const fields = { name, provider: providerFor(runner.tool), repos, skills: list(skills), binders, runsOn: runsOn || undefined, runner }
+    // Its model from the hub, as chosen here: given (tried by the hub first), or taken away when another is chosen.
+    const hub = fromHub && !onMachine ? hubModel : ''
+    const small = hub && runner.tool === 'claude' ? smallModel : ''
+    if (fromHub && !onMachine && !hubModel && runner.tool !== 'binders') {
+      setProblem('Choose a model from the hub, or another place for its model.')
+      return
+    }
+    const modelChanged = hub !== (agent?.model ?? '') || small !== (agent?.smallModel ?? '')
+    const giveModel = (id: string) => (modelChanged ? call('PUT', `/api/agents/${encodeURIComponent(id)}/model`, { model: hub, smallModel: small }) : Promise.resolve())
     // A refusal is the hub's words, shown here where the person is looking, and what was typed stays.
     try {
       if (agent) {
         await store.updateAgent(agent.id, fields)
+        await giveModel(agent.id)
         onDone?.()
         return
       }
       const made = await store.createAgent(fields)
+      await giveModel(made.agent.id)
       onMade?.(made)
     } catch (error) {
       setProblem(error instanceof Error && error.message ? error.message : 'The hub couldn’t save that. Try again.')
@@ -475,8 +509,13 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
         <div className="field" role="radiogroup" aria-label="Its model">
           <span className="field-label" aria-hidden="true">Its model</span>
           <div className="model-agent-kinds">
-            {([[false, ...modelHomeWords(runner.tool)], [true, 'On this machine', machineModelHelp(runner.tool)]] as const).map(([machine, name, help]) => (
-              <button key={name} type="button" role="radio" aria-checked={onMachine === machine} className={`model-agent-kind${onMachine === machine ? ' on' : ''}`} onClick={() => chooseWhere(machine)}>
+            {([
+              [false, false, ...modelHomeWords(runner.tool)],
+              // Claude Code and OpenCode on any model the hub has, wherever they run; Binders' own agent's is on the hub already.
+              ...(runner.tool !== 'binders' ? [[false, true, 'From the hub', 'Any model the hub has, its key kept on the hub. What a cloud machine uses, as it has no sign-in.'] as const] : []),
+              [true, false, 'On this machine', machineModelHelp(runner.tool)],
+            ] as const).map(([machine, hub, name, help]) => (
+              <button key={name} type="button" role="radio" aria-checked={onMachine === machine && (runner.tool === 'binders' || fromHub === hub)} className={`model-agent-kind${onMachine === machine && (runner.tool === 'binders' || fromHub === hub) ? ' on' : ''}`} onClick={() => chooseWhere(machine, hub || (runner.tool === 'binders' && !machine))}>
                 <i className="model-agent-radio" aria-hidden="true" />
                 <span>
                   <b>{name}</b>
@@ -485,6 +524,21 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
               </button>
             ))}
           </div>
+          {fromHub && !onMachine && (
+            <div className="model-agent-own">
+              <ModelPicker models={catalogue.filter((m) => fitsTool(runner.tool, m))} label="The hub’s models" job="chat" value={hubModel || undefined} onChoose={setHubModel} />
+              {runner.tool === 'binders' && <p className="field-hint">None chosen: the model given on its card, or the hub’s own.</p>}
+              {runner.tool === 'claude' && hubModel && (
+                <Field label="For small jobs" hint="What Claude Code asks Haiku for: titles, summaries. Its model, unless another is chosen.">
+                  <select id="runner-small-model" value={smallModel} onChange={(e) => setSmallModel(e.target.value)}>
+                    <option value="">Its model</option>
+                    {catalogue.filter((m) => fitsTool('claude', m) && m.id !== hubModel).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                </Field>
+              )}
+              {!catalogue.some((m) => fitsTool(runner.tool, m)) && <p className="field-hint">The hub has no model {runner.tool === 'claude' ? 'that speaks Anthropic’s API' : 'that speaks OpenAI’s API'} yet: add one in Settings → Inference providers.</p>}
+            </div>
+          )}
           {onMachine && (
             <div className="model-agent-own">
               <Field label="Address on the machine" hint="As the machine sees it. http is fine here.">

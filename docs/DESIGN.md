@@ -1025,8 +1025,8 @@ whether to do something on the board.
 ## Inference providers (building)
 
 Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The
-catalogue and the hub's jobs are built; an agent's model, and a gateway that translates between Anthropic's and
-OpenAI's APIs, follow them.
+catalogue, the hub's jobs and each agent's model are built; a gateway that translates between Anthropic's and OpenAI's
+APIs follows them.
 
 - **The catalogue** (`hub/src/inference/catalogue.ts`, `shared/inference.ts`). Every provider of models: Anthropic and
   OpenAI by a key, Azure OpenAI or Foundry by its resource with its deployments typed in, any server that speaks
@@ -1046,6 +1046,14 @@ OpenAI's APIs, follow them.
   provider every Binder uses serves the hub's jobs. Ask's model menu asks one question of any chat model the asking
   Binder may use, its own providers among them. Local AI only refuses a model outside the hub's network everywhere, and
   a job given one before says so rather than reach it. Azure is reached at its `/openai/v1` and `/anthropic` routes.
+- **An agent's model** (`Agent.model`, `smallModel`; `PUT /api/agents/:id/model`). Any chat model its Binder may use,
+  given by its owner or the Binder's owners and admins, tried first (a model that doesn't call tools is refused, and
+  nothing changes), and kept through any other edit. Claude Code and OpenCode take one From the hub (Claude Code a small
+  one for its small jobs too) beside their own sign-in and a model on the machine; Binders' own agent and agents that
+  are a model use it over the model given on their card. It's what the hub takes their steps with, and what a cloud
+  run's tool reaches through the hub (named to its machine, its key kept on the hub); a cloud machine has no sign-in,
+  so turning cloud runs on for Claude Code, Codex, OpenCode or Binders' own agent needs one. Until the hub translates,
+  a tool is offered the models that speak its own API.
 
 ## The hub as an iPhone's brain (phase 1, building)
 

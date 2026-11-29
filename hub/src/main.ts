@@ -326,7 +326,7 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   scheduler.feeds = feeds
   scheduler.start()
   // Agents that are a model at an address, with no machine: the hub runs them, each as an agent like any other.
-  const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, jira })
+  const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, binder: id, jira })
   modelAgents.start()
   // Its agents' cloud runs: a machine for each job, on the hub's backends, gone when the job is (hub/src/cloud).
   const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, relays: cloudRelays, historyKv: kv, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })

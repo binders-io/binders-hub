@@ -91,6 +91,18 @@ export function whatsWrongWithEndpoint(endpoint: Pick<AgentEndpoint, 'kind' | 'b
   return refusal(address, reach)?.replace('The hub only tells addresses', 'An agent’s model is only reached at addresses')
 }
 
+/** Whether a model calls a tool when asked to: one that answers in words, or refuses, can't do an agent's work. */
+export async function triesTools(model: BrainModel): Promise<{ ok: boolean; why?: string }> {
+  if (!model.step || !model.steps) return { ok: false, why: `${model.label} can’t call tools, so it can’t do an agent’s work.` }
+  try {
+    // Asked with a tool that does nothing: an answer in words, or a refusal, means it can't work as an agent.
+    const step = await model.step({ system: 'Call the tool named ready, with no arguments. Say nothing else.', turns: [{ role: 'user', text: 'Call ready.' }], tools: [{ name: 'ready', description: 'Says the model can call tools.', input: { type: 'object', properties: {}, additionalProperties: false } }] })
+    return step.calls.some((call) => call.name === 'ready') ? { ok: true } : { ok: false, why: `${model.label} answered, and didn’t call the tool it was asked to: it can’t do an agent’s work.` }
+  } catch (err) {
+    return { ok: false, why: err instanceof Error ? err.message : 'It couldn’t be reached.' }
+  }
+}
+
 type Job = { kind: 'card' | 'chat' | 'debrief' | 'challenge'; id: string; title?: string }
 
 /** How long a model found to call tools is taken to still do so, for the steps a machine's run asks for. */
@@ -112,8 +124,11 @@ export class EndpointAgents {
   readonly reach: Reach
   private running = new Map<string, Promise<void>>()
   private stopped = false
+  /** The Binder these agents are in: a model from the catalogue it may use, its own providers among them. */
+  private binder: string
 
-  constructor(options: { hub: Hub; actions: Actions; kv: KV; sealer: Sealer; brain: BrainSettingsStore; jira?: JiraConnection; limits?: Partial<LoopLimits>; waitSeconds?: number; againMs?: number; model?: (agent: Agent) => StepModel | undefined; reach?: Reach }) {
+  constructor(options: { hub: Hub; actions: Actions; kv: KV; sealer: Sealer; brain: BrainSettingsStore; binder?: string; jira?: JiraConnection; limits?: Partial<LoopLimits>; waitSeconds?: number; againMs?: number; model?: (agent: Agent) => StepModel | undefined; reach?: Reach }) {
+    this.binder = options.binder ?? ''
     this.hub = options.hub
     this.actions = options.actions
     this.kv = options.kv
@@ -199,21 +214,33 @@ export class EndpointAgents {
     const model = this.modelAt(endpoint, key)
     if (typeof model === 'string') return { ok: false, why: model }
     if (!model) return { ok: false, why: 'The hub has no model of its own yet: set one up in Settings → Inference providers, or give this agent its own.' }
-    if (!model.step || !model.steps) return { ok: false, why: `${model.label} can’t call tools, so it can’t do an agent’s work.` }
-    try {
-      // Asked with a tool that does nothing: an answer in words, or a refusal, means it can't work as an agent.
-      const step = await model.step({ system: 'Call the tool named ready, with no arguments. Say nothing else.', turns: [{ role: 'user', text: 'Call ready.' }], tools: [{ name: 'ready', description: 'Says the model can call tools.', input: { type: 'object', properties: {}, additionalProperties: false } }] })
-      return step.calls.some((call) => call.name === 'ready') ? { ok: true } : { ok: false, why: `${model.label} answered, and didn’t call the tool it was asked to: it can’t do an agent’s work.` }
-    } catch (err) {
-      return { ok: false, why: err instanceof Error ? err.message : 'It couldn’t be reached.' }
-    }
+    return triesTools(model)
   }
 
   private async modelFor(agent: Agent): Promise<StepModel | undefined> {
     if (this.stand) return this.stand(agent)
-    const model = this.modelAt(agent.endpoint!, await this.key(agent.id))
+    const model = agent.model ? this.catalogueModel(agent.model) : this.modelAt(agent.endpoint!, await this.key(agent.id))
     if (!model || typeof model === 'string' || !model.step || !(await model.steps?.().catch(() => false))) return undefined
     return { label: model.label, step: (input) => model.step!(input) }
+  }
+
+  /** A model from the hub's catalogue, as this Binder may use it, or why it can't be. */
+  private catalogueModel(id: string): BrainModel | string {
+    try {
+      return this.brain.modelFor(id, this.binder)
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  /**
+   * Whether a model from the catalogue can do an agent's work: it's reached, and it calls a tool when asked to. Said in
+   * words when it can't, before it's given to an agent.
+   */
+  async testCatalogue(id: string): Promise<{ ok: boolean; why?: string }> {
+    const model = this.catalogueModel(id)
+    if (typeof model === 'string') return { ok: false, why: model }
+    return triesTools(model)
   }
 
   /**
@@ -221,15 +248,16 @@ export class EndpointAgents {
    * code and the hub the model's key. The key never leaves the hub.
    */
   async step(agent: Agent, input: Parameters<StepModel['step']>[0]): Promise<Step> {
-    if (!agent.endpoint) throw new Error('This agent has no model of its own. Give it one on the Agents page.')
+    if (!agent.endpoint && !agent.model) throw new Error('This agent has no model of its own. Give it one on the Agents page.')
     // A run asks for a step many times over: a model found to call tools isn't asked again whether it does for a
     // while, unless its address, its name or its key was changed since (each of which is tried again, at a new time).
-    const mark = JSON.stringify([agent.endpoint.kind, agent.endpoint.baseUrl, agent.endpoint.model, agent.endpoint.machine, agent.endpoint.ready?.at])
+    const mark = JSON.stringify([agent.model, agent.endpoint?.kind, agent.endpoint?.baseUrl, agent.endpoint?.model, agent.endpoint?.machine, agent.endpoint?.ready?.at])
     const held = this.proven.get(agent.id)
     let model = held && held.mark === mark && Date.now() - held.at < provenMs ? held.model : undefined
     if (!model) {
       model = await this.modelFor(agent)
-      if (!model) throw new Error(agent.endpoint.ready?.ok === false && agent.endpoint.ready.why ? agent.endpoint.ready.why : 'Its model can’t be reached, or doesn’t call tools.')
+      const why = agent.model ? this.catalogueModel(agent.model) : undefined
+      if (!model) throw new Error(typeof why === 'string' ? why : agent.endpoint?.ready?.ok === false && agent.endpoint.ready.why ? agent.endpoint.ready.why : 'Its model can’t be reached, or doesn’t call tools.')
       this.proven.set(agent.id, { mark, at: Date.now(), model })
     }
     try {

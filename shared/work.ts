@@ -192,6 +192,13 @@ export interface Agent {
   /** The model it is, when it has no machine and the hub runs it. */
   endpoint?: AgentEndpoint
   /**
+   * Its model from the hub's catalogue (Settings → Inference providers), by id (`<provider>/<model>`): used over its
+   * endpoint's, wherever it runs, its key kept on the hub. `smallModel` is for its tool's small jobs (Claude Code's
+   * Haiku), its model's when unset.
+   */
+  model?: string
+  smallModel?: string
+  /**
    * Whether this hub keeps a machine for it: a runner of its own in a sandbox, with the Binder's repo cloned, for an
    * agent the hub runs a model for and that has no machine of its own. It is a runner like any other, so its cards are
    * worked as any machine's are; the sandbox holds no Binder's data and no model key.

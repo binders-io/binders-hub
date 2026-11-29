@@ -153,6 +153,8 @@ export const bodies = {
     speakers: z.record(z.string().max(80), z.string().max(80)).optional(), language: z.string().max(12).regex(/^[A-Za-z-]*$/).optional(),
     clock: z.array(z.object({ file: z.number().min(0), wall: z.number() })).max(20_000).optional(),
   }),
+  /** An agent's model from the hub's catalogue, and one for small jobs: an id, or '' for none. */
+  agentModel: z.looseObject({ model: z.string().max(300).optional(), smallModel: z.string().max(300).optional() }),
   brainAsk: z.looseObject({ question: text.max(2000), everywhere: flag, model: z.string().max(300).optional() }),
   brainSearch: z.looseObject({ query: text.max(500), everywhere: flag }),
   brainDo: z.looseObject({ id: text.max(100), go: z.boolean() }),

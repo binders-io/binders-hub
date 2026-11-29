@@ -846,6 +846,9 @@ export abstract class CardService extends ActionsBase {
       // Its model, when the hub reaches one for it: set by its own routes (which name it, or name none to take it away),
       // and kept through any other edit.
       endpoint: 'endpoint' in fields ? fields.endpoint : existing?.endpoint,
+      // Its model from the hub's catalogue, and one for small jobs: set by their own route, kept through any other edit.
+      model: 'model' in fields ? fields.model || undefined : existing?.model,
+      smallModel: 'smallModel' in fields ? fields.smallModel || undefined : existing?.smallModel,
       // A machine the hub keeps for it: set by its own route, which starts and stops it.
       sandbox: 'sandbox' in fields ? fields.sandbox : existing?.sandbox,
       // Its cloud runs: set by their own route, and kept through any other edit.
@@ -866,6 +869,8 @@ export abstract class CardService extends ActionsBase {
     }
     if (!agent.restartAsked) delete agent.restartAsked
     if (!agent.endpoint) delete agent.endpoint
+    if (!agent.model) delete agent.model
+    if (!agent.smallModel) delete agent.smallModel
     if (!agent.sandbox) delete agent.sandbox
     if (!agent.cloud) delete agent.cloud
     if (!agent.toolModels) delete agent.toolModels

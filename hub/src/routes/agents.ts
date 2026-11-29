@@ -25,7 +25,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
   // Agents: set up by people, each with a token shown once.
   app.post('/api/agents', act(async (request) => {
     // A model of its own isn't set here: that has its own routes, for the Binder's owners and admins, which check its address.
-    const { endpoint: _notHere, sandbox: _notThis, cloud: _notThat, ...body } = bodyOf(bodies.newAgent, request)
+    const { endpoint: _notHere, sandbox: _notThis, cloud: _notThat, model: _itsOwn, smallModel: _itsOwnToo, ...body } = bodyOf(bodies.newAgent, request) as Record<string, unknown>
     await mayLinkAll(request, body.repos)
     const agent = await sp(request).actions.putAgent(login(request), body as Partial<Agent> & { name: string })
     const token = await auth.issueAgentToken(agent.id, sp(request).id)
@@ -190,7 +190,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
     if (!mayManageAgent(request, existing)) throw new Refused(`Only ${existing.name}’s owner, @${existing.owner}, or this Binder’s owners and admins can change it.`)
     // Its model, when it has one, is changed by its own route alone.
     // Nor is a machine the hub keeps for it, which its own route starts and stops.
-    const { runner, endpoint: _notHere, sandbox: _notThis, cloud: _notThat, ...fields } = bodyOf(bodies.changeAgent, request)
+    const { runner, endpoint: _notHere, sandbox: _notThis, cloud: _notThat, model: _itsOwn, smallModel: _itsOwnToo, ...fields } = bodyOf(bodies.changeAgent, request) as Record<string, unknown>
     // What it runs runs on its owner's machine, as them: that's theirs alone, whoever else may manage the agent. What's
     // left out of a runner goes back to its default, and the Agents page sends one with every edit, so it's what it would
     // come to that counts. Someone else's is never kept, so saving an edit can't change it either.
@@ -251,6 +251,31 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
     await noted(sp(request).hub, { kind: 'user', login: login(request) }, enabled ? `Gave the agent “${agent.name}” a machine on this hub.` : `Took the agent “${agent.name}”’s machine on this hub away.`)
     return { agent }
   }))
+  // Its model from the hub's catalogue (Settings → Inference providers), and one for its tool's small jobs: any the
+  // Binder may use. Its model is tried first: one that doesn't call tools can't do an agent's work, and nothing changes.
+  app.put('/api/agents/:id/model', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, act(async (request) => {
+    const existing = sp(request).hub.state.agents.find((a) => a.id === param(request, 'id') && !a.revoked)
+    if (!existing) throw new Refused('No such agent.')
+    if (!mayManageAgent(request, existing)) throw new Refused(`Only ${existing.name}’s owner, @${existing.owner}, or this Binder’s owners and admins can give it a model.`)
+    if (!brainSettings) throw new Refused('This hub keeps no catalogue of models.')
+    const body = bodyOf<{ model?: string; smallModel?: string }>(bodies.agentModel, request)
+    const fields: { model?: string; smallModel?: string } = {}
+    for (const name of ['model', 'smallModel'] as const) {
+      if (body[name] === undefined) continue
+      const id = body[name]!.trim()
+      // Refused in words when the Binder may not use it, it isn't a chat model, or Local AI only is on and it's a cloud's.
+      if (id) brainSettings.modelFor(id, sp(request).id)
+      fields[name] = id
+    }
+    if (!Object.keys(fields).length) throw new Refused('Say which model, or none.')
+    if (fields.model) {
+      const tried = await sp(request).endpoints?.testCatalogue(fields.model)
+      if (tried && !tried.ok) throw new Refused(`${tried.why}${/[.!?]$/.test(tried.why ?? '') ? '' : '.'} Nothing was changed.`)
+    }
+    const agent = await sp(request).actions.putAgent(login(request), { ...existing, ...fields } as unknown as Partial<Agent> & { name: string }, existing.id)
+    if (fields.model !== undefined && fields.model !== (existing.model ?? '')) await noted(sp(request).hub, { kind: 'user', login: login(request) }, fields.model ? `Gave the agent “${agent.name}” the model ${fields.model.slice(fields.model.indexOf('/') + 1)} from the hub.` : `Took the hub’s model away from the agent “${agent.name}”.`)
+    return { agent }
+  }))
   // Its work on machines the hub starts for it, one job each (cloud runs): they spend the backend's room and run its code
   // there, so it's its owner or the Binder's owners and admins who say, as for its runner.
   app.post('/api/agents/:id/cloud', act(async (request) => {
@@ -266,6 +291,13 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
       throw new Refused((error as Error).message)
     }
     if (cloud.on && existing.sandbox) throw new Refused('This hub keeps a machine for it already: take that away first, as its cloud runs take its work instead.')
+    // A cloud machine has no sign-in of its own: its tool asks the model the hub keeps for the agent. Binders' own agent
+    // may have the hub take its steps with the hub's own model; the others need one of their own.
+    const tool = existing.runner?.tool
+    const hubModel = !!existing.model || (!!existing.endpoint && (tool === 'binders' || existing.endpoint.kind !== 'brain'))
+    if (cloud.on && !existing.cloud?.on && (tool === 'claude' || tool === 'codex' || tool === 'opencode' || tool === 'binders') && !hubModel) {
+      throw new Refused(`A cloud machine has no sign-in of its own: give ${existing.name} a model from the hub first (Change its model).`)
+    }
     const agent = await sp(request).actions.putAgent(login(request), { ...existing, cloud } as unknown as Partial<Agent> & { name: string }, existing.id)
     if (cloud.on !== !!existing.cloud?.on) await noted(sp(request).hub, { kind: 'user', login: login(request) }, cloud.on ? `Set the agent “${agent.name}” to work in the cloud.` : `Took the agent “${agent.name}” out of the cloud.`)
     return { agent }
