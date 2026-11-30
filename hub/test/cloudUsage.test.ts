@@ -90,6 +90,60 @@ describe('a cloud run, once it’s over', () => {
   })
 })
 
+/** A cloud that refuses every machine it's asked for, as AWS did a policy it wouldn't take. */
+class Refusing extends Pricey {
+  override readonly id = 'aws:refusing' as never
+  asked = 0
+  override async start(launch: RunLaunch): Promise<{ ref: string }> {
+    this.asked += 1
+    void launch
+    throw new Error('1 validation error detected: Value null at idlePolicy.suspendedDurationSeconds')
+  }
+}
+
+describe('a cloud that won’t start machines', () => {
+  it('is asked for one a round, left alone for 15 minutes after three refusals in a row, and its refusals cost nothing', async () => {
+    const kv = new MemoryKV()
+    const sealer = new Sealer('test-secret')
+    const github = new GitHubConnection(kv, sealer, { webUrl: 'http://unused', apiUrl: 'http://unused' })
+    const auth = new Auth(kv, sealer, { github: () => github.signIn(), allowed: () => ({ users: [], orgs: [] }), devLogin: () => true })
+    const hub = new Hub(new MemoryLog())
+    const agent: Agent = { id: 'a1', name: 'Builder', provider: 'claude', owner: 'you', repos: [], binders: ['b1'], skills: [], createdAt: new Date().toISOString(), runner: { ...defaultRunner }, cloud: { on: true, most: 4 } }
+    await hub.start([{ type: 'binder.put', binder: { id: 'b1', name: 'Server' } }, { type: 'agent.put', agent }])
+    const actions = new Actions(hub, { forRepo: async () => undefined, asUser: () => undefined } as never)
+    for (const title of ['One', 'Two', 'Three', 'Four', 'Five', 'Six']) await actions.createCard({ kind: 'user', login: 'you' }, { binderId: 'b1', title, meantFor: 'a1' })
+    const backend = new Refusing()
+    const backends = new Backends()
+    backends.add(backend)
+    const historyKv = new MemoryKV()
+    let clock = Date.parse('2026-11-30T04:20:00Z')
+    const runs = new CloudRuns({ hub, kv: new MemoryKV(), historyKv, auth, space: 'acme', backends, hubUrl: 'http://hub.test', release: async () => undefined, everyMs: 3_600_000, now: () => clock })
+    await runs.start()
+    try {
+      assert.equal(backend.asked, 1, 'one refusal ends the round: not a machine asked for each job in reach')
+      await runs.tick()
+      await runs.tick()
+      assert.equal(backend.asked, 3)
+      assert.deepEqual(runs.paused().map((p) => [p.backend, p.until, /validation error/.test(p.why)]), [['aws:refusing', '2026-11-30T04:35:00.000Z', true]])
+      await runs.tick()
+      clock += 10 * 60_000
+      await runs.tick()
+      assert.equal(backend.asked, 3, 'left alone while it’s paused')
+      clock += 6 * 60_000
+      await runs.tick()
+      assert.equal(backend.asked, 4, 'asked again after 15 minutes')
+      const kept = await runs.history('2026-11', '2026-11')
+      assert.deepEqual(kept.map((r) => [r.outcome, r.machine]), [['failed', false], ['failed', false], ['failed', false], ['failed', false]])
+      for (const r of kept) assert.equal(runCost(r, listRates['azure-jobs']), 0, 'a refused start costs nothing')
+      // Runs kept before machine was: read from why they ended.
+      assert.equal(runCost({ cpus: 2, memoryGb: 4, minutes: 0, why: 'AWS Lambda MicroVMs (x) didn’t start its machine: refused' }, { perRunStart: 0.0062 }), 0)
+      assert.equal(runCost({ cpus: 2, memoryGb: 4, minutes: 0, why: 'its machine ended before it asked for its job' }, { perRunStart: 0.0062 }), 0.0062, 'a machine that started and ended still had its start')
+    } finally {
+      runs.stop()
+    }
+  })
+})
+
 describe('what a cloud run costs', () => {
   it('is its cores and memory for its minutes at its cloud’s prices, its own where an admin gave them', () => {
     assert.equal(runCost({ cpus: 2, memoryGb: 4, minutes: 30 }, listRates['azure-jobs']), 0.108)

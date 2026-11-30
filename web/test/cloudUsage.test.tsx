@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '../src/data/model'
 import { Agents } from '../src/screens/Agents'
@@ -52,9 +52,31 @@ describe('Settings → Cloud runners', () => {
     await mount(<Clouds />)
     expect(await screen.findByText('Add the tests')).toBeTruthy()
     expect(screen.getByText('about $0.03')).toBeTruthy()
-    await waitFor(() => expect(document.querySelector('.cloud-totals')?.textContent).toBe('2 runs · 1 h 30 m · about $0.16 · 1 didn’t finish'))
+    await waitFor(() => expect(document.querySelector('.cloud-totals')?.textContent).toBe('2 runs, 1 didn’t finish · 1 h 30 m · about $0.16'))
     expect(screen.getByText('Fix the login')).toBeTruthy()
     expect(screen.getByText(/its machine ended before it asked for its job/)).toBeTruthy()
+    // By cloud, agent and Binder: each name whole, its runs, time and cost beside it.
+    const byCloud = screen.getByRole('list', { name: 'By cloud' })
+    expect(byCloud.textContent).toBe('AWS Lambda MicroVMs (AWS us-east-1)2 runs, 1 didn’t finish · 1 h 30 m · $0.16')
+  })
+
+  it('folds runs in a row that failed the same way into one line, and says a cloud refusing every start is left alone', async () => {
+    standIn()
+    const refused = (i: number) => ({ id: `run-f${i}`, binderName: 'Test', agentName: 'Cloudy', title: `Card ${i}`, backendLabel: 'AWS Lambda MicroVMs (AWS us-east-1)', endedAt: `2026-11-30T04:2${9 - i}:00Z`, minutes: 0, outcome: 'failed', why: 'AWS Lambda MicroVMs (AWS us-east-1) didn’t start its machine: 1 validation error', cost: 0 })
+    usage.recent = [refused(0), refused(1), refused(2), ...usage.recent]
+    const hub = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/cloud/now') return new Response(JSON.stringify({ runs: [], paused: [{ backend: 'aws:aws-us-east-1', label: 'AWS Lambda MicroVMs (AWS us-east-1)', until: '2026-11-30T04:45:00Z', why: 'AWS Lambda MicroVMs (AWS us-east-1) didn’t start its machine: 1 validation error' }] }), { headers: { 'content-type': 'application/json' } })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    const table = await screen.findByRole('table', { name: 'Recent runs' })
+    await waitFor(() => expect(within(table).getAllByRole('row').length).toBe(1 + 3))
+    expect(within(table).getByText('3 runs')).toBeTruthy()
+    expect(within(table).getByText('Cloudy · the last for “Card 0”')).toBeTruthy()
+    expect(await screen.findByText(/AWS Lambda MicroVMs didn’t start a machine three times in a row, so no job goes to it until/)).toBeTruthy()
+    usage.recent = usage.recent.slice(3)
   })
 
   it('takes a cloud’s own prices, left empty for its list prices', async () => {

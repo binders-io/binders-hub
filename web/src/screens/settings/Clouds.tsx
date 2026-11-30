@@ -19,7 +19,7 @@ import { isModelAgent } from '../../components/modelAgent'
 
 interface BackendView { id: string; kind: string; label: string; ready: boolean }
 interface Rates { perCpuHour?: number; perGiBHour?: number; perRunStart?: number; idlePerHour?: number }
-interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; rates?: Rates; addedBy: string; ready: boolean }
+interface CloudView { id: string; kind: 'azure' | 'cloudflare' | 'aws'; name: string; region?: string; reach?: Reach; rates?: Rates; addedBy: string; ready: boolean; removing?: string }
 type Reach = 'hub' | 'machine'
 interface Dialed { id: string; name: string; addresses: string[]; port: number; open: boolean }
 interface Regions { azure?: { id: string; name: string }[]; aws?: { id: string; name: string }[]; cloudflareToken?: string; hubUrl?: string; privateHubUrl?: { azure?: string; aws?: string } }
@@ -42,6 +42,7 @@ export function Clouds() {
   const [open, setOpen] = useState<Kind>()
   const [dialed, setDialed] = useState<Dialed[]>([])
   const [pricing, setPricing] = useState<CloudView>()
+  const [removing, setRemoving] = useState<CloudView>()
 
   const load = () => Promise.all([
     call<{ clouds?: CloudView[]; backends?: BackendView[] }>('GET', '/api/cloud/clouds').then((got) => {
@@ -63,9 +64,14 @@ export function Clouds() {
             const cloud = clouds.find((c) => c.id === b.id)
             return (
               <Row key={b.id} icon={kindIcon(b.kind)} title={b.label} meta={`${kindWords[b.kind] ?? b.kind}${cloud?.reach === 'hub' ? ' · the hub reaches its machines' : ''}${cloud ? ` · connected by @${cloud.addedBy}` : ''}`} status={<Status tone={b.ready ? 'ok' : 'waiting'}>{b.ready ? 'Ready' : 'Not now'}</Status>}
-                trailing={cloud ? <span className="cloud-row-actions"><button type="button" className="button small" onClick={() => setPricing(cloud)}>Prices</button><ConfirmButton className="icon-button" question="Remove it? Press again" label={`Remove ${cloud.name}`} onConfirm={() => void attempt(async () => { await call('DELETE', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}`); await load() })}><Trash2 size={14} /></ConfirmButton></span> : 'none'} />
+                trailing={cloud ? <span className="cloud-row-actions"><button type="button" className="button small" onClick={() => setPricing(cloud)}>Prices</button><button type="button" className="button small" onClick={() => setRemoving(cloud)}><Trash2 size={13} aria-hidden="true" /> Remove…</button></span> : 'none'} />
             )
           })}
+          {/* A cloud being taken out of its cloud takes no runs, so it isn't among where machines run: said here until it's gone. */}
+          {clouds.filter((c) => c.removing && !(backends ?? []).some((b) => b.id === c.id)).map((c) => (
+            <Row key={c.id} icon={kindIcon(c.kind)} title={c.name} meta={`${kindWords[c.kind] ?? c.kind} · no runs go to it while it’s being removed`} status={<Status tone="waiting">Being removed</Status>}
+              trailing={<span className="cloud-row-actions"><button type="button" className="button small" onClick={() => void attempt(async () => { await call('POST', `/api/cloud/clouds/${encodeURIComponent(c.id)}/keep`); await load() })}>Keep it</button><button type="button" className="button small" onClick={() => setRemoving(c)}><Trash2 size={13} aria-hidden="true" /> Remove…</button></span>} />
+          ))}
           {backends && !backends.length && <Row icon={<Cloud size={16} />} title="Nowhere yet" meta="Connect a cloud or a machine of yours below." trailing="none" />}
         </Rows>
         {dialed.length > 0 && (
@@ -79,6 +85,7 @@ export function Clouds() {
       </Section>
 
       {pricing && <PricesDialog cloud={pricing} onClose={() => setPricing(undefined)} onSaved={() => { setPricing(undefined); void load() }} />}
+      {removing && <RemoveCloud cloud={removing} onClose={() => { setRemoving(undefined); void load() }} onGone={() => void load()} />}
 
       <CloudNow />
 
@@ -199,6 +206,104 @@ function Steps({ setup }: { setup?: SetupView }) {
   )
 }
 
+/** What a cloud's cleanup deletes in it, and what stays there when it's only forgotten here. */
+const cleanup: Record<CloudView['kind'], { deletes: string; stays: string; shell?: string }> = {
+  azure: {
+    deletes: 'the resource group binders-runs (its containers, or its job, environment and network, and the roles given on them), the peering and firewall rule it made on the hub’s network, and the service principal it made for the hub, if it made one. What another Azure cloud on this hub shares with it stays',
+    stays: 'the resource group binders-runs and what’s in it, any peering or firewall rule it made on the hub’s network, and its service principal',
+    shell: 'Azure Cloud Shell',
+  },
+  aws: {
+    deletes: 'the MicroVM image of binders-machine, its network connector, its security group and the rule letting it reach the hub, its bucket, and the roles and IAM user it made for the hub (kept when another AWS cloud on this hub is in the same account)',
+    stays: 'the MicroVM image, the network connector, the bucket, the roles and the hub’s IAM user with its keys',
+    shell: 'AWS CloudShell',
+  },
+  cloudflare: {
+    deletes: 'the Worker binders-machines and its containers (the image pushed to the account’s registry stays)',
+    stays: 'the Worker binders-machines, its containers and their image',
+  },
+}
+
+/**
+ * Removing a cloud: with its cleanup (what its setup made in the cloud deleted too, from the cloud's own shell for Azure
+ * and AWS, by the hub with a token for Cloudflare), or forgotten here only. Its steps as they go, as a setup's.
+ */
+function RemoveCloud({ cloud, onClose, onGone }: { cloud: CloudView; onClose: () => void; onGone: () => void }) {
+  const what = cleanup[cloud.kind]
+  const [line, setLine] = useState<{ code: string; command: string; script?: string; open?: string }>()
+  const [code, setCode] = useState<string>()
+  const [copied, setCopied] = useState(false)
+  const [token, setToken] = useState('')
+  const [page, setPage] = useState<string>()
+  const setup = useSetup(line?.code ?? code, onGone)
+  useEffect(() => {
+    if (cloud.kind === 'cloudflare') void call<Regions>('GET', '/api/cloud/regions').then((got) => setPage(got.cloudflareToken), () => undefined)
+  }, [cloud.kind])
+  const shellLine = () => void attempt(async () => {
+    const made = await call<{ code: string; command: string; script?: string; open?: string }>('POST', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}/teardown`)
+    setLine(made)
+    setCopied(await navigator.clipboard?.writeText(made.command).then(() => true, () => false) ?? false)
+    if (made.open) window.open(made.open, '_blank', 'noopener')
+  })
+  const withToken = (event: FormEvent) => {
+    event.preventDefault()
+    void attempt(async () => {
+      const made = await call<{ code: string }>('POST', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}/teardown`, { token: token.trim() })
+      setCode(made.code)
+      setToken('')
+    })
+  }
+  const forget = () => void attempt(async () => {
+    await call('DELETE', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}`)
+    onGone()
+    onClose()
+  })
+  const started = !!line || !!code
+  return (
+    <Dialog title={`Remove ${cloud.name}`} onClose={onClose}>
+      <div className="cloud-remove">
+        <section aria-label="Clean up in the cloud too">
+          <h4>Clean up in {kindWords[cloud.kind] ?? cloud.kind} too</h4>
+          <p>It deletes what the setup made there: {what.deletes}. Then the hub forgets it. No run goes to it from the start.</p>
+          {!started && (what.shell
+            ? <button type="button" className="button primary" onClick={shellLine}><ExternalLink size={14} aria-hidden="true" /> Open {what.shell} with the line</button>
+            : (
+              <form onSubmit={withToken} className="cloud-remove-token">
+                <p className="faint">Make a token like the one it was set up with{page ? <>: <a href={page} target="_blank" rel="noreferrer">its page, ticked</a></> : ''}, and paste it once.</p>
+                <label className="field"><span className="field-label">Token</span><input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} /></label>
+                <button type="submit" className="button primary" disabled={!token.trim()}>Delete it in Cloudflare</button>
+              </form>
+            ))}
+          {line && (
+            <>
+              <p>{copied ? `The line is on your clipboard: paste it in ${what.shell}.` : `Paste this line in ${what.shell}:`} {line.open && <a href={line.open} target="_blank" rel="noreferrer">Open it again</a>}</p>
+              <div className="token-value mono cloud-line"><span>{line.command}</span><CopyButton value={line.command} label="the line" /></div>
+              {line.script && (
+                <details className="cloud-script">
+                  <summary>See what it runs</summary>
+                  <pre className="mono">{line.script}</pre>
+                </details>
+              )}
+            </>
+          )}
+          {started && <Steps setup={setup} />}
+          {line && (!setup || setup.state === 'waiting') && <PasteBack code={line.code} verb="Finish removing it" />}
+          {started && setup?.state !== 'done' && (
+            <p className="faint">Changed your mind? <button type="button" className="text-button" onClick={() => void attempt(async () => { await call('POST', `/api/cloud/clouds/${encodeURIComponent(cloud.id)}/keep`); onClose() })}>Keep it</button>: it takes runs again, as it was.</p>
+          )}
+        </section>
+        {!started && (
+          <section aria-label="Only forget it here">
+            <h4>Only forget it here</h4>
+            <p className="faint">Nothing in it is deleted: {what.stays} stay, and some of it may still cost (storage, keys).</p>
+            <ConfirmButton className="button" question="Forget it here only? Press again" onConfirm={forget}>Only forget it here</ConfirmButton>
+          </section>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
 /** Who reaches whom, for the cloud being connected; for its machines reaching the hub, the address they reach it at. */
 function ReachChoice({ value, onChange, hubUrl, disabled, hubWords, machineWords, address, onAddress }: { value: Reach; onChange: (reach: Reach) => void; hubUrl?: string; disabled?: boolean; hubWords?: string; machineWords?: string; address?: string; onAddress?: (address: string) => void }) {
   const name = useId()
@@ -224,7 +329,7 @@ function ReachChoice({ value, onChange, hubUrl, disabled, hubWords, machineWords
 }
 
 /** The line a setup ends with where its shell can't reach the hub, pasted back. */
-function PasteBack({ code }: { code: string }) {
+function PasteBack({ code, verb = 'Connect' }: { code: string; verb?: string }) {
   const [line, setLine] = useState('')
   const [problem, setProblem] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -247,7 +352,7 @@ function PasteBack({ code }: { code: string }) {
         <input value={line} onChange={(e) => setLine(e.target.value)} autoComplete="off" spellCheck={false} placeholder="binders-setup:…" />
       </label>
       {problem && <p className="model-agent-result bad" role="alert"><TriangleAlert size={14} aria-hidden="true" /> {problem}</p>}
-      <footer className="form-actions"><button type="submit" className="button" disabled={busy || !line.trim().startsWith('binders-setup:')}>{busy ? 'Opening…' : 'Connect'}</button></footer>
+      <footer className="form-actions"><button type="submit" className="button" disabled={busy || !line.trim().startsWith('binders-setup:')}>{busy ? 'Opening…' : verb}</button></footer>
     </form>
   )
 }

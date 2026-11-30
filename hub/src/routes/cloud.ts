@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { machineClones } from '../sandbox.ts'
 import { Refused } from '../hub.ts'
 import { awsRegions, azureRegions, type SetupKind } from '../cloud/setup.ts'
-import { accountsOf, deployCloudflare, tokenPage } from '../cloud/cloudflare.ts'
+import { accountsOf, deployCloudflare, removeCloudflare, tokenPage } from '../cloud/cloudflare.ts'
 import { defaultImage, monthOf, resourcesOf, type RunBackend, type RunRecord } from '../cloud/runs.ts'
 import { idleCost, ratesFor, runCost, type Pricing } from '../cloud/cost.ts'
 import type { Context } from './context.ts'
@@ -56,7 +56,10 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
         minutes: Math.round(minutes * 10) / 10, cost: runCost({ ...got, minutes }, ratesOfRun(run.backend, backend?.kind ?? 'fake', backend?.pricing)),
       }
     }))
-    return { runs, all }
+    // Clouds whose machines didn't start three times in a row, left alone a while: said once, with the last refusal.
+    const paused = new Map<string, { backend: string; label: string; until: string; why: string }>()
+    for (const space of places) for (const p of space.cloud?.paused?.() ?? []) if (!paused.has(p.backend) || paused.get(p.backend)!.until < p.until) paused.set(p.backend, { ...p, label: label(p.backend) })
+    return { runs, all, paused: [...paused.values()] }
   }))
   app.get('/api/cloud/usage', act(async (request) => {
     const query = request.query as { month?: string; all?: string }
@@ -103,6 +106,44 @@ export async function cloudRoutes(app: FastifyInstance, context: Context) {
   app.get('/api/cloud/clouds', act(async (request) => ({ clouds: admin(request, 'see its clouds').list(), backends: backends?.list() ?? [] })))
   app.post('/api/cloud/clouds', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, act(async (request) => ({ cloud: await admin(request, 'set up a cloud').add(login(request), (request.body ?? {}) as Record<string, unknown>) })))
   app.patch('/api/cloud/clouds/:id/rates', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, act(async (request) => ({ cloud: await admin(request, 'set a cloud’s prices').setRates(decodeURIComponent((request.params as { id: string }).id), (request.body ?? {}) as Record<string, unknown>) })))
+  // A cloud removed with its cleanup: what its setup made in the cloud deleted too, not only forgotten here. Azure and
+  // AWS by a line for the cloud's own shell (as their setup), which the hub follows like a setup and which tells it
+  // when it's done; Cloudflare by the hub itself, with a token like the one it was set up with. Meanwhile no run goes
+  // to it. A cloud of no account of its own (a machine of yours, this hub) has nothing to clean up.
+  app.post('/api/cloud/clouds/:id/teardown', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, act(async (request) => {
+    const store = admin(request, 'remove a cloud')
+    const id = decodeURIComponent((request.params as { id: string }).id)
+    const cloud = store.get(id)
+    if (!cloud) throw new Refused('That cloud was set up by the hub’s environment, or isn’t on this hub.')
+    if (cloud.kind === 'cloudflare') {
+      const token = typeof (request.body as { token?: unknown } | undefined)?.token === 'string' ? ((request.body as { token: string }).token).trim() : ''
+      if (!/^[\w-]{20,200}$/.test(token)) throw new Refused('Paste a token like the one it was set up with: Workers scripts and containers to edit.')
+      if (!setups) throw new Refused('This hub can’t follow a cleanup.')
+      await store.setRemoving(id, true)
+      const { kept, code } = await setups.begin(login(request), 'cloudflare', 'Taking what Binders made out of Cloudflare')
+      void (async () => {
+        try {
+          const done = await removeCloudflare({ token, say: (line) => setups.say(kept, line) })
+          await store.remove(id)
+          await setups.say(kept, done.accounts ? 'Done: the Worker and its containers are deleted, and the hub has forgotten the cloud. The image it pushed stays in the account’s registry.' : 'Cloudflare had nothing of Binders’ left: the hub has forgotten the cloud.', 'done', { cloud: id })
+        } catch (error) {
+          await store.setRemoving(id, false).catch(() => undefined)
+          await setups.say(kept, `It stopped: ${(error as Error).message}. The cloud is back as it was.`, 'failed', { error: (error as Error).message })
+        }
+      })()
+      return { code }
+    }
+    if (cloud.kind !== 'azure' && cloud.kind !== 'aws') {
+      await store.remove(id)
+      return { removed: true }
+    }
+    if (!setups) throw new Refused('This hub can’t follow a cleanup.')
+    const line = await setups.startTeardown(login(request), cloud, store.list())
+    await store.setRemoving(id, true)
+    return line
+  }))
+  // A cleanup let go of: the cloud takes runs again, as it was.
+  app.post('/api/cloud/clouds/:id/keep', act(async (request) => ({ cloud: await admin(request, 'keep a cloud').setRemoving(decodeURIComponent((request.params as { id: string }).id), false) })))
   app.delete('/api/cloud/clouds/:id', act(async (request) => {
     await admin(request, 'remove a cloud').remove(decodeURIComponent((request.params as { id: string }).id))
     return { ok: true }

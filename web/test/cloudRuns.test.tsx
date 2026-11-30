@@ -231,3 +231,96 @@ describe('Settings → Cloud runners', () => {
     expect(await screen.findByText('The hub dials it at 100.64.0.7, port 4410', {}, { timeout: 4000 })).toBeTruthy()
   })
 })
+
+describe('Settings → Cloud runners: removing a cloud', () => {
+  const aws = { id: 'aws:aws-us-east-1', kind: 'aws', name: 'AWS us-east-1', region: 'us-east-1', addedBy: 'boss', ready: true }
+  const backend = { id: 'aws:aws-us-east-1', kind: 'aws', label: 'AWS Lambda MicroVMs (AWS us-east-1)', ready: true }
+
+  it('cleans up in the cloud too: the line for its own shell, its steps, and the cloud gone when it’s done', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const asked: string[] = []
+    let removing: string | undefined
+    let state = 'waiting'
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url.startsWith('/api/cloud/clouds')) asked.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url === '/api/cloud/clouds') return json(state === 'done' ? { clouds: [], backends: [] } : removing ? { clouds: [{ ...aws, removing }], backends: [] } : { clouds: [aws], backends: [backend] })
+      if (url === '/api/cloud/clouds/aws%3Aaws-us-east-1/teardown') {
+        removing = 'now'
+        return json({ code: 'td-code-12345678901234567', command: 'echo H4sITEAR | base64 -d | gunzip | bash', script: '#!/usr/bin/env bash\nKEEP_IAM=0', open: 'https://us-east-1.console.aws.amazon.com/cloudshell/home?region=us-east-1' })
+      }
+      if (url === '/api/cloud/setup/td-code-12345678901234567') return json({ code: 'td-code-12345678901234567', kind: 'aws', state, steps: state === 'waiting' ? [] : [{ at: 'now', text: 'Deleting the bucket binders-runs-123456789012-us-east-1' }, ...(state === 'done' ? [{ at: 'now', text: 'Done: what Binders made in AWS is deleted, and the hub has forgotten the cloud' }] : [])] })
+      if (url === '/api/cloud/regions') return json({})
+      if (url.startsWith('/api/cloud')) return json({ backends: [], runs: [], live: [], paused: [] })
+      return hub(url, init)
+    }))
+    const opened: string[] = []
+    vi.stubGlobal('open', (href: string) => { opened.push(href); return null })
+    const clipboard: string[] = []
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { clipboard.push(text) } }, configurable: true })
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    fireEvent.click(await screen.findByRole('button', { name: /Remove…/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove AWS us-east-1' })
+    expect(within(dialog).getByText(/the MicroVM image of binders-machine, its network connector/)).toBeTruthy()
+    expect(within(dialog).getByText(/Nothing in it is deleted/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: /Open AWS CloudShell with the line/ }))
+    expect(await within(dialog).findByText('echo H4sITEAR | base64 -d | gunzip | bash')).toBeTruthy()
+    expect(clipboard).toEqual(['echo H4sITEAR | base64 -d | gunzip | bash'])
+    expect(opened).toEqual(['https://us-east-1.console.aws.amazon.com/cloudshell/home?region=us-east-1'])
+    expect(asked).toContain('POST /api/cloud/clouds/aws%3Aaws-us-east-1/teardown')
+    expect(within(dialog).getByRole('button', { name: 'Finish removing it' })).toBeTruthy()
+    expect(within(dialog).queryByText(/Only forget it here/)).toBeNull()
+    state = 'running'
+    expect(await within(dialog).findByText('Deleting the bucket binders-runs-123456789012-us-east-1', {}, { timeout: 4000 })).toBeTruthy()
+    state = 'done'
+    expect(await within(dialog).findByText(/the hub has forgotten the cloud/, {}, { timeout: 4000 })).toBeTruthy()
+    await waitFor(() => expect(asked.filter((a) => a === 'GET /api/cloud/clouds').length).toBeGreaterThan(1))
+    expect(asked.some((a) => a.startsWith('DELETE'))).toBe(false)
+  })
+
+  it('only forgets it here, after asking, and says what stays in the cloud', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const asked: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url.startsWith('/api/cloud/clouds')) asked.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url === '/api/cloud/clouds') return json({ clouds: [aws], backends: [backend] })
+      if (url === '/api/cloud/clouds/aws%3Aaws-us-east-1') return json({ removed: true })
+      if (url.startsWith('/api/cloud')) return json({ backends: [], runs: [], live: [], paused: [] })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    fireEvent.click(await screen.findByRole('button', { name: /Remove…/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove AWS us-east-1' })
+    expect(within(dialog).getByText(/the roles and the hub’s IAM user with its keys stay/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Only forget it here' }))
+    expect(asked.some((a) => a.startsWith('DELETE'))).toBe(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Forget it here only? Press again' }))
+    await waitFor(() => expect(asked).toContain('DELETE /api/cloud/clouds/aws%3Aaws-us-east-1'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('shows a cloud being removed, which takes no runs, and keeps it if asked', async () => {
+    standInHub(() => hubState({ agents: [] }), owner)
+    const hub = globalThis.fetch
+    const asked: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      if (url.startsWith('/api/cloud/clouds')) asked.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url === '/api/cloud/clouds') return json({ clouds: [{ ...aws, removing: '2026-11-30T10:00:00.000Z' }], backends: [] })
+      if (url === '/api/cloud/clouds/aws%3Aaws-us-east-1/keep') return json({ cloud: aws })
+      if (url.startsWith('/api/cloud')) return json({ backends: [], runs: [], live: [], paused: [] })
+      return hub(url, init)
+    }))
+    const { Clouds } = await import('../src/screens/settings/Clouds')
+    await mount(<Clouds />)
+    expect(await screen.findByText('Being removed')).toBeTruthy()
+    expect(screen.getByText(/no runs go to it while it’s being removed/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }))
+    await waitFor(() => expect(asked).toContain('POST /api/cloud/clouds/aws%3Aaws-us-east-1/keep'))
+  })
+})

@@ -401,6 +401,9 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
   const [admin, setAdmin] = useState(false)
   const [index, setIndex] = useState<IndexStats>()
   const [saved, setSaved] = useState<string>()
+  // The "Saved" word goes after a moment; its timer goes with the panel, so it never fires on a page that's gone.
+  const savedTimer = useRef<number>(undefined)
+  useEffect(() => () => window.clearTimeout(savedTimer.current), [])
   const [apiKey, setApiKey] = useState('')
   const [embeddingsKey, setEmbeddingsKey] = useState('')
   const [transcriptionKey, setTranscriptionKey] = useState('')
@@ -470,7 +473,8 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
     if (!result) return false
     setBrain(result.brain)
     setSaved(what)
-    window.setTimeout(() => setSaved(undefined), 1500)
+    window.clearTimeout(savedTimer.current)
+    savedTimer.current = window.setTimeout(() => setSaved(undefined), 1500)
     return true
   }
   const locked = brain.locked ?? {}

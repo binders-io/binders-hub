@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib'
 import type { KV } from '../kv.ts'
 import { Refused } from '../hub.ts'
 import { log } from '../logger.ts'
-import type { CloudStore } from './store.ts'
+import type { CloudConfig, CloudStore } from './store.ts'
 
 // Setting a cloud up in one paste (Settings → Cloud runners). The hub makes a one-time code and a line to paste in the
 // cloud's own shell (Azure Cloud Shell, AWS CloudShell), signed in there already: the line is the whole script, with the
@@ -31,7 +31,21 @@ export interface SetupView {
   cloud?: string
   /** Cloudflare accounts to choose from, when the token reaches more than one. */
   accounts?: { id: string; name: string }[]
+  /** A cloud being taken out of its cloud (a teardown, not a setup): its id, forgotten by the hub when it's done. */
+  removing?: string
 }
+
+/** A cloud's subscription and resource group, from any of its Azure resource ids or addresses. */
+export function azureScope(config: Pick<CloudConfig, 'group' | 'job' | 'endpoint'>) {
+  for (const text of [config.group, config.job, config.endpoint]) {
+    const found = /\/subscriptions\/([0-9a-f-]{36})\/resourceGroups\/([\w.()-]+)/i.exec(text ?? '')
+    if (found) return { subscription: found[1]!, group: found[2]! }
+  }
+  return undefined
+}
+
+/** An AWS cloud's account, from its role's or its image's ARN. */
+export const awsAccount = (config: Pick<CloudConfig, 'role' | 'image'>) => /^arn:aws[\w-]*:[\w-]+:[\w-]*:(\d{12}):/.exec(config.role ?? config.image ?? '')?.[1]
 
 interface Kept extends SetupView {
   by: string
@@ -257,6 +271,7 @@ export class CloudSetups {
     const kept = await this.load(code)
     if (!kept || kept.state === 'done' || !kept.seal) throw new Refused('That setup is over, or was never begun: make another line.')
     const result = openSealed(line, kept.seal)
+    if (kept.removing) return this.finishTeardown(kept)
     await this.step(kept, `Connecting the hub to ${words[kept.kind]}`, 'connecting')
     void this.connect(kept, result)
   }
@@ -273,8 +288,11 @@ export class CloudSetups {
       kept.error = body.failed.slice(0, 400)
       await this.step(kept, kept.error, 'failed')
     } else if (body.result && typeof body.result === 'object') {
-      await this.step(kept, `Connecting the hub to ${words[kept.kind]}`, 'connecting')
-      void this.connect(kept, body.result as Record<string, unknown>)
+      if (kept.removing) await this.finishTeardown(kept)
+      else {
+        await this.step(kept, `Connecting the hub to ${words[kept.kind]}`, 'connecting')
+        void this.connect(kept, body.result as Record<string, unknown>)
+      }
     }
     return true
   }
@@ -300,6 +318,57 @@ export class CloudSetups {
     }
     kept.error = why
     await this.step(kept, `The hub couldn’t connect: ${why}`, 'failed')
+  }
+
+  /**
+   * A cloud taken out of its cloud, not only off the hub: a line for the cloud's own shell (scripts/*-teardown.sh) that
+   * deletes what its setup made there, and tells the hub, which forgets the cloud (finishTeardown). `others` are the
+   * hub's other clouds: an AWS account another still uses keeps its roles and IAM user.
+   */
+  async startTeardown(by: string, cloud: CloudConfig, others: CloudConfig[]) {
+    if (cloud.kind !== 'azure' && cloud.kind !== 'aws') throw new Refused('Only an Azure or AWS cloud is taken out from its own shell.')
+    const values: Record<string, string> = { __HUB__: this.o.publicUrl }
+    if (cloud.kind === 'azure') {
+      const scope = azureScope(cloud)
+      if (!scope) throw new Refused('The hub doesn’t know which subscription and resource group this cloud is in: remove it from the hub only, and delete the resource group binders-runs yourself.')
+      // Every Azure cloud in a subscription is in its one group binders-runs: while another on the hub is, the group,
+      // its network and a service principal they share stay. The hub's firewall rule has one name for every job.
+      const sharing = others.filter((o) => o.id !== cloud.id && o.kind === 'azure' && azureScope(o)?.subscription === scope.subscription && azureScope(o)?.group === scope.group)
+      const network = !!cloud.job && !sharing.some((o) => o.job)
+      // A job's network was peered with the hub's: the teardown takes that peering off the hub's network too.
+      const facts = network ? await this.o.facts?.().catch(() => ({}) as HubFacts) : undefined
+      Object.assign(values, {
+        __SUBSCRIPTION__: scope.subscription,
+        __GROUP__: scope.group,
+        __KEEP_GROUP__: sharing.length ? '1' : '0',
+        __CLIENT_ID__: cloud.identity === 'principal' && !sharing.some((o) => o.clientId === cloud.clientId) ? cloud.clientId ?? '' : '',
+        __HUB_VM__: facts?.azure?.vm ?? '',
+        __KEEP_RULE__: others.some((o) => o.id !== cloud.id && o.kind === 'azure' && o.job) ? '1' : '0',
+      })
+    } else {
+      const account = awsAccount(cloud) ?? ''
+      const shared = !!account && others.some((o) => o.id !== cloud.id && o.kind === 'aws' && awsAccount(o) === account)
+      Object.assign(values, { __REGION__: cloud.region ?? '', __ACCOUNT__: account, __KEEP_IAM__: shared ? '1' : '0' })
+    }
+    const code = randomBytes(18).toString('base64url')
+    const pair = generateKeyPairSync('x25519')
+    const kept: Kept = { code, kind: cloud.kind, ...(cloud.region ? { region: cloud.region } : {}), reach: cloud.reach ?? 'machine', by, at: new Date().toISOString(), state: 'waiting', steps: [], seal: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(), removing: cloud.id }
+    await this.save(kept)
+    Object.assign(values, { __CODE__: code, __SEAL__: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') })
+    for (const value of Object.values(values)) if (/['\n\\]/.test(value)) throw new Refused('A value of this cloud can’t go in the script as it is.')
+    const read = (name: string) => readFile(new URL(`./scripts/${name}.sh`, import.meta.url), 'utf8')
+    const [template, common] = await Promise.all([read(`${cloud.kind}-teardown`), read('common')])
+    const script = template.replace('# __COMMON__\n', common).replace(/__([A-Z_]+)__/g, (name) => values[name] ?? name)
+    return { code, command: `echo ${gzipSync(script, { level: 9 }).toString('base64')} | base64 -d | gunzip | bash`, script, open: shellFor(cloud.kind, cloud.region ?? '') }
+  }
+
+  /** A teardown done: the cloud forgotten by the hub, and said so. */
+  private async finishTeardown(kept: Kept) {
+    const id = kept.removing!
+    if (this.o.clouds.list().some((c) => c.id === id)) await this.o.clouds.remove(id)
+    kept.cloud = id
+    await this.step(kept, `Done: what Binders made in ${words[kept.kind]} is deleted, and the hub has forgotten the cloud`, 'done')
+    log.info({ cloud: id }, 'A cloud was taken out of its cloud and off the hub')
   }
 
   /** A setup the hub does itself, from a token (Cloudflare): begun with its first step said. */

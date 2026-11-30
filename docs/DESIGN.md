@@ -761,6 +761,21 @@ Built so far:
   (`hub/src/cloud/cloudflare.ts`). A machine of yours: the line that makes it a host, and the page saying when it links.
   Each cloud is kept in the hub's store with its secret sealed, a backend at once, and back when the hub starts
   again; one set up again takes the place of the one before.
+- **Removing a cloud, with its cleanup** (Settings → Cloud runners → Remove…). The dialog offers *Clean up in the cloud
+  too* or *Only forget it here* (`DELETE /api/cloud/clouds/<id>`, which leaves everything in the cloud and says what
+  stays). The cleanup (`POST /api/cloud/clouds/<id>/teardown`) marks the cloud `removing` at once, which takes its
+  backend away so no run goes to it, and *Keep it* (`POST …/keep`) puts it back. Azure and AWS get a line for their own
+  shell, made and followed like a setup's (same code, steps, report and sealed paste-back; `startTeardown` in
+  `setup.ts`), whose script (`scripts/{azure,aws}-teardown.sh`) deletes only what the setup named, is safe to run
+  again, and ends with the hub forgetting the cloud. Azure: the peering `binders-runs-…` the setup made on the hub's
+  network and the firewall rule `AllowBindersRuns` (for a job whose machines reach the hub), the resource group
+  (subscription and group read from the cloud's own resource ids, `azureScope`), and the service principal made for
+  the hub when it had no identity of its own. AWS (the shell must be in the cloud's account, read from its ARNs): its
+  MicroVMs still on, the network connector (waited out, as its network interfaces hold the security group), the
+  MicroVM image, the security group `binders-runs` and the rules in other groups that let it in, the bucket, and the
+  account-wide roles and IAM user unless another AWS cloud on the hub is in the same account. Cloudflare: the hub
+  deletes the container application and the Worker itself with a token like the setup's (`removeCloudflare`), and
+  says the image in the account's registry stays.
 - **Templates**: an agent's cloud settings can say what each machine runs in its workspace before the job
   (`setup`, Before each job: `mise install && npm ci`), with its output said as it goes and a failure ending the run
   with why. On a Docker host each Binder has a cache volume (`binders-cache-<binder>`, at the machine's

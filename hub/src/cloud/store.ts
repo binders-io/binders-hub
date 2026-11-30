@@ -43,6 +43,8 @@ export interface CloudConfig {
   reach?: 'machine' | 'hub'
   /** Its prices, where an admin gave its own (a discount, another region): the list prices otherwise (cost.ts). */
   rates?: Rates
+  /** Being taken out of its cloud since then (a teardown under way): no run goes to it meanwhile. */
+  removing?: string
   addedBy: string
   addedAt: string
 }
@@ -184,7 +186,7 @@ export class CloudStore {
   async load() {
     const kept = await this.kv.get(listKey).catch(() => null)
     this.clouds = kept ? (JSON.parse(kept) as CloudConfig[]) : []
-    for (const config of this.clouds) this.backends.add(backendOf(config, await this.secretOf(config.id), this.fetchImpl))
+    for (const config of this.clouds) if (!config.removing) this.backends.add(backendOf(config, await this.secretOf(config.id), this.fetchImpl))
     return this
   }
 
@@ -244,6 +246,29 @@ export class CloudStore {
   /** The prices an admin gave a cloud, if any. */
   ratesOf(id: string): Rates | undefined {
     return this.clouds.find((c) => c.id === id)?.rates
+  }
+
+  /** One cloud, as kept. */
+  get(id: string) {
+    return this.clouds.find((c) => c.id === id)
+  }
+
+  /**
+   * A cloud being taken out of its cloud: no run goes to it from now on (its backend is gone), and it says so; or, its
+   * teardown let go, it's a backend again.
+   */
+  async setRemoving(id: string, removing: boolean) {
+    const config = this.clouds.find((c) => c.id === id)
+    if (!config) throw new Refused('No such cloud.')
+    if (removing) {
+      config.removing = new Date().toISOString()
+      this.backends.remove(id)
+    } else {
+      delete config.removing
+      if (!this.backends.get(id)) this.backends.add(backendOf(config, await this.secretOf(id), this.fetchImpl))
+    }
+    await this.kv.set(listKey, JSON.stringify(this.clouds))
+    return config
   }
 
   async remove(id: string) {

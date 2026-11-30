@@ -83,12 +83,18 @@ export interface RunRecord {
   outcome: 'done' | 'failed' | 'stopped'
   why?: string
   minutes: number
+  /** Whether its cloud started a machine for it: one whose start was refused cost nothing. Unknown for runs before this. */
+  machine?: boolean
 }
+
 
 /** The cores and memory a run of a size gets on a backend. */
 export const resourcesOf = (backend: RunBackend | undefined, size: CloudSize) => backend?.resources?.(size) ?? { cpus: cloudSizes[size].cpus, memoryGb: cloudSizes[size].memoryGb }
 /** The month a time falls in, as history is kept by. */
 export const monthOf = (at: string | number) => new Date(at).toISOString().slice(0, 7)
+/** How many machines in a row may fail to start before a backend is left alone, and for how long. */
+const refusalsBeforePause = 3
+const pauseMs = 15 * 60_000
 const historyKey = (binder: string, month: string) => `cloud-run-history:${binder}:${month}`
 
 /** A Binder's runs kept from `from` to `to` (months, yyyy-mm), oldest first. */
@@ -215,6 +221,17 @@ export class CloudRuns {
   private runs = new Map<string, Run>()
   /** Jobs held off after a run that didn't do them, by job key: how many times, and until when. */
   private tries = new Map<string, { count: number; until: number }>()
+  /**
+   * Backends whose machines didn't start, in a row: after three, none is asked for another for 15 minutes, so a cloud
+   * that refuses every start (a setting it won't take, a quota) isn't asked for one for every job in reach.
+   */
+  private refused = new Map<string, { count: number; until: number; why: string }>()
+
+  /** The backends not being asked for machines for now, until when, and why. */
+  paused(): { backend: string; until: string; why: string }[] {
+    const now = this.now()
+    return [...this.refused].filter(([, r]) => r.until > now).map(([backend, r]) => ({ backend, until: new Date(r.until).toISOString(), why: r.why }))
+  }
   /** The agents whose runs were last shown, so one with none left is shown with none. */
   private shown = new Set<string>()
   private timer?: NodeJS.Timeout
@@ -304,11 +321,14 @@ export class CloudRuns {
       if (!found) return
       const backend = this.o.backends.pick(settings.backend, this.o.space)
       if (!backend) return
-      await this.launch(agent, found, backend)
+      if ((this.refused.get(backend.id)?.until ?? 0) > now) return
+      // A machine that didn't start: no other is asked for this round.
+      if (!(await this.launch(agent, found, backend))) return
     }
   }
 
-  private async launch(agent: Agent, found: Found, backend: RunBackend) {
+  /** A machine started for an agent's job; false when its cloud didn't start one. */
+  private async launch(agent: Agent, found: Found, backend: RunBackend): Promise<boolean> {
     const now = this.now()
     const settings = agent.cloud!
     const minutes = Math.min(cloudLongest, Math.max(5, settings.minutes ?? (agent.runner?.timeoutMinutes ?? defaultRunner.timeoutMinutes) + 10))
@@ -325,15 +345,29 @@ export class CloudRuns {
       const env = { BINDERS_URL: backend.hubUrl ?? this.o.hubUrl, BINDERS_TOKEN: token, BINDERS_RUN: run.id, ...(run.relay ? { BINDERS_RELAY_KEY: run.relay } : {}) }
       const started = await backend.start({ id: run.id, agent: { id: agent.id, name: agent.name }, binder: this.o.space, env, size: run.size, minutes, image: this.o.image ?? defaultImage })
       // Ended already, while it started (a machine quicker than its own start's answer): nothing more to keep.
-      if (!this.runs.has(run.id)) return
+      if (!this.runs.has(run.id)) return true
       run.ref = started.ref
+      this.refused.delete(backend.id)
       this.relay(run, backend)
       if (run.state === 'launching') run.state = 'booting'
       log.info({ space: this.o.space, run: run.id, agent: agent.name, job: run.job, backend: backend.id }, 'A cloud run started')
     } catch (err) {
-      await this.end(run, `${backend.label} didn’t start its machine: ${err instanceof Error ? err.message : String(err)}`, true)
+      const why = `${backend.label} didn’t start its machine: ${err instanceof Error ? err.message : String(err)}`
+      const refused = this.refused.get(backend.id) ?? { count: 0, until: 0, why }
+      refused.count += 1
+      refused.why = why
+      if (refused.count >= refusalsBeforePause) {
+        refused.until = this.now() + pauseMs
+        refused.count = 0
+        log.warn({ space: this.o.space, backend: backend.id, why }, 'A cloud’s machines didn’t start three times in a row: none is asked for, for 15 minutes')
+      }
+      this.refused.set(backend.id, refused)
+      await this.end(run, why, true)
+      await this.save()
+      return false
     }
     await this.save()
+    return true
   }
 
   /** The relay's channel to a run's machine, kept open while it runs, for a backend that has the hub reach its machines. */
@@ -405,6 +439,7 @@ export class CloudRuns {
       backend: run.backend, kind: backend?.kind ?? (run.backend.split(':')[0] as RunBackend['kind']), ...(backend?.pricing ? { pricing: backend.pricing } : {}), size: run.size, ...resourcesOf(backend, run.size),
       startedAt: run.since, ...(run.bootedAt ? { bootedAt: run.bootedAt } : {}), endedAt, outcome, ...(why ? { why: why.slice(0, 300) } : {}),
       minutes: Math.max(0, Math.round(((Date.parse(endedAt) - Date.parse(run.since)) / 60_000) * 100) / 100),
+      machine: !!run.ref,
     }
     const kv = this.o.historyKv ?? this.o.kv
     const key = historyKey(this.o.space, monthOf(endedAt))

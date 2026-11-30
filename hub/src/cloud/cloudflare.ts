@@ -138,3 +138,30 @@ export async function deployCloudflare(options: { token: string; account: string
   await call(`/accounts/${account}/workers/scripts/${workerName}/subdomain`, { method: 'POST', body: JSON.stringify({ enabled: true }) })
   return { url: `https://${workerName}.${subdomain}.workers.dev`, secret }
 }
+
+/**
+ * What the hub made in a Cloudflare account, deleted with a token like the one it was made with: the container
+ * application, then the Worker (with its Durable Objects), in each account the token reaches that has it. The image the
+ * hub pushed to the account's registry stays: Cloudflare keeps those per account, and it's said so.
+ */
+export async function removeCloudflare(options: { token: string; fetch?: typeof fetch; say: Say }): Promise<{ accounts: number }> {
+  const fetchImpl = options.fetch ?? fetch
+  const call = cloudflare(options.token, fetchImpl)
+  let found = 0
+  for (const account of await accountsOf(options.token, fetchImpl)) {
+    const applications = await call<{ id: string; name: string }[]>(`/accounts/${account.id}/containers/applications`).catch(() => [])
+    const there = applications.find((a) => a.name === workerName)
+    const worker = await call<unknown>(`/accounts/${account.id}/workers/scripts/${workerName}/settings`).then(() => true, () => false)
+    if (!there && !worker) continue
+    found += 1
+    if (there) {
+      await options.say(`Deleting the container application ${workerName} in ${account.name}`)
+      await call(`/accounts/${account.id}/containers/applications/${there.id}`, { method: 'DELETE' })
+    }
+    if (worker) {
+      await options.say(`Deleting the Worker ${workerName} and its Durable Objects in ${account.name}`)
+      await call(`/accounts/${account.id}/workers/scripts/${workerName}?force=true`, { method: 'DELETE' })
+    }
+  }
+  return { accounts: found }
+}

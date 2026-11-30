@@ -53,7 +53,7 @@ aws iam attach-role-policy --role-name binders-microvm-network --policy-arn arn:
 sleep 10
 
 say 'Building the MicroVM image of binders-machine (a few minutes)'
-MICROVM_IMAGE=$(aws lambda-microvms list-microvm-images --output json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((i.get("imageArn") or i.get("arn") or "" for i in d.get("images", d.get("microvmImages", [])) if i.get("name") == "binders-machine"), ""))' || true)
+MICROVM_IMAGE=$(aws lambda-microvms list-microvm-images --output json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((i.get("imageArn") or "" for i in d.get("items", d.get("images", [])) if i.get("name") == "binders-machine"), ""))' || true)
 if [ -z "$MICROVM_IMAGE" ]; then
   MICROVM_IMAGE=$(aws lambda-microvms create-microvm-image --name binders-machine --code-artifact "uri=s3://$BUCKET/binders-machine.zip" \
     --base-image-arn "arn:aws:lambda:$REGION:aws:microvm-image:al2023-1" --build-role-arn "$BUILD_ROLE" \

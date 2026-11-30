@@ -48,7 +48,12 @@ export function ratesFor(pricing: Pricing | undefined, own?: Rates): Rates {
 const cents = (dollars: number) => Math.round(dollars * 10_000) / 10_000
 
 /** A run's cost: its cores and memory for its minutes, and its start. */
-export function runCost(run: Pick<RunRecord, 'cpus' | 'memoryGb' | 'minutes'>, rates: Rates): number {
+/** Whether a run kept had a machine started for it: said, or for a run kept before that was, read from why it ended. */
+export const hadMachine = (record: Partial<Pick<RunRecord, 'machine' | 'why'>>) => record.machine ?? !/didn’t start its machine/.test(record.why ?? '')
+
+export function runCost(run: Pick<RunRecord, 'cpus' | 'memoryGb' | 'minutes'> & Partial<Pick<RunRecord, 'machine' | 'why'>>, rates: Rates): number {
+  // A start the cloud refused started no machine, and costs nothing.
+  if (!hadMachine(run)) return 0
   const hours = run.minutes / 60
   return cents(hours * ((rates.perCpuHour ?? 0) * run.cpus + (rates.perGiBHour ?? 0) * run.memoryGb) + (rates.perRunStart ?? 0))
 }

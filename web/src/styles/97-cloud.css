@@ -38,5 +38,23 @@
 /* Cloud runners' telemetry: the month's totals, its tables side by side where there's room, a cloud's own prices. */
 .cloud-month input { max-width: 200px; }
 .cloud-totals { margin: 8px 0; font-size: 14px; }
-.cloud-totals-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .cloud-row-actions { display: inline-flex; align-items: center; gap: 6px; }
+/* A month's runs by cloud, agent and Binder: each name with its runs, time and cost beside it, the name given the room. */
+.cloud-breakdowns { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-12); margin-bottom: var(--space-12); }
+.cloud-breakdown { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--space-12) var(--space-16); }
+.cloud-breakdown h4 { margin: 0 0 var(--space-8); font: 600 var(--font-12)/var(--leading-12) var(--body); color: var(--muted); }
+.cloud-breakdown ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-8); }
+.cloud-breakdown li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px var(--space-12); font-size: var(--font-14); }
+.cloud-breakdown-name { min-width: 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.cloud-breakdown-nums { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A table cell of two lines: the fact, and under it, quieter, what goes with it (one line each, the whole in its title). */
+.cell-two { display: grid; gap: 2px; min-width: 0; white-space: normal; }
+.cell-two > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-two-under { font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); font-weight: 400; }
+/* Removing a cloud: with its cleanup, or forgotten here only. */
+.cloud-remove { display: grid; gap: var(--space-16); }
+.cloud-remove section { display: grid; gap: var(--space-8); }
+.cloud-remove section + section { padding-top: var(--space-16); border-top: 1px solid var(--line); }
+.cloud-remove h4 { margin: 0; font: 600 var(--font-14)/var(--leading-14) var(--body); color: var(--text); }
+.cloud-remove p { margin: 0; }
+.cloud-remove-token { display: grid; gap: var(--space-8); }
