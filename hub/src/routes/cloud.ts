@@ -16,10 +16,15 @@ import type { Agent } from '../../../shared/work.ts'
  * the catalogue, else its endpoint's, by the API it speaks.
  */
 export function runModelOf(agent: Agent, inference: Inference | undefined, binder: string): { protocol: 'anthropic' | 'openai'; name?: string } | undefined {
+  // The API its tool speaks, which the hub translates the model's to and from (inference/translate): so a runner points
+  // Claude Code at Anthropic's and OpenCode or Codex at OpenAI's, whichever the model speaks. Binders' own agent asks in
+  // the model's own.
+  const tool = agent.runner?.tool
+  const speaks = tool === 'claude' ? 'anthropic' as const : tool === 'opencode' || tool === 'codex' ? 'openai' as const : undefined
   const fromHub = agent.model && inference ? inference.resolve(agent.model, binder) : undefined
-  if (fromHub && typeof fromHub !== 'string') return { protocol: fromHub.api === 'anthropic' ? 'anthropic' : 'openai', name: fromHub.model.name }
+  if (fromHub && typeof fromHub !== 'string') return { protocol: speaks ?? (fromHub.api === 'anthropic' ? 'anthropic' : 'openai'), name: fromHub.model.name }
   const endpoint = agent.endpoint
-  return endpoint && endpoint.kind !== 'brain' ? { protocol: endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
+  return endpoint && endpoint.kind !== 'brain' ? { protocol: speaks ?? endpoint.kind, ...(endpoint.model ? { name: endpoint.model } : {}) } : undefined
 }
 
 export async function cloudRoutes(app: FastifyInstance, context: Context) {

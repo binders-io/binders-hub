@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "body": {
+    "model": "DeepSeek-V4.1-Flash-1017",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You name conversations so the user can find them later in a list of past sessions.\n\nYou will receive the first message of a conversation, or for an ongoing conv…"
+      },
+      {
+        "role": "user",
+        "content": "Here is the first message of the conversation:\n\n<message>\nRead notes.txt in this folder with your read tool, then say the number in it, and nothing else.\n</message>\n\nReply with only the title."
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}

@@ -1,0 +1,25 @@
+200 text/event-stream; charset=utf-8
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"reasoning_content":null,"role":"assistant","content":""},"logprobs":null,"finish_reason":null,"matched_stop":null}]}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":"call_5dfda434e6d24eea9aefc3da","index":0,"type":"function","function":{"name":"read","arguments":""}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"{"}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"\"path\""}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":": "}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"\""}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"notes.txt"}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"\""}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":[{"id":null,"index":0,"type":"function","function":{"name":null,"arguments":"}"}}]},"logprobs":null,"finish_reason":null,"matched_stop":null}],"usage":null}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[{"index":0,"delta":{"reasoning_content":null},"logprobs":null,"finish_reason":"tool_calls","matched_stop":1}]}
+
+data: {"id":"56f8034aecfc4a34b46d14f692f99d55","object":"chat.completion.chunk","created":1795994748,"model":"DeepSeek-V4.1-Flash-1017","choices":[],"usage":{"prompt_tokens":11393,"total_tokens":11431,"completion_tokens":38,"prompt_tokens_details":{"cached_tokens":0},"reasoning_tokens":0,"completion_tokens_details":{"reasoning_tokens":0}}}
+
+data: [DONE]
+

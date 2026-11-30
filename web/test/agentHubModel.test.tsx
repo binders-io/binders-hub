@@ -36,11 +36,11 @@ async function editing(agents: Agent[]) {
 }
 
 describe('an agent’s model from the hub', () => {
-  it('offers Claude Code the hub’s models that speak Anthropic’s API, with one for small jobs, and saves them', async () => {
+  it('offers Claude Code every chat model the hub has (it translates), with one for small jobs, and saves them', async () => {
     const { dialog, patched, given } = await editing([claude])
     fireEvent.click(within(dialog).getByRole('radio', { name: /^From the hub/ }))
     const list = await within(dialog).findByRole('list', { name: 'The hub’s models' })
-    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5'])
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5', 'DeepSeek-V4.1-Flash-1017'])
     fireEvent.click(within(list).getByRole('button', { name: 'claude-sonnet-5-5' }))
     fireEvent.change(within(dialog).getByLabelText(/^For small jobs/), { target: { value: 'foundry/claude-haiku-5-5' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
@@ -65,11 +65,11 @@ describe('an agent’s model from the hub', () => {
     await waitFor(() => expect(given).toEqual([{ model: '', smallModel: '' }]))
   })
 
-  it('offers OpenCode only the models that speak OpenAI’s API', async () => {
+  it('offers OpenCode every chat model too, with no small one', async () => {
     const { dialog } = await editing([{ ...claude, provider: 'other', runner: { ...defaultRunner, tool: 'opencode' } }])
     fireEvent.click(within(dialog).getByRole('radio', { name: /^From the hub/ }))
     const list = await within(dialog).findByRole('list', { name: 'The hub’s models' })
-    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['DeepSeek-V4.1-Flash-1017'])
+    expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5', 'DeepSeek-V4.1-Flash-1017'])
     expect(within(dialog).queryByLabelText(/^For small jobs/)).toBeNull()
   })
 })

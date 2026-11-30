@@ -79,7 +79,7 @@ describe('models through the hub', () => {
     }
   })
 
-  it('refuse a key that isn’t a run’s that’s on, and a tool that doesn’t speak the agent’s model’s protocol', async () => {
+  it('refuse a key that isn’t a run’s that’s on, and translate for a tool that doesn’t speak the agent’s model’s protocol', async () => {
     const set = await setUp((url) => ({ kind: 'anthropic', baseUrl: url, model: 'claude-agent-model', takes: { cards: true, chats: false, debriefs: false, challenges: false } }))
     try {
       const unknown = await fetch(`${set.url}/api/cloud/model/anthropic/v1/messages`, { method: 'POST', headers: { 'x-api-key': 'bnr_made-up', 'content-type': 'application/json' }, body: '{}' })
@@ -88,10 +88,11 @@ describe('models through the hub', () => {
       await set.auth.revokeRun('run-1')
       assert.equal((await fetch(`${set.url}/api/cloud/model/anthropic/v1/messages`, { method: 'POST', headers: { 'x-api-key': set.token, 'content-type': 'application/json' }, body: '{}' })).status, 401, 'its run ended')
       const other = await set.auth.issueRunToken('a1', 'test', 'run-1', 'card-1', 3600)
-      const wrong = await fetch(`${set.url}/api/cloud/model/openai/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${other}`, 'content-type': 'application/json' }, body: '{}' })
-      assert.equal(wrong.status, 422)
-      assert.match(((await wrong.json()) as { error: { message: string } }).error.message, /OpenCode needs a server that speaks OpenAI’s/)
-      assert.equal(set.models.seen.length, 0, 'nothing reached the model')
+      // OpenCode's chat request to the agent's Claude: the hub asks Claude in its own API, and answers in OpenAI's.
+      const translated = await fetch(`${set.url}/api/cloud/model/openai/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${other}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'x', stream: true, messages: [{ role: 'user', content: 'hi' }] }) })
+      assert.equal(translated.status, 200)
+      assert.match(await translated.text(), /chat\.completion\.chunk[\s\S]*\[DONE\]/)
+      assert.deepEqual([set.models.seen.length, set.models.seen[0]?.path, set.models.seen[0]?.headers['x-api-key']], [1, '/v1/messages', 'sk-agent-key'])
     } finally {
       await set.close()
     }

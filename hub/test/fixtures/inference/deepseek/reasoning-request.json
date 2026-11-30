@@ -1,0 +1,1 @@
+{ "method": "POST", "path": "/v1/chat/completions", "body": { "model": "DeepSeek-V4.1-Flash-1017", "stream": true, "stream_options": { "include_usage": true }, "reasoning_effort": "high", "max_tokens": 2000, "messages": [ { "role": "user", "content": "What is 17 times 23? Think it through briefly, then answer with the number alone." } ] } }

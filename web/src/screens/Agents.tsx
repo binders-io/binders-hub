@@ -43,8 +43,8 @@ const modelHomeWords = (tool: AgentTool): [string, string] => (tool === 'binders
 /** A model from the hub's catalogue, in words: its name, from the hub. */
 const hubModelWords = (id: string) => `${id.slice(id.indexOf('/') + 1)} from the hub`
 
-/** Whether a catalogue model speaks what a tool asks in, until the hub translates: Binders' own agent takes any. */
-const fitsTool = (tool: AgentTool, m: CatalogueModel) => m.jobs.includes('chat') && !m.hidden && (tool === 'claude' ? m.api === 'anthropic' : tool === 'opencode' ? m.api !== 'anthropic' : true)
+/** Whether a tool can be given a catalogue model: any chat model, the hub translating its API, but OpenAI's Responses API for Claude Code. */
+const fitsTool = (tool: AgentTool, m: CatalogueModel) => m.jobs.includes('chat') && !m.hidden && !(tool === 'claude' && m.api === 'openai-responses')
 
 /** What a model server on the machine has to speak, for each tool that can use one. */
 const machineModelHelp = (tool: AgentTool) => (tool === 'claude'
@@ -536,7 +536,7 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
                   </select>
                 </Field>
               )}
-              {!catalogue.some((m) => fitsTool(runner.tool, m)) && <p className="field-hint">The hub has no model {runner.tool === 'claude' ? 'that speaks Anthropic’s API' : 'that speaks OpenAI’s API'} yet: add one in Settings → Inference providers.</p>}
+              {!catalogue.some((m) => fitsTool(runner.tool, m)) && <p className="field-hint">The hub has no chat model yet: add one in Settings → Inference providers.</p>}
             </div>
           )}
           {onMachine && (

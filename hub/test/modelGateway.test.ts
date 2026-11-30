@@ -132,11 +132,13 @@ describe('models through the hub, for every agent', () => {
       assert.equal(await asked('claude-other'), 'claude-other', 'by its name, the only one of that name')
       assert.equal(await asked('claude-haiku-5-5'), 'claude-small', 'a small job, on its small model')
       assert.equal(await asked('claude-opus-5-5'), 'claude-main', 'anything else, on its own')
-      const wrongApi = await ask(set.url, set.agentToken, 'lab/qwen3')
-      assert.equal(wrongApi.status, 422)
-      assert.match(((await wrongApi.json()) as { error: { message: string } }).error.message, /qwen3 speaks OpenAI’s API, which Claude Code doesn’t/)
+      // A model in OpenAI's chat API, named by Claude Code: asked in its own API, the hub translating.
+      const otherApi = await ask(set.url, set.agentToken, 'lab/qwen3')
+      assert.equal(otherApi.status, 200)
+      await otherApi.text()
+      assert.deepEqual([set.models.seen.at(-1)!.path, set.models.seen.at(-1)!.model], ['/v1/chat/completions', 'qwen3'])
       const listed = await (await fetch(`${set.url}/api/model/openai/v1/models`, { headers: { authorization: `Bearer ${set.agentToken}` } })).json() as { data: { id: string }[] }
-      assert.deepEqual(listed.data.map((m) => m.id), ['claude-main', 'lab/qwen3'])
+      assert.deepEqual(listed.data.map((m) => m.id), ['claude-main', 'lab/claude-main', 'lab/claude-small', 'lab/claude-other', 'lab/qwen3'], 'its own first, then every chat model: the hub translates')
     } finally {
       await set.close()
     }

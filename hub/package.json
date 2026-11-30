@@ -36,6 +36,7 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
+    "openai": "^7.65.0",
     "typescript": "^7.0.2"
   },
   "overrides": {

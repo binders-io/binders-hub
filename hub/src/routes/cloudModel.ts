@@ -4,6 +4,8 @@ import type { Agent } from '../../../shared/work.ts'
 import type { CatalogueModel } from '../../../shared/inference.ts'
 import { splitModelId } from '../../../shared/inference.ts'
 import { ModelUsage } from '../inference/usage.ts'
+import { anthropicToChat, chatToAnthropic, estimateTokens } from '../inference/translate/requests.ts'
+import { AnthropicToChatStream, ChatToAnthropicStream, anthropicToChatCompletion, chatToAnthropicMessage, translatedError } from '../inference/translate/answers.ts'
 import { log } from '../logger.ts'
 import type { Context } from './context.ts'
 
@@ -33,6 +35,9 @@ const keepAliveMs = 15_000
 
 /** A model as the hub reaches it for a request: its name there, its key, its address, and how it's reached. */
 interface Target {
+  /** The API it's asked in: the tool's, or the other one, which the hub translates to and from. */
+  api: Protocol
+  maxOutput?: number
   model?: string
   /** Its catalogue id, for what it used: none for an endpoint given on the agent's card. */
   id?: string
@@ -81,17 +86,16 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     const found = inference.resolve(id, space.id)
     if (typeof found === 'string') return `${agent.name}’s model: ${found}`
     if (brainSettings?.get().localOnly && !found.model.local) return `Local AI only is on, and ${found.model.name} runs outside the hub’s own network.`
-    const speaks = found.api === 'anthropic' ? 'anthropic' : 'openai'
-    if (speaks !== protocol) return protocol === 'anthropic'
-      ? `${found.model.name} speaks OpenAI’s API, which Claude Code doesn’t: name a Claude model, or have the agent run OpenCode or Binders’ own agent.`
-      : `${found.model.name} is asked in Anthropic’s API, which this tool doesn’t speak: name one that speaks OpenAI’s.`
+    const speaks: Protocol = found.api === 'anthropic' ? 'anthropic' : 'openai'
+    // OpenAI's Responses API isn't one the hub translates to yet.
+    if (protocol === 'anthropic' && found.api === 'openai-responses') return `${found.model.name} is asked in OpenAI’s Responses API, which the hub doesn’t translate Claude Code’s requests to yet: name one that speaks Anthropic’s API or OpenAI’s chat API.`
     let reach: typeof fetch = fetch
     if (found.machine) {
       if (!brainMachines?.get(found.machine)) return `The machine ${found.model.name} is on isn’t on this hub any more.`
       reach = brainMachines.fetchVia(found.machine)
     }
-    const base = protocol === 'anthropic' ? (found.baseURL ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : found.baseURL!.replace(/\/+$/, '')
-    return { model: found.model.name, id, key: found.apiKey, base, reach }
+    const base = speaks === 'anthropic' ? (found.baseURL ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : found.baseURL!.replace(/\/+$/, '')
+    return { api: speaks, ...(found.model.maxOutput ? { maxOutput: found.model.maxOutput } : {}), model: found.model.name, id, key: found.apiKey, base, reach }
   }
 
   /**
@@ -101,25 +105,26 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
    */
   const targetFor = async (space: Space, agent: Agent, protocol: Protocol, named: string): Promise<Target | string> => {
     const models = usable(space)
-    const fits = (m: CatalogueModel) => (m.api === 'anthropic') === (protocol === 'anthropic')
     if (named && splitModelId(named) && models.some((m) => m.id === named)) return reachOf(space, agent, named, protocol)
-    const byName = models.filter((m) => m.name === named && fits(m))
-    if (named && byName.length === 1) return reachOf(space, agent, byName[0]!.id, protocol)
+    // By name: one that speaks the tool's API first, else the one of that name the hub translates for.
+    const byName = models.filter((m) => m.name === named)
+    const speaking = byName.filter((m) => (m.api === 'anthropic') === (protocol === 'anthropic'))
+    const one = speaking.length === 1 ? speaking[0] : byName.length === 1 ? byName[0] : undefined
+    if (named && one) return reachOf(space, agent, one.id, protocol)
     const small = !!agent.smallModel && /haiku|small|mini\b/i.test(named)
     if (small) return reachOf(space, agent, agent.smallModel!, protocol)
     if (agent.model) return reachOf(space, agent, agent.model, protocol)
     const endpoint = agent.endpoint
     if (!endpoint || endpoint.kind === 'brain') return `${agent.name} has no model from the hub: give it one on its card (Its model → From the hub), or name one the hub has.`
-    if (protocol === 'anthropic' && endpoint.kind !== 'anthropic') return `${agent.name}’s model speaks OpenAI’s API, which Claude Code doesn’t: give it a Claude model, or have it run OpenCode or Binders’ own agent.`
-    if (protocol === 'openai' && endpoint.kind !== 'openai') return `${agent.name}’s model is Claude, by Anthropic’s API: Claude Code speaks it, and OpenCode needs a server that speaks OpenAI’s.`
-    if (protocol === 'openai' && !endpoint.baseUrl) return `${agent.name}’s model has no address.`
-    const base = protocol === 'anthropic' ? (endpoint.baseUrl ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : endpoint.baseUrl!.replace(/\/+$/, '')
+    const speaks: Protocol = endpoint.kind === 'anthropic' ? 'anthropic' : 'openai'
+    if (speaks === 'openai' && !endpoint.baseUrl) return `${agent.name}’s model has no address.`
+    const base = speaks === 'anthropic' ? (endpoint.baseUrl ?? anthropicApi).replace(/\/+$/, '').replace(/\/v1$/, '') : endpoint.baseUrl!.replace(/\/+$/, '')
     let reach: typeof fetch = fetch
     if (endpoint.machine) {
       if (!brainMachines?.get(endpoint.machine)) return `The machine ${agent.name}’s model is on isn’t on this hub any more.`
       reach = brainMachines.fetchVia(endpoint.machine)
     }
-    return { model: endpoint.model, key: await space.endpoints?.keyFor(agent.id), base, reach }
+    return { api: speaks, model: endpoint.model, key: await space.endpoints?.keyFor(agent.id), base, reach }
   }
 
   /**
@@ -134,17 +139,32 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     const named = typeof body.model === 'string' ? body.model : ''
     const to = await targetFor(found.space, found.agent, protocol, named)
     if (typeof to === 'string') return fail(reply, protocol, 422, to)
+    // A model in the other API: the hub translates the request and its answer (inference/translate).
+    const translating = to.api !== protocol
+    if (translating && path === '/responses') return fail(reply, protocol, 422, `${to.model ?? 'That model'} is asked in Anthropic’s API, and the hub doesn’t translate OpenAI’s Responses API to it yet: use the chat API, or a model that speaks OpenAI’s.`)
+    // Counting a request's tokens, for a model with no such call: a guess, as Claude Code only uses it to plan.
+    if (translating && path === '/v1/messages/count_tokens') return reply.send({ input_tokens: estimateTokens(body) })
     const busy = inFlight.get(found.agent.id) ?? 0
     if (busy >= mostAtOnce) return fail(reply, protocol, 429, `${found.agent.name} has ${mostAtOnce} requests at the hub’s models already: wait for one to finish.`)
-    if (to.model && 'model' in body) body.model = to.model
-    // OpenAI's chat API says what a streamed answer used only when asked.
-    if (protocol === 'openai' && path === '/chat/completions' && body.stream === true) body.stream_options = { ...(body.stream_options as object | undefined), include_usage: true }
+    const asked = named || to.model || 'model'
+    let upstreamPath = path
+    let sent: Record<string, unknown> = body
+    const streamed = body.stream === true
+    if (translating) {
+      upstreamPath = to.api === 'openai' ? '/chat/completions' : '/v1/messages'
+      sent = to.api === 'openai' ? anthropicToChat(body, to.model ?? asked, { maxOutput: to.maxOutput }) : chatToAnthropic(body, to.model ?? asked, { maxOutput: to.maxOutput })
+    } else {
+      if (to.model && 'model' in body) body.model = to.model
+      // OpenAI's chat API says what a streamed answer used only when asked.
+      if (protocol === 'openai' && path === '/chat/completions' && streamed) body.stream_options = { ...(body.stream_options as object | undefined), include_usage: true }
+    }
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     for (const name of passedOn) {
       const value = request.headers[name]
-      if (typeof value === 'string') headers[name] = value
+      // Anthropic's own headers go only to Anthropic's API, and only as the tool sent them.
+      if (typeof value === 'string' && (!translating || name === 'accept')) headers[name] = value
     }
-    if (protocol === 'anthropic') {
+    if (to.api === 'anthropic') {
       headers['anthropic-version'] ??= '2023-06-01'
       if (to.key) headers['x-api-key'] = to.key
     } else if (to.key) headers.authorization = `Bearer ${to.key}`
@@ -172,7 +192,7 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     quiet()
     let answer: Response
     try {
-      answer = await to.reach(`${to.base}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: stop.signal })
+      answer = await to.reach(`${to.base}${upstreamPath}`, { method: 'POST', headers, body: JSON.stringify(sent), signal: stop.signal })
     } catch (error) {
       release()
       return fail(reply, protocol, 502, `${found.agent.name}’s model wasn’t reached: ${error instanceof Error ? error.message : String(error)}`)
@@ -183,6 +203,7 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
       if (value) out[name] = value
     }
     const counted = usage.counter(found.space.id, found.agent.id, to.id ?? to.model ?? 'its own')
+    if (translating) return translateAnswer(reply, protocol, answer, { model: asked, streamed, includeUsage: !!(body.stream_options as { include_usage?: unknown } | undefined)?.include_usage, counted, quiet, release, agent: found.agent.id })
     if (!answer.body) {
       release()
       return reply.code(answer.status).headers(out).send()
@@ -216,6 +237,63 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
   }
 
   /**
+   * A translated answer passed back in the tool's API: an error with its status kept and said as the tool's API says it,
+   * a whole answer made over, or a stream made over as it comes (a quiet one told the hub is there, as any is).
+   */
+  const translateAnswer = async (reply: FastifyReply, protocol: Protocol, answer: Response, o: { model: string; streamed: boolean; includeUsage: boolean; counted: ReturnType<ModelUsage['counter']>; quiet: () => void; release: () => void; agent: string }) => {
+    if (!answer.ok || !answer.body) {
+      const text = await answer.text().catch(() => '')
+      o.release()
+      return reply.code(answer.ok ? 502 : answer.status).send(translatedError(protocol, answer.ok ? 502 : answer.status, text))
+    }
+    const eventStream = (answer.headers.get('content-type') ?? '').includes('event-stream')
+    if (!eventStream) {
+      const text = await answer.text()
+      o.counted.saw(new TextEncoder().encode(text))
+      o.release()
+      void o.counted.done().catch(() => undefined)
+      let whole: unknown
+      try {
+        whole = JSON.parse(text)
+      } catch {
+        return reply.code(502).send(translatedError(protocol, 502, `The model’s answer wasn’t JSON: ${text.slice(0, 200)}`))
+      }
+      return reply.send(protocol === 'anthropic' ? chatToAnthropicMessage(whole as Record<string, unknown>, o.model) : anthropicToChatCompletion(whole as Record<string, unknown>, o.model))
+    }
+    const translator = protocol === 'anthropic' ? new ChatToAnthropicStream(o.model) : new AnthropicToChatStream(o.model, { includeUsage: o.includeUsage })
+    reply.hijack()
+    reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' })
+    let atEventEnd = true
+    const alive = setInterval(() => {
+      if (atEventEnd && !reply.raw.writableEnded) reply.raw.write(': the hub is waiting for the model\n\n')
+    }, keepAliveMs)
+    const decoder = new TextDecoder()
+    const write = async (text: string) => {
+      if (!text) return
+      atEventEnd = text.endsWith('\n\n')
+      if (!reply.raw.write(text)) await new Promise<void>((resolve) => reply.raw.once('drain', () => resolve()))
+    }
+    const reader = answer.body.getReader()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        o.quiet()
+        o.counted.saw(value)
+        await write(translator.feed(decoder.decode(value, { stream: true })))
+      }
+      await write(translator.feed(decoder.decode()) + translator.end())
+    } catch (error) {
+      log.info({ agent: o.agent, why: error instanceof Error ? error.message : String(error) }, 'A model’s translated answer through the hub stopped early')
+    } finally {
+      clearInterval(alive)
+      o.release()
+      reply.raw.end()
+      void o.counted.done().catch(() => undefined)
+    }
+  }
+
+  /**
    * The models a tool may name: the agent's own first (its name, as its tool is told it), then every one the Binder may
    * use that speaks the tool's API, by id. A tool asks before it starts (Claude Code's check, and the runner's).
    */
@@ -223,7 +301,8 @@ export async function cloudModelRoutes(app: FastifyInstance, context: Context) {
     const found = await agentOf(request)
     if (!found) return fail(reply, protocol, 401, 'This hub has no agent, or no run on, for that key.')
     const own = found.agent.model ? found.agent.model.slice(found.agent.model.indexOf('/') + 1) : found.agent.endpoint?.model
-    const ids = [...new Set([...(own ? [own] : []), ...usable(found.space).filter((m) => (m.api === 'anthropic') === (protocol === 'anthropic')).map((m) => m.id)])]
+    // Every chat model the Binder may use: the hub translates for those in the other API (but OpenAI's Responses API for Claude Code).
+    const ids = [...new Set([...(own ? [own] : []), ...usable(found.space).filter((m) => !(protocol === 'anthropic' && m.api === 'openai-responses')).map((m) => m.id)])]
     if (!ids.length) ids.push('default')
     return protocol === 'anthropic'
       ? { data: ids.map((id) => ({ type: 'model', id, display_name: id, created_at: '2026-01-01T00:00:00Z' })), has_more: false, first_id: ids[0], last_id: ids.at(-1) }

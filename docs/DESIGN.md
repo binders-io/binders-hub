@@ -1025,8 +1025,8 @@ whether to do something on the board.
 ## Inference providers (building)
 
 Any model the hub has, for any agent anywhere and each of the hub's own jobs, with the keys kept on the hub. The
-catalogue, the hub's jobs, each agent's model and the gateway are built; translating between Anthropic's and OpenAI's
-APIs in the gateway follows them.
+catalogue, the hub's jobs, each agent's model, the gateway and its translation between Anthropic's Messages API and
+OpenAI's chat API are built; OpenAI's Responses API (Codex) follows them.
 
 - **The catalogue** (`hub/src/inference/catalogue.ts`, `shared/inference.ts`). Every provider of models: Anthropic and
   OpenAI by a key, Azure OpenAI or Foundry by its resource with its deployments typed in, any server that speaks
@@ -1052,8 +1052,8 @@ APIs in the gateway follows them.
   one for its small jobs too) beside their own sign-in and a model on the machine; Binders' own agent and agents that
   are a model use it over the model given on their card. It's what the hub takes their steps with, and what a cloud
   run's tool reaches through the hub (named to its machine, its key kept on the hub); a cloud machine has no sign-in,
-  so turning cloud runs on for Claude Code, Codex, OpenCode or Binders' own agent needs one. Until the hub translates,
-  a tool is offered the models that speak its own API.
+  so turning cloud runs on for Claude Code, Codex, OpenCode or Binders' own agent needs one. Any chat model may be given
+  to any of them (the gateway translates), but a model asked in OpenAI's Responses API to Claude Code.
 - **The gateway** (`routes/cloudModel.ts`: `/api/model/{anthropic,openai}/v1/*`, `/api/cloud/model/*` the same for
   runners before 0.24). Every agent's tool, anywhere, asks its models through the hub with a key that reaches models
   and nothing else: a cloud run's (`bnr_`), the agent's own (`bnd_`), or a model key (`bnm_`, a day, made from the
@@ -1063,6 +1063,17 @@ APIs in the gateway follows them.
   told the hub is there every 15 seconds and given up after five quiet minutes; the model's request stops when the tool
   goes. What each request used (tokens in, out and read from a cache, read from the answer as it passes) is kept by
   Binder, agent, model and day for 90 days (`inference/usage.ts`, `GET /api/inference/usage`).
+- **Translation** (`inference/translate/`). A tool in one API and its model in the other (Claude Code on DeepSeek,
+  OpenCode on Claude): the request is made over (system prompts, turns, pictures, tool calls and results, the tools
+  given as a conversation goes, limits and stops; server-side tools, context management and signatures don't cross),
+  and the answer too, whole or as it streams, one block open at a time on Anthropic's side, tool calls passed on whole
+  when the answer ends. What a model thought crosses as Claude's thinking or OpenAI's `reasoning_content`; Claude is
+  given cache marks; a tool call's id is made one Claude Code takes, the same way each time; count_tokens is a guess
+  for a model that has none; errors keep their status and are said in the tool's API so its own recovery starts (a
+  conversation too long reads as "prompt is too long", and Claude Code compacts it). Runners are told the tool's own
+  API, so even those before 0.24 point Claude Code at Anthropic's. Tested on real traffic (Claude Code with Claude,
+  OpenCode with DeepSeek on Foundry, recorded and scrubbed by `hub/scripts/capture-inference.ts`), each stream cut at
+  every byte and read through the hub by Anthropic's and OpenAI's own SDKs.
 
 ## The hub as an iPhone's brain (phase 1, building)
 
