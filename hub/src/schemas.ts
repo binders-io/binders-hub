@@ -98,7 +98,8 @@ export const bodies = {
   ask: z.looseObject({ agentId: maybe, effort: maybe }),
   finding: z.looseObject({ action: maybe }),
   comment: z.looseObject({ text: maybe }),
-  sendBack: z.looseObject({ text: maybe }),
+  /** Words for the agent; and, for a card whose own agent is gone (or a shared tree's parts), another agent to take it, by id or name. */
+  sendBack: z.looseObject({ text: maybe, agent: maybe }),
   permission: z.looseObject({ request: z.string().max(64), allow: z.boolean() }),
   chat: z.looseObject({ agentId: maybe, text: maybe }),
   newSchedule: z.looseObject({ noteId: maybe, agentId: maybe, cron: maybe, tz: maybe, enabled: flag, folderId: maybe, staleHours: z.number().optional() }),

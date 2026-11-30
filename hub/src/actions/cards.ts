@@ -546,19 +546,40 @@ export abstract class CardService extends ActionsBase {
   /** A shared tree's card whose pull requests' checks failed: Actions sends it back to its parts, in the tree. */
   protected async sendTreeBack(_card: Card, _most: number): Promise<void> {}
 
-  /** A person sends a card in review back to its agent, with what to change when they say it: its runner carries on with the same card. */
-  async sendBackFromReview(login: string, cardId: string, text?: string) {
+  /**
+   * A person sends a card in review back to its agent, with what to change when they say it: its runner carries on with
+   * the same card, on the same branch, to the same pull request. When the agent that wrote it is gone (revoked), or
+   * another should take it, `to` names a live agent of the Binder, whose runner carries on from the card's branch on
+   * GitHub. A shared tree's card goes back to its parts (sendTreeBackFromReview).
+   */
+  async sendBackFromReview(login: string, cardId: string, text?: string, to?: string) {
     const card = this.card(cardId)
     if (card.stage !== 'review') throw new Refused(`“${card.title}” isn’t in review, so there’s nothing to send back.`)
-    if (!card.agentId) throw new Refused('No agent holds this card, so there’s no one to send it back to: move it to Ready for another agent to take.')
-    const author = this.authorOfWork(card) === card.agentId ? card.agentId : undefined
-    if (!author) throw new Refused('The agent that wrote this was removed: move the card to Ready for another agent to take.')
+    if (card.sharedTree) return this.sendTreeBackFromReview(login, card, text, to)
+    const other = to ? this.liveAgentIn(card, to) : undefined
+    if (!other && !card.agentId) throw new Refused('No agent holds this card, so there’s no one to send it back to: name an agent to take it.')
+    const author = other ?? (this.authorOfWork(card) === card.agentId ? card.agentId : undefined)
+    if (!author) throw new Refused('The agent that wrote this was removed: name another agent of this Binder to take it.')
     const pull = pullOf(this.hub.state, card)
     if (!pull || pull.state !== 'open') throw new Refused(pull ? `${pull.repo.split('/')[1]}#${pull.number} isn’t open, so there’s nothing to send back.` : 'This card has no pull request to send back.')
-    const words = (text ?? '').trim().slice(0, 4000)
+    const words = (text ?? '').trim().slice(0, 8000)
     const name = this.hub.state.agents.find((a) => a.id === author)?.name ?? 'its agent'
     await this.sendBack(login, card, author, [...(words ? [words] : []), `@${login} sent it back to ${name}${words ? '' : ' to take another look'}.`], { needsYou: undefined, doing: undefined })
     return this.card(card.id)
+  }
+
+  /** A shared tree's card sent back by a person: Actions sends it back to its parts. */
+  protected async sendTreeBackFromReview(_login: string, card: Card, _text?: string, _to?: string): Promise<Card> {
+    throw new Refused(`“${card.title}” is a shared tree’s, and this hub can’t send it back to its parts.`)
+  }
+
+  /** A live agent of a card's Binder, by id or name, that may take it; or why not. */
+  protected liveAgentIn(card: Card, given: string) {
+    const name = given.trim().toLowerCase()
+    const agent = this.hub.state.agents.find((a) => !a.revoked && (a.id === given.trim() || a.name.toLowerCase() === name))
+    if (!agent) throw new Refused(`There’s no agent called ${given.trim()} on this Binder, or it was removed.`)
+    if (agent.binders.length && !agent.binders.includes(card.binderId)) throw new Refused(`${agent.name} doesn’t work in this card’s binder.`)
+    return agent.id
   }
 
   /** A person's message to an agent about a note: one chat for each note and agent. */

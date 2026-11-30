@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appCss } from './css'
-import { calledOn, card, hubState, mount, standInHub, standInRoute } from './harness'
+import { agent, calledOn, card, hubState, mount, standInHub, standInRoute } from './harness'
 import { Toast } from '../src/components/Toast'
 import { ContextMenuHost, openMenu } from '../src/components/ContextMenu'
 import { cardMenuItems } from '../src/components/CardMenu'
@@ -244,6 +244,29 @@ describe('Send back', () => {
     expect((await screen.findAllByText('Sent back to Agent.')).length).toBeGreaterThan(0)
   })
 
+  it('sends a shared tree’s card back to its parts', async () => {
+    standInHub(() => hubState({ cards: [card('c1', 'review', { sharedTree: true, prId: 'acme/web#7' })], pulls: [pull({ cardId: 'c1' })] }))
+    const back = standInRoute('POST', '/api/cards/c1/send-back')
+    await page('c1')
+    expect(screen.queryByRole('button', { name: /^Send back to Agent/ })).toBeNull()
+    fireEvent.change(reply(), { target: { value: 'The Challenge’s findings, by repo.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back to its parts' }))
+    await waitFor(() => expect(back).toEqual([{ text: 'The Challenge’s findings, by repo.' }]))
+    expect((await screen.findAllByText('Sent back to its parts.')).length).toBeGreaterThan(0)
+  })
+
+  it('sends a card whose agent was removed to another agent, chosen', async () => {
+    standInHub(() => hubState({ cards: [card('c1', 'review', { agentId: 'gone', prId: 'acme/web#7' })], pulls: [pull()], agents: [{ ...agent, id: 'gone', name: 'Gone', revoked: true }, { ...agent, id: 'a1', name: 'Agent' }, { ...agent, id: 'a2', name: 'Other' }] }))
+    const back = standInRoute('POST', '/api/cards/c1/send-back')
+    await page('c1')
+    expect(screen.queryByRole('button', { name: 'Send back to Gone' })).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Send it back to' }), { target: { value: 'a2' } })
+    fireEvent.change(reply(), { target: { value: 'Fix f15.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    await waitFor(() => expect(back).toEqual([{ text: 'Fix f15.', agent: 'a2' }]))
+    expect((await screen.findAllByText('Sent back to Other.')).length).toBeGreaterThan(0)
+  })
+
   it('keeps the words when sending back fails', async () => {
     standInHub(inReview())
     standInRoute('POST', '/api/cards/c1/send-back', () => new Response(JSON.stringify({ error: 'Its agent is gone.' }), { status: 409 }))
@@ -280,9 +303,11 @@ describe('Send back', () => {
     await page('c1')
     expect(screen.queryByRole('button', { name: /Send back/ })).toBeNull()
     cleanup()
+    // A card no agent holds is sent back to an agent chosen, not to one named on the button.
     standInHub(() => hubState({ cards: [card('c1', 'review', { prId: 'acme/web#7' })], pulls: [pull()] }))
     await page('c1')
-    expect(screen.queryByRole('button', { name: /Send back/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Send back to/ })).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Send it back to' })).toBeTruthy()
   })
 
   it('has a send back to fix beside a failed check, which names the check', async () => {

@@ -183,6 +183,43 @@ describe('a binder whose shared trees the hub ships', () => {
     assert.equal(of(hub, parent.id).stage, 'review')
   })
 
+  it('sends a tree in review back to its parts with a person’s words, each told its repos, to another agent when theirs is gone, and ships again to the same pull requests', async () => {
+    const { hub, actions, trees, parent, front, back, made } = await setUp('hub')
+    await hub.record({ kind: 'user', login: 'you' }, { type: 'agent.put', agent: make('a3', 'Three') })
+    await trees.join('a2', back.id, { 'org/lib': base })
+    await trees.sync('a1', front.id, 0, [change('web/flags.ts', 0, 'page')])
+    await trees.sync('a2', back.id, 0, [{ repo: 'org/lib', path: 'api/flags.go', base_v: 0, content: 'api' }])
+    await actions.complete('a1', front.id, 'Page.')
+    await trees.finish('a1', front.id)
+    await actions.complete('a2', back.id, 'API.')
+    await trees.finish('a2', back.id)
+    await until(() => of(hub, parent.id).stage === 'review')
+    await assert.rejects(actions.sendBackFromReview('you', parent.id, ''), /Say what to change/)
+    // The backend's agent was removed since.
+    await hub.record({ kind: 'user', login: 'you' }, { type: 'agent.put', agent: { ...make('a2', 'Two'), revoked: true } })
+    await assert.rejects(actions.sendBackFromReview('you', parent.id, 'x', 'Nobody'), /no agent called Nobody/)
+    await actions.sendBackFromReview('you', parent.id, 'The Challenge found two things: the flag defaults to on (api/flags.go), and the page reads it wrong (web/flags.ts).')
+    assert.equal(of(hub, parent.id).stage, 'ready')
+    assert.match(of(hub, parent.id).activity.at(-1)!.text, /^@you sent it back to “The frontend”, “The backend”, in its shared tree/)
+    const [frontNow, backNow] = [of(hub, front.id), of(hub, back.id)]
+    assert.deepEqual([frontNow.stage, frontNow.meantFor, backNow.stage, backNow.meantFor], ['ready', 'a1', 'ready', undefined], 'each to its own agent while it’s here, else any')
+    assert.match(frontNow.activity.at(-1)!.text, /^The Challenge found two things[\s\S]*Yours to fix in the shared tree: App#42 \(other parts were sent back/)
+    assert.match(backNow.activity.at(-1)!.text, /Yours to fix in the shared tree: lib#43/)
+    // A third agent takes the backend's part, fixes it in the tree, and the tree ships again to the same pull requests.
+    await actions.claim('a3', back.id)
+    await trees.join('a3', back.id, {})
+    await trees.sync('a3', back.id, 0, [{ repo: 'org/lib', path: 'api/flags.go', base_v: 1, content: 'api, off by default' }])
+    await actions.complete('a3', back.id, 'Off by default.')
+    await trees.finish('a3', back.id)
+    await actions.claim('a1', front.id)
+    await trees.join('a1', front.id, {})
+    await actions.complete('a1', front.id, 'Reads it right now.')
+    await trees.finish('a1', front.id)
+    await until(() => of(hub, parent.id).stage === 'review')
+    assert.deepEqual(made.pulls.map((p) => p.head).filter((h, i, all) => all.indexOf(h) === i), [`binders/${parent.id}`], 'the same branch, so the same pull requests')
+    assert.equal(made.trees.at(-1)?.entries.find((e) => e.path === 'api/flags.go')?.content, 'api, off by default')
+  })
+
   it('says it on the card when the hub no longer has the tree to send it back to', async () => {
     const { hub, actions, trees, parent, front, back } = await setUp('hub')
     await trees.sync('a1', front.id, 0, [change('web/flags.ts', 0, 'page')])

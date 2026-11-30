@@ -68,7 +68,10 @@ export async function workRoutes(app: FastifyInstance, context: Context) {
   // Stops what an agent is doing on a card, which then waits in Proposed.
   app.post('/api/cards/:id/stop', act(async (request) => sp(request).actions.stopCard(login(request), param(request, 'id'))))
   // A card in review goes back to its agent, with what to change.
-  app.post('/api/cards/:id/send-back', act(async (request) => sp(request).actions.sendBackFromReview(login(request), param(request, 'id'), bodyOf(bodies.sendBack, request).text)))
+  app.post('/api/cards/:id/send-back', act(async (request) => {
+    const body = bodyOf<{ text?: string; agent?: string }>(bodies.sendBack, request)
+    return sp(request).actions.sendBackFromReview(login(request), param(request, 'id'), body.text, body.agent)
+  }))
   // Splits a card into parts for a swarm of agents; each part a card of its own, the card waiting for them.
   app.post('/api/cards/:id/permission', act(async (request) => {
     const { request: asked, allow } = bodyOf(bodies.permission, request)

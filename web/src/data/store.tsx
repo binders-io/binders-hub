@@ -170,7 +170,8 @@ export interface Actions {
   /** Ends an agent's work on a card and keeps it from being taken again: it waits in Proposed. */
   stopCard: (cardId: string) => Promise<void>
   /** Sends a card in review back to its agent with words on what to change: it takes it up again. */
-  sendBack: (cardId: string, text: string) => Promise<void>
+  /** Back to its agent, or to `agent` (its own gone, or a shared tree's parts), with what to change. */
+  sendBack: (cardId: string, text: string, agent?: string) => Promise<void>
   answerPermission: (cardId: string, request: string, allow: boolean) => Promise<void>
   /** Splits a card into parts for a swarm of agents; each part a card, the card waiting for them. */
   splitCard: (id: string, parts: { title: string; brief?: string; agent?: string }[], shared?: boolean) => Promise<void>
@@ -621,7 +622,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       shipAgain: (id) => call('POST', `/api/cards/${id}/ship`),
       comment: (cardId, text) => call('POST', `/api/cards/${cardId}/comment`, { text }),
       stopCard: (cardId) => call('POST', `/api/cards/${cardId}/stop`),
-      sendBack: (cardId, text) => call('POST', `/api/cards/${cardId}/send-back`, { text }),
+      sendBack: (cardId, text, agent) => call('POST', `/api/cards/${cardId}/send-back`, { text, ...(agent ? { agent } : {}) }),
       answerPermission: (cardId, request, allow) => call('POST', `/api/cards/${cardId}/permission`, { request, allow }),
       splitCard: (id, parts, shared) => call('POST', `/api/cards/${id}/split`, { parts, ...(shared ? { shared: true } : {}) }).then(() => undefined),
       debrief: (cardId, agentId) => call('POST', `/api/cards/${cardId}/debrief`, { ...(agentId ? { agentId } : {}), ...askedReasoning() }),

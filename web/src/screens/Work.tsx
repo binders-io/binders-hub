@@ -120,6 +120,8 @@ export function Work({ id }: { id: string }) {
   // While the hub has the words, so a second press can't send them twice.
   const [sending, setSending] = useState(false)
   const [allActivity, setAllActivity] = useState(false)
+  // The agent a card whose own agent is gone is sent back to, as chosen.
+  const [handTo, setHandTo] = useState('')
   // A big diff, or any on a phone, waits to be asked for.
   const phone = usePhone()
   const [showChanges, setShowChanges] = useState<boolean>()
@@ -187,7 +189,12 @@ export function Work({ id }: { id: string }) {
   const holds = (card.stage === 'working' || card.stage === 'blocked') && !!card.agentId
   const holder = state.agents.find((a) => a.id === card.agentId)
   // Words on a card in review reach no agent on their own: sending them back does, and the hub takes that only while its pull request is open.
-  const canSendBack = may && card.stage === 'review' && !!agent && !!pull && pull.state === 'open'
+  const canSendBack = may && card.stage === 'review' && !!agent && !agent.revoked && !!pull && pull.state === 'open'
+  // A shared tree's card goes back to its parts; a card whose agent is gone, to another the person chooses.
+  const treeOpen = !!card.sharedTree && state.pulls.some((p) => p.cardId === card.id && p.state === 'open')
+  const canSendTreeBack = may && card.stage === 'review' && treeOpen
+  const others = state.agents.filter((a) => !a.revoked && (!a.binders.length || a.binders.includes(card.binderId)))
+  const canHandOn = may && card.stage === 'review' && !card.sharedTree && (!agent || !!agent.revoked) && !!pull && pull.state === 'open' && others.length > 0
   const moveTo = (stage: Card['stage']) => store.moveCard(card.id, stage)
   // Its words are the person's to fix until an agent has them: while it's proposed or ready, or blocked with nobody on it.
   const canEdit = card.stage === 'proposed' || card.stage === 'ready' || (card.stage === 'blocked' && !card.agentId)
@@ -239,11 +246,27 @@ export function Work({ id }: { id: string }) {
   const sendBack = async (words: string) => {
     if (await deliver(words, (text) => store.sendBack(card.id, text))) toast(`Sent back to ${agent!.name}.`)
   }
+  const sendTreeBack = async (words: string) => {
+    if (await deliver(words, (text) => store.sendBack(card.id, text))) toast('Sent back to its parts.')
+  }
+  const handOn = async (words: string) => {
+    const to = others.find((a) => a.id === (handTo || others[0]!.id))!
+    if (await deliver(words, (text) => store.sendBack(card.id, text, to.id))) toast(`Sent back to ${to.name}.`)
+  }
   const replyBox = may && (
     <form className="reply" onSubmit={send}>
       <input id="card-reply" aria-label={card.needsYou ? 'Your answer' : 'Your comment'} autoFocus={!!card.needsYou && !onTouch()} value={reply} onChange={(e) => setReply(e.target.value)} placeholder={stoppedHere ? 'Write anything, and it goes back to Ready…' : card.needsYou ? 'Answer the question…' : working ? 'Tell it something: it stops, reads it and carries on…' : canSendBack ? `Comment, or send it back to ${agent!.name} with these words…` : 'Add a comment…'} />
       <button className="button primary" disabled={!reply.trim() || sending}><Send size={14} aria-hidden="true" /> {card.needsYou ? 'Answer' : canSendBack ? 'Comment' : 'Send'}</button>
       {canSendBack && <button type="button" className="button" disabled={!reply.trim() || sending} onClick={() => void sendBack(reply)}><CornerUpLeft size={14} aria-hidden="true" /> Send back to {agent!.name}</button>}
+      {canSendTreeBack && <button type="button" className="button" disabled={!reply.trim() || sending} onClick={() => void sendTreeBack(reply)}><CornerUpLeft size={14} aria-hidden="true" /> Send back to its parts</button>}
+      {canHandOn && (
+        <>
+          <select aria-label="Send it back to" value={handTo || others[0]!.id} onChange={(e) => setHandTo(e.target.value)}>
+            {others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <button type="button" className="button" disabled={!reply.trim() || sending} onClick={() => void handOn(reply)}><CornerUpLeft size={14} aria-hidden="true" /> Send back</button>
+        </>
+      )}
     </form>
   )
 

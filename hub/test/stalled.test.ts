@@ -377,4 +377,23 @@ describe('stopping and sending back, from the web', () => {
     for (const id of ['ready', 'nobody', 'closed', 'bare']) assert.equal(find(id).activity.length, 0, `${id} wasn’t written on`)
     assert.equal(find('closed').stage, 'review')
   })
+
+  it('sends a card whose agent was removed to another agent of the Binder, named, who carries on from its branch', async () => {
+    const { hub, call, find } = await server()
+    const gone = hub.state.agents.find((a) => a.id === 'builder')!
+    await hub.recordAll({ kind: 'user', login: 'ana' }, [
+      { type: 'agent.put', agent: { ...gone, id: 'old', name: 'Old one', revoked: true } },
+      { type: 'card.put', card: card('orphan', { stage: 'review', agentId: 'old', prId: 'acme/web#5' }) },
+      { type: 'pr.put', pull: pull(5, { cardId: 'orphan', agentId: 'old' }) },
+    ])
+    const unnamed = await call('POST', '/api/cards/orphan/send-back', { text: 'Fix the finding.' })
+    assert.equal(unnamed.status, 422)
+    assert.match(unnamed.body.error, /was removed: name another agent/)
+    assert.match((await call('POST', '/api/cards/orphan/send-back', { text: 'x', agent: 'Old one' })).body.error, /no agent called Old one/, 'not a removed one')
+    const sent = await call('POST', '/api/cards/orphan/send-back', { text: 'The Challenge’s finding f15: other roles too.', agent: gone.name })
+    assert.equal(sent.status, 200, JSON.stringify(sent.body))
+    const now = find('orphan')
+    assert.deepEqual([now.stage, now.agentId], ['working', 'builder'])
+    assert.deepEqual(now.activity.slice(-2).map((a) => a.text), ['The Challenge’s finding f15: other roles too.', `@ana sent it back to ${gone.name}.`])
+  })
 })
