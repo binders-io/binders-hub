@@ -104,7 +104,8 @@ describe('AWS Lambda MicroVMs', () => {
     assert.equal(sent[0].name, 'RunMicrovmCommand')
     assert.equal(sent[0].input.imageIdentifier, 'arn:aws:lambda:eu-west-1:1:microvm-image:binders')
     assert.equal(sent[0].input.executionRoleArn, 'arn:aws:iam::1:role/run')
-    assert.deepEqual((sent[0].input.idlePolicy as { maxIdleDurationSeconds: number }).maxIdleDurationSeconds, 4200)
+    // AWS requires every field of the idle policy (a null one is refused), suspended ending at once.
+    assert.deepEqual(sent[0].input.idlePolicy, { maxIdleDurationSeconds: 4200, suspendedDurationSeconds: 0, autoResumeEnabled: false })
     assert.deepEqual(sent[0].input.egressNetworkConnectors, ['arn:conn'])
     assert.deepEqual(sent[1].input, { microvmIdentifier: 'microvm-1', expirationInMinutes: 60, allowedPorts: [{ port: 8080 }] })
     assert.equal(cloud.seen[0].url, 'https://mv1.lambda-microvm.eu-west-1.on.aws/start', 'port 8080 is the proxy’s own: no port in the address')

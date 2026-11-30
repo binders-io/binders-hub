@@ -303,7 +303,9 @@ export class LambdaMicroVMs extends SessionBackend {
   protected async make(launch: RunLaunch) {
     const made = (await this.send(new RunMicrovmCommand({
       imageIdentifier: this.image, ...(this.version ? { imageVersion: this.version } : {}), executionRoleArn: this.role,
-      idlePolicy: { maxIdleDurationSeconds: Math.min(launch.minutes * 60, 8 * 3600), suspendedDurationSeconds: undefined, autoResumeEnabled: false },
+      // Every field of an idle policy is required. Idle past the run's time it suspends, and a suspended one ends at once
+      // (0): the hub stops a run itself, and nothing resumes one.
+      idlePolicy: { maxIdleDurationSeconds: Math.max(60, Math.min(launch.minutes * 60, 8 * 3600)), suspendedDurationSeconds: 0, autoResumeEnabled: false },
       ...(this.connector ? { egressNetworkConnectors: [this.connector] } : {}),
     }))) as { microvmId?: string; endpoint?: string }
     if (!made.microvmId || !made.endpoint) throw new Error('AWS didn’t say which MicroVM it started, or where.')
