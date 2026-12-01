@@ -536,10 +536,15 @@ export abstract class ChangeSetService extends EnvironmentService {
         let head = merged.head
         let pinned: Record<string, string> | undefined
         const mine = plan.goMod
-        const pins = mine ? [...integrated.values()].filter((i) => i.module !== mine.module && mine.requires.has(i.module)).map((i) => ({ module: i.module, rev: i.head })) : []
+        // Every module integrated before this repo: the merger pins each go.mod here (its root's, a tool's in a folder)
+        // at what it requires of them, and leaves the rest.
+        const pins = [...integrated.values()].filter((i) => i.module !== mine?.module).map((i) => ({ module: i.module, rev: i.head }))
         if (pins.length && (await merger.pinsGo())) {
-          const names = pins.map((p) => p.module.split('/').pop()).join(', ')
-          const message = [`Pin ${names} at the integrated change set`, pins.map((p) => `${p.module} at ${p.rev.slice(0, 12)}: what change set #${set.number} integrates there.`).join('\n')].join('\n\n')
+          const revs = new Map(pins.map((p) => [p.module, p.rev]))
+          const message = (got: Record<string, string>) => {
+            const names = Object.keys(got).map((m) => m.split('/').pop()).join(', ')
+            return [`Pin ${names} at the integrated change set`, Object.keys(got).map((m) => `${m} at ${(revs.get(m) ?? got[m]).slice(0, 12)}: what change set #${set.number} integrates there.`).join('\n')].join('\n\n')
+          }
           const result = await merger.repin(plan.repo, branch, { pins }, message)
           pinned = result.pinned
           if (result.pushed) head = (await plan.github.headOf(plan.repo, branch)) ?? head

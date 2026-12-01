@@ -75,10 +75,12 @@ export class Merger {
 
   /**
    * A repo's go.mod and go.sum as Go makes them with its modules pinned (PinAsk), for files at a commit with some
-   * changed: what a shared tree ships, before it has a commit of its own. With what it changed in vendor/ too, for a
-   * module that vendors (each file's text, or deleted). The working copy is left as the commit has it.
+   * changed: what a shared tree ships, before it has a commit of its own. Every module in the repo is pinned, its root's
+   * and one in a folder of it (a tool's, say), each at what of the ask its own go.mod requires; `vendor` is every other
+   * file Go changed: a nested module's go.mod and go.sum, what go mod vendor changed (each file's text, or deleted).
+   * `goMod` is null for a repo with no go.mod at its root. The working copy is left as the commit has it.
    */
-  goPinsAt(repo: string, commit: string, files: FileAs[], ask: PinAsk): Promise<{ goMod: string; goSum: string | null; pinned: Record<string, string>; vendor: FileAs[] }> {
+  goPinsAt(repo: string, commit: string, files: FileAs[], ask: PinAsk): Promise<{ goMod: string | null; goSum: string | null; pinned: Record<string, string>; vendor: FileAs[] }> {
     return this.inTurn(repo, async () => {
       const go = this.options.go
       if (!go) throw new Error('The hub has no Go.')
@@ -97,11 +99,14 @@ export class Merger {
         }
         // What the tree has, staged, so what Go changes after is all that differs from it.
         await git(['add', '-A'])
-        const pinned = await go.pin(dir, ask, auth)
+        const pinned = await this.pinModules(dir, git, ask, auth)
         const vendor: FileAs[] = []
-        const changed = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', 'vendor'])).stdout.split('\0').filter((l) => l.length > 3)
+        // What Go changed after the tree's files were staged: a change in the working tree (the second column), not one
+        // only in the index, which is the tree's own.
+        const changed = (await git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])).stdout.split('\0').filter((l) => l.length > 3 && l[1] !== ' ')
         for (const line of changed) {
           const path = line.slice(3)
+          if (path === 'go.mod' || path === 'go.sum') continue
           if (line[0] === 'D' || line[1] === 'D') {
             vendor.push({ path, deleted: true })
             continue
@@ -110,7 +115,7 @@ export class Merger {
           if (text.includes('\u0000')) throw new Error(`go mod vendor wrote a file that isn’t text (${path}), which the hub can’t ship through GitHub’s API`)
           vendor.push({ path, content: text })
         }
-        return { goMod: await readFile(join(dir, 'go.mod'), 'utf8'), goSum: await readFile(join(dir, 'go.sum'), 'utf8').catch(() => null), pinned, vendor }
+        return { goMod: await readFile(join(dir, 'go.mod'), 'utf8').catch(() => null), goSum: await readFile(join(dir, 'go.sum'), 'utf8').catch(() => null), pinned, vendor }
       } finally {
         await git(['checkout', '-q', '-f', '--detach', commit]).catch(() => undefined)
         await git(['clean', '-fdxq']).catch(() => undefined)
@@ -119,7 +124,7 @@ export class Merger {
   }
 
   /** A branch's modules pinned again (PinAsk) and pushed, when that changes its go.mod or go.sum. */
-  repin(repo: string, branch: string, ask: PinAsk, message: string): Promise<{ pushed: boolean; pinned: Record<string, string> }> {
+  repin(repo: string, branch: string, ask: PinAsk, message: string | ((pinned: Record<string, string>) => string)): Promise<{ pushed: boolean; pinned: Record<string, string> }> {
     return this.inTurn(repo, async () => {
       const go = this.options.go
       if (!go) throw new Error('The hub has no Go.')
@@ -127,15 +132,37 @@ export class Merger {
       await git(['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], true)
       await git(['checkout', '-q', '-f', '-B', 'binders-pin', `origin/${branch}`])
       await git(['clean', '-fdxq'])
-      const pinned = await go.pin(dir, ask, auth)
-      const vendored = await vendors(dir)
-      const changed = (await git(['status', '--porcelain', '--', 'go.mod', 'go.sum', ...(vendored ? ['vendor'] : [])])).stdout.trim()
+      const pinned = await this.pinModules(dir, git, ask, auth)
+      // What Go changed, in every module of the repo: go.mod and go.sum, and vendor/ where a module vendors.
+      const changed = (await git(['status', '--porcelain'])).stdout.trim()
       if (!changed) return { pushed: false, pinned }
-      await git(['add', '-A', '--', 'go.mod', ...(await access(join(dir, 'go.sum')).then(() => ['go.sum'], () => [])), ...(vendored ? ['vendor'] : [])])
-      await git(['commit', '-q', '-m', message])
+      await git(['add', '-A'])
+      await git(['commit', '-q', '-m', typeof message === 'string' ? message : message(pinned)])
       await git(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], true)
       return { pushed: true, pinned }
     })
+  }
+
+  /**
+   * Every Go module in a working copy pinned (PinAsk): its root's, and each in a folder of it (not vendored or test
+   * data), each at what of the ask its own go.mod requires, so Go never adds a requirement a module didn't have. A
+   * folder's module that requires none of it is left alone. The versions pinned, by module.
+   */
+  private async pinModules(dir: string, git: Git, ask: PinAsk, auth: Record<string, string>): Promise<Record<string, string>> {
+    const go = this.options.go
+    if (!go) throw new Error('The hub has no Go.')
+    const listed = (await git(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/go.mod'])).stdout.split('\0').filter(Boolean)
+    const folders = [...new Set(listed.map((path) => dirname(path)))].filter((folder) => !/(^|\/)(vendor|testdata)(\/|$)/.test(folder)).sort((a, b) => (a === '.' ? -1 : b === '.' ? 1 : a.localeCompare(b)))
+    const pinned: Record<string, string> = {}
+    for (const folder of folders) {
+      const at = join(dir, folder)
+      const mod = parseGoMod(await readFile(join(at, 'go.mod'), 'utf8').catch(() => ''))
+      const pins = ask.pins.filter((p) => p.module !== mod.module && mod.requires.has(p.module))
+      const keep = folder === '.' ? ask.keep : undefined
+      if (!pins.length && !keep?.size) continue
+      Object.assign(pinned, await go.pin(at, { pins, ...(keep ? { keep } : {}) }, auth))
+    }
+    return pinned
   }
 
   /** One repo at a time: a working copy has one checkout. */

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultRunner, type Agent, type Card, type ChangeSet, type PullRequest } from '../../shared/work.ts'
@@ -137,6 +137,44 @@ describe('a tree whose repos are a Go library and a service on it', () => {
     assert.match(hub.state.cards.find((c) => c.id === parent.id)!.activity.at(-1)!.text, /org\/app has lib pinned at the tree’s commit\./)
   })
 
+  it('pins a module in a folder of a repo with no root module (a tool’s), in the same commit', async () => {
+    const hub = new Hub(new MemoryLog())
+    await hub.start([{ type: 'binder.put', binder: { id: 'b1', name: 'T' } }, { type: 'agent.put', agent: agent('a1', 'One') }, { type: 'agent.put', agent: agent('a2', 'Two') }])
+    const actions = new Actions(hub, { forRepo: async () => undefined, asUser: () => undefined } as never)
+    const tool = 'module example.test/app/flags\n\nrequire example.test/lib v1.0.1-0.20261121000000-aaaaaaaaaaaa\n'
+    const fake = fakeGitHub({ 'org/app:scripts/flags/go.mod': tool, 'org/lib:go.mod': lib })
+    const listed: string[] = []
+    ;(fake.github as unknown as { goModPaths: (repo: string, commit: string) => Promise<string[]> }).goModPaths = async (repo) => {
+      listed.push(repo)
+      return repo === 'org/app' ? ['scripts/flags/go.mod'] : []
+    }
+    const asked: { repo: string; ask: PinAsk }[] = []
+    actions.trees = new SharedTrees(hub, new MemoryKV(), actions, {
+      shipAs: () => 'hub', github: async () => fake.github, repoName: (r) => r,
+      pins: async (repo, _commit, _files, ask) => {
+        asked.push({ repo, ask })
+        return { goMod: null, goSum: null, pinned: { 'example.test/lib': `v1.0.1-0.20261128000000-${ask.pins[0].rev.slice(0, 12)}` }, vendor: [{ path: 'scripts/flags/go.mod', content: `pinned at ${ask.pins[0].rev.slice(0, 12)}\n` }, { path: 'scripts/flags/go.sum', content: 'tidied\n' }] }
+      },
+    })
+    const parent = await actions.createCard(you, { binderId: 'b1', title: 'Flags', brief: 'A flag, in the library and the tool.' })
+    const [toolPart, library] = await actions.splitCard('you', parent.id, [{ title: 'The tool', agent: 'One' }, { title: 'The library', agent: 'Two' }], { shared: true })
+    await actions.claim('a1', toolPart.id)
+    await actions.claim('a2', library.id)
+    await actions.trees.join('a1', toolPart.id, { 'org/app': base, 'org/lib': base })
+    await actions.trees.sync('a1', toolPart.id, 0, [{ repo: 'org/app', path: 'scripts/flags/check.go', base_v: 0, content: 'package main // checks lib.Flags' }])
+    await actions.trees.sync('a2', library.id, 0, [{ repo: 'org/lib', path: 'flag.go', base_v: 0, content: 'package lib // Flag' }])
+    await actions.complete('a2', library.id, 'Library.')
+    await actions.trees.finish('a2', library.id)
+    await actions.complete('a1', toolPart.id, 'Tool.')
+    await actions.trees.finish('a1', toolPart.id)
+    await until(() => hub.state.cards.find((c) => c.id === parent.id)!.stage === 'review')
+    const libCommit = fake.made.branches['org/lib']
+    assert.deepEqual(asked, [{ repo: 'org/app', ask: { pins: [{ module: 'example.test/lib', rev: libCommit }] } }])
+    const appCommits = fake.made.commits.filter((c) => c.repo === 'org/app')
+    assert.deepEqual(appCommits.map((c) => c.message.split('\n')[0]), ['The tool', 'Pin lib at this change\'s own commits'])
+    assert.deepEqual(fake.made.trees[appCommits[1].tree].map((e) => e.path), ['scripts/flags/go.mod', 'scripts/flags/go.sum'], 'no root go.mod written')
+  })
+
   it('asks GitHub for a go.mod again when it fails on its side, and says so when it still can’t', async () => {
     const pins = async (_repo: string, _commit: string, _files: FileAs[], ask: PinAsk) => ({ goMod: app(`v1.0.1-0.20261128000000-${ask.pins[0].rev.slice(0, 12)}`), goSum: 'tidied sums\n', pinned: {} })
     const once = await setUp(pins, 1)
@@ -231,7 +269,7 @@ describe('a pull request whose go.mod both it and main changed', () => {
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@binders.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd }).toString()
     git(remote, 'init', '-q', '--bare', '-b', 'main')
     git(work, 'init', '-q', '-b', 'binders/card-3')
-    writeFileSync(join(work, 'go.mod'), 'module example.test/app\n')
+    writeFileSync(join(work, 'go.mod'), 'module example.test/app\n\nrequire example.test/lib v0.0.0-20261101000000-aaaaaaaaaaaa\n')
     git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'start'); git(work, 'remote', 'add', 'origin', remote); git(work, 'push', '-q', 'origin', 'binders/card-3')
     const { go } = fakeGo()
     const merger = new Merger({ dir: mkdtempSync(join(tmpdir(), 'gopins-repos-')), access: async () => ({ url: remote, token: 'unused' }), author: { name: 'Hub', email: 'hub@binders.invalid' }, go })
@@ -249,7 +287,7 @@ describe('a Go module that vendors what it requires', () => {
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@binders.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd }).toString()
     git(remote, 'init', '-q', '--bare', '-b', 'main')
     git(work, 'init', '-q', '-b', 'main')
-    writeFileSync(join(work, 'go.mod'), 'module example.test/cli\n')
+    writeFileSync(join(work, 'go.mod'), 'module example.test/cli\n\nrequire example.test/lib v0.0.0-20261101000000-aaaaaaaaaaaa\n')
     mkdirSync(join(work, 'vendor', 'example.test', 'old'), { recursive: true })
     writeFileSync(join(work, 'vendor', 'modules.txt'), '# example.test/old\n')
     writeFileSync(join(work, 'vendor', 'example.test', 'old', 'old.go'), 'package old\n')
@@ -316,5 +354,57 @@ describe('a change set’s merge train with a Go library and a service on it', (
     const { wait, repinned } = await setUp({ libState: 'merged', pinnedTree: 'same', mainTree: 'same' })
     assert.equal(await wait(), undefined)
     assert.equal(repinned.length, 0)
+  })
+})
+
+describe('a Go module in a folder of a repo (a tool’s), besides or instead of the root’s', () => {
+  function repoWith(files: Record<string, string>, branch = 'binders/card-5') {
+    const remote = mkdtempSync(join(tmpdir(), 'gopins-remote-'))
+    const work = mkdtempSync(join(tmpdir(), 'gopins-work-'))
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@binders.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd }).toString()
+    git(remote, 'init', '-q', '--bare', '-b', 'main')
+    git(work, 'init', '-q', '-b', 'main')
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(work, dirname(path)), { recursive: true })
+      writeFileSync(join(work, path), text)
+    }
+    git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'start'); git(work, 'remote', 'add', 'origin', remote); git(work, 'push', '-q', 'origin', 'main', `main:${branch}`)
+    return { remote, git, base: git(work, 'rev-parse', 'HEAD').trim() }
+  }
+  const lib = { module: 'example.test/lib', rev: 'e'.repeat(40) }
+  const other = { module: 'example.test/other', rev: 'f'.repeat(40) }
+
+  it('is pinned at what it requires, with the root’s at what it requires, and the rest left alone', async () => {
+    const { remote, base } = repoWith({
+      'go.mod': 'module example.test/platform\n\nrequire example.test/other v1.0.0\n',
+      'scripts/flags/go.mod': 'module example.test/platform/flags\n\nrequire example.test/lib v0.0.0-20261101000000-aaaaaaaaaaaa\n',
+      'tools/lint/go.mod': 'module example.test/platform/lint\n',
+      'vendor/example.test/x/go.mod': 'module example.test/x\n\nrequire example.test/lib v1.0.0\n',
+      'scripts/flags/testdata/go.mod': 'module example.test/fixture\n\nrequire example.test/lib v1.0.0\n',
+    })
+    const { go, asked } = fakeGo()
+    const merger = new Merger({ dir: mkdtempSync(join(tmpdir(), 'gopins-repos-')), access: async () => ({ url: remote, token: 'unused' }), author: { name: 'Hub', email: 'hub@binders.invalid' }, go })
+    const made = await merger.goPinsAt('org/platform', base, [], { pins: [lib, other] })
+    assert.deepEqual(asked.map((a) => a.pins.map((p) => p.module)), [['example.test/other'], ['example.test/lib']], 'the root first, each with what it requires; not a vendored or test-data module, nor one requiring neither')
+    assert.match(made.goMod!, /require example\.test\/other v0\.0\.0-20261128000000-ffffffffffff/)
+    assert.deepEqual(made.vendor.map((f) => f.path).sort(), ['scripts/flags/go.mod', 'scripts/flags/go.sum'])
+    assert.match(made.vendor.find((f) => f.path === 'scripts/flags/go.mod')!.content!, /require example\.test\/lib v0\.0\.0-20261128000000-eeeeeeeeeeee/)
+    assert.deepEqual(Object.keys(made.pinned).sort(), ['example.test/lib', 'example.test/other'])
+  })
+
+  it('is pinned in a repo with no root module, and a branch pinned again pushes the folder’s go.mod', async () => {
+    const { remote, git, base } = repoWith({
+      'README.md': 'charts and scripts\n',
+      'scripts/flags/go.mod': 'module example.test/platform/flags\n\nrequire example.test/lib v0.0.0-20261101000000-aaaaaaaaaaaa\n',
+    })
+    const { go } = fakeGo()
+    const merger = new Merger({ dir: mkdtempSync(join(tmpdir(), 'gopins-repos-')), access: async () => ({ url: remote, token: 'unused' }), author: { name: 'Hub', email: 'hub@binders.invalid' }, go })
+    const made = await merger.goPinsAt('org/platform', base, [{ path: 'scripts/flags/main.go', content: 'package main\n' }], { pins: [lib] })
+    assert.equal(made.goMod, null)
+    assert.deepEqual(made.vendor.map((f) => f.path).sort(), ['scripts/flags/go.mod', 'scripts/flags/go.sum'], 'what the tree changed itself isn’t Go’s')
+    const again = await merger.repin('org/platform', 'binders/card-5', { pins: [lib, other] }, (pinned) => `Pin ${Object.keys(pinned).join(', ')}`)
+    assert.deepEqual(again, { pushed: true, pinned: { 'example.test/lib': 'v0.0.0-20261128000000-eeeeeeeeeeee' } })
+    assert.match(git(remote, 'show', 'binders/card-5:scripts/flags/go.mod'), /require example\.test\/lib v0\.0\.0-20261128000000-eeeeeeeeeeee/)
+    assert.equal(git(remote, 'log', '-1', '--format=%s', 'binders/card-5').trim(), 'Pin example.test/lib', 'named for what was pinned, not all it was asked')
   })
 })

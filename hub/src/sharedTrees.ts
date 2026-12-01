@@ -69,6 +69,8 @@ export interface TreeGitHub {
   fileAt(repo: string, path: string, commit: string): Promise<string | null | undefined>
   /** The commit a branch is at, undefined when there's no such branch. */
   headOf?(repo: string, branch: string): Promise<string | undefined>
+  /** Where a commit has Go modules in folders of the repo, not at its root (each go.mod's path). */
+  goModPaths?(repo: string, commit: string): Promise<string[]>
 }
 
 /** Who ships a binder's trees: the hub, as its GitHub App, or the runner of the person whose session did the work. */
@@ -114,7 +116,7 @@ interface TreeOptions {
    * A repo's go.mod and go.sum with modules of the tree's other repos pinned (goPins.ts), for its files at its base
    * with the tree's changes: there when the hub has Go.
    */
-  pins?: (repo: string, commit: string, files: FileAs[], ask: PinAsk) => Promise<{ goMod: string; goSum: string | null; pinned: Record<string, string>; vendor?: FileAs[] }>
+  pins?: (repo: string, commit: string, files: FileAs[], ask: PinAsk) => Promise<{ goMod: string | null; goSum: string | null; pinned: Record<string, string>; vendor?: FileAs[] }>
 }
 
 /** A module's short name, as people say it: the last part of its path. */
@@ -157,6 +159,26 @@ export class SharedTrees {
   /** A file as it was before a part first changed it. */
   private beforeKey(parentId: string, partId: string, key: string) {
     return `tree:${parentId}:before:${hashOf(`${partId}\n${key}`).slice(0, 32)}`
+  }
+
+  /**
+   * The Go modules in folders of a repo (not its root's) as a tree ends: where its base has them (GitHub's listing) and
+   * where the tree adds one, each go.mod as the tree leaves it. None when GitHub can't list them.
+   */
+  private async nestedGoMods(github: TreeGitHub, repo: string, base: string, finals: Map<string, FileAs>): Promise<GoMod[]> {
+    const paths = new Set((await github.goModPaths?.(repo, base).catch(() => [])) ?? [])
+    for (const [path, f] of finals) {
+      if (!path.endsWith('/go.mod') || /(^|\/)(vendor|testdata)\//.test(path)) continue
+      if (f.deleted) paths.delete(path)
+      else paths.add(path)
+    }
+    const mods: GoMod[] = []
+    for (const path of paths) {
+      const f = finals.get(path)
+      const text = f ? (f.content ?? '') : await github.fileAt(repo, path, base).catch(() => undefined)
+      if (text) mods.push(parseGoMod(text))
+    }
+    return mods
   }
 
   private async keptText(at: string): Promise<string | null | undefined> {
@@ -578,6 +600,8 @@ export class SharedTrees {
         return last
       }
       const goMods = new Map<string, GoMod>()
+      // And the modules in folders of each repo (a tool's), which order the repos and are pinned with the root's.
+      const nestedOf = new Map<string, GoMod[]>()
       const pinNotes: string[] = []
       if (this.options.pins) {
         for (const [lower, { base, commits }] of Object.entries(plan)) {
@@ -603,12 +627,20 @@ export class SharedTrees {
             }
           }
           if (text) goMods.set(lower, parseGoMod(text))
+          const github = await this.options.github?.(repo)
+          if (github) nestedOf.set(lower, await this.nestedGoMods(github, repo, base, lastFiles(commits)))
         }
+      }
+      // What a repo requires, for the order: its root's and its folders' modules' requirements together.
+      const requiresOf = (lower: string): GoMod | undefined => {
+        const all = [goMods.get(lower), ...(nestedOf.get(lower) ?? [])].filter((m): m is GoMod => !!m)
+        if (!all.length) return undefined
+        return { module: goMods.get(lower)?.module ?? '', requires: new Map(all.flatMap((m) => [...m.requires])) }
       }
       const modules = new Map<string, string>()
       for (const [lower, goMod] of goMods) if (goMod.module) modules.set(goMod.module, lower)
       const shippedAs = new Map<string, string>()
-      for (const { repo: lower, base, commits } of upstreamFirst(Object.entries(plan).map(([repo, p]) => ({ repo, goMod: goMods.get(repo), ...p })))) {
+      for (const { repo: lower, base, commits } of upstreamFirst(Object.entries(plan).map(([repo, p]) => ({ repo, goMod: requiresOf(repo), ...p })))) {
         if (!commits.length) continue
         const repo = this.options.repoName?.(lower) ?? lower
         const github = await this.options.github?.(repo)
@@ -616,10 +648,11 @@ export class SharedTrees {
         try {
           // This repo's go.mod requires modules the tree's other repos just shipped: pinned at those commits, in a
           // commit of the hub's on top of the parts'. Worked out once, from the files as they end.
-          const wanted = siblingsOf(goMods.get(lower), modules).filter((m) => shippedAs.has(m))
+          // And a module in a folder of it (a tool's, say) that requires one: pinned with the root's, in the same commit.
+          const finals = lastFiles(commits)
+          const wanted = siblingsOf(requiresOf(lower), modules).filter((m) => shippedAs.has(m))
           let pinCommit: { entries: Parameters<TreeGitHub['makeTree']>[2]; message: string } | undefined
           if (wanted.length && this.options.pins) {
-            const finals = lastFiles(commits)
             const names = wanted.map(moduleName).join(', ')
             try {
               const made = await this.options.pins(repo, base, [...finals.values()], { pins: wanted.map((module) => ({ module, rev: shippedAs.get(module)! })) })
@@ -628,9 +661,9 @@ export class SharedTrees {
                 return f ? (f.deleted ? null : f.content ?? '') : await github.fileAt(repo, path, base)
               }
               const entries: Parameters<TreeGitHub['makeTree']>[2] = []
-              if (made.goMod !== (await was('go.mod'))) entries.push({ path: 'go.mod', mode: '100644', type: 'blob', content: made.goMod })
+              if (made.goMod !== null && made.goMod !== (await was('go.mod'))) entries.push({ path: 'go.mod', mode: '100644', type: 'blob', content: made.goMod })
               if (made.goSum !== null && made.goSum !== (await was('go.sum'))) entries.push({ path: 'go.sum', mode: '100644', type: 'blob', content: made.goSum })
-              // A module that vendors: what go mod vendor changed, in the same commit.
+              // A folder's module, and a module that vendors: what Go changed there, in the same commit.
               for (const f of made.vendor ?? []) entries.push(f.deleted ? { path: f.path, mode: '100644', type: 'blob', sha: null } : { path: f.path, mode: '100644', type: 'blob', content: f.content ?? '' })
               if (entries.length) {
                 pinCommit = {

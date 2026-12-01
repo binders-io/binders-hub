@@ -171,6 +171,16 @@ export class GitHub {
     return (await this.call<{ tree: { sha: string } }>('GET', `/repos/${repo}/git/commits/${commit}`)).tree.sha
   }
 
+  /**
+   * Where a commit has Go modules in folders of the repo (each go.mod but the root's, not vendored or test data): one
+   * listing of its whole tree. Empty when GitHub cut the listing short.
+   */
+  async goModPaths(repo: string, commit: string): Promise<string[]> {
+    const t = await this.call<{ tree: { path: string; type: string }[]; truncated?: boolean }>('GET', `/repos/${repo}/git/trees/${commit}?recursive=1`)
+    if (t.truncated) return []
+    return t.tree.filter((e) => e.type === 'blob' && e.path.endsWith('/go.mod') && !/(^|\/)(vendor|testdata)\//.test(e.path)).map((e) => e.path)
+  }
+
   /** The commit a branch is at, or undefined when the repo has no such branch. */
   async headOf(repo: string, branch: string) {
     try {
