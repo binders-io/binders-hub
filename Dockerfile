@@ -14,13 +14,15 @@ RUN npm ci --prefix shared && npm ci --prefix hub && npm ci --prefix web && npm 
 COPY . .
 RUN npm run build --prefix web && npm run build --prefix runner
 
-FROM build AS test
+FROM build AS testenv
 # Redis for the change log's own tests, Python for the agents' terminals' (the runner's pseudo-terminal), and curl and
 # OpenSSL for the cloud setup scripts', which tell the hub how they're going with curl and seal what they made for it
 # with OpenSSL, as they do in a cloud's own shell.
 RUN apt-get update && apt-get install -y --no-install-recommends redis-server python3 curl openssl && rm -rf /var/lib/apt/lists/*
 RUN git config --global user.name Tests && git config --global user.email tests@binders.invalid && git config --global init.defaultBranch main
-RUN npm test --prefix hub && npm test --prefix runner && npm test --prefix web && npm run budget --prefix web
+
+FROM testenv AS test
+RUN sh deploy/run-tests.sh
 
 FROM base AS hub
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4400 WEB_DIR=/app/web/dist

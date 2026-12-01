@@ -79,3 +79,13 @@ describe('a set integrated', () => {
     expect(screen.getByRole('button', { name: /Approve 3 and merge/ })).toBeTruthy()
   })
 })
+
+describe('a set integrated whose checks fail as a whole', () => {
+  it('links the card where an agent makes the parts work together', async () => {
+    await open(set({ integration: integration({ cardId: 'c9' }) }), integrationPulls([{ name: 'build', state: 'failed' }]), [card('c9', 'ready', { meantFor: 'a1' })])
+    const section = screen.getByRole('region', { name: 'Integration' })
+    expect(within(section).getByText(/What doesn’t work together yet is on/)).toBeTruthy()
+    expect(within(section).getByRole('link', { name: 'a card' }).getAttribute('href')).toBe('#/work/c9')
+    expect((screen.getByRole('button', { name: /Approve and merge the set as one/ }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})

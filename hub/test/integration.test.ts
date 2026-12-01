@@ -270,3 +270,71 @@ describe('integrating again by itself', () => {
     assert.equal(runs(), 3, 'the hub closing the card isn’t a reason to run again')
   })
 })
+
+describe('the checks on a whole set failing, where each part’s own passed', () => {
+  const integration = (cardId?: string): ChangeSet['integration'] => ({
+    state: 'clean', at, by: 'ana', branch: 'binders/integrate/set-1', ...(cardId ? { cardId } : {}),
+    repos: [
+      { repo: 'org/lib', base: 'main', head: 'lib-integrated', pull: { id: 'org/lib#50', number: 50, url: '' }, merged: ['org/lib#5'], settled: [], conflicts: [] },
+      { repo: 'org/app', base: 'main', head: 'app-integrated', pull: { id: 'org/app#60', number: 60, url: '' }, merged: ['org/app#6', 'org/app#7'], settled: [], conflicts: [] },
+    ],
+  })
+  const fail = (hub: Hub, head = 'app-integrated') => hub.record({ kind: 'hub' }, { type: 'pr.update', id: 'org/app#60', fields: { head, checks: [{ name: 'ci', state: 'passed' }, { name: 'build', state: 'failed', url: 'https://ci.test/run/1' }] } })
+
+  it('go to a card for the set’s agent, made for it, once for each commit', async () => {
+    const { hub, actions } = await setUp('review', integration())
+    await fail(hub)
+    await actions.sendBackFailedChecks()
+    const set = hub.state.changeSets.find((s) => s.id === 'set-1')!
+    const card = hub.state.cards.find((c) => c.id === set.integration!.cardId)!
+    assert.equal(card.title, '[app] Integrate change set #1 “V1”')
+    assert.equal(card.stage, 'ready')
+    assert.equal(card.meantFor, 'agent-1')
+    assert.match(card.brief, /its parts merge, but don’t work together yet|its parts merge, but don't work together yet/)
+    assert.match(card.brief, /- app#60: build \(https:\/\/ci\.test\/run\/1\)/)
+    assert.match(card.brief, /check out binders\/integrate\/set-1/)
+    assert.deepEqual(card.checksSentBack, ['org/app#60@app-integrated'])
+    const cards = hub.state.cards.length
+    await actions.sendBackFailedChecks()
+    assert.equal(hub.state.cards.length, cards, 'the same commit isn’t sent twice')
+    // Fixed, pushed, failed again at the new commit: the same card, ready again.
+    await hub.record({ kind: 'hub' }, { type: 'card.update', id: card.id, fields: { stage: 'review' } })
+    await fail(hub, 'app-fixed')
+    await actions.sendBackFailedChecks()
+    const again = hub.state.cards.find((c) => c.id === card.id)!
+    assert.equal(again.stage, 'ready')
+    assert.deepEqual(again.checksSentBack, ['org/app#60@app-integrated', 'org/app#60@app-fixed'])
+  })
+
+  it('reach the agent at its next step when it’s on the card already, and stop after three goes for a person', async () => {
+    const { hub, actions } = await setUp('review', integration())
+    await fail(hub)
+    await actions.sendBackFailedChecks()
+    const id = hub.state.changeSets.find((s) => s.id === 'set-1')!.integration!.cardId!
+    await hub.record({ kind: 'hub' }, { type: 'card.update', id, fields: { stage: 'working', agentId: 'agent-1' } })
+    await fail(hub, 'app-2')
+    await actions.sendBackFailedChecks()
+    const working = hub.state.cards.find((c) => c.id === id)!
+    assert.equal(working.stage, 'working')
+    assert.equal(working.activity.at(-1)!.resume, true)
+    await fail(hub, 'app-3')
+    await actions.sendBackFailedChecks()
+    await fail(hub, 'app-4')
+    await actions.sendBackFailedChecks()
+    const last = hub.state.cards.find((c) => c.id === id)!.activity.at(-1)!
+    assert.equal(last.kind, 'said')
+    assert.match(last.text, /failed after 3 goes/)
+  })
+
+  it('keep the card open when the set is integrated again and nothing conflicts', async () => {
+    const { hub, actions, set } = await setUp('review', integration())
+    await fail(hub)
+    await actions.sendBackFailedChecks()
+    const id = hub.state.changeSets.find((s) => s.id === 'set-1')!.integration!.cardId!
+    set({ 'org/lib': clean(['org/lib#5'], 'lib-integrated'), 'org/app': { ...clean(['org/app#6', 'org/app#7'], 'app-integrated'), pushed: false } })
+    // GitHub answers for the same commit as before: its build failed.
+    ;(await (actions as unknown as { github: { forRepo: (r: string) => Promise<{ checks: (repo: string, head: string) => Promise<unknown> }> } }).github.forRepo('org/app')).checks = async (_repo: string, head: string) => (head === 'app-integrated-pinned' || head === 'app-integrated' ? [{ name: 'ci', state: 'passed' }, { name: 'build', state: 'failed' }] : [{ name: 'ci', state: 'running' }])
+    await actions.integrateSet('ana', 'set-1')
+    assert.equal(hub.state.cards.find((c) => c.id === id)!.stage, 'ready', 'its checks still fail at the same commit')
+  })
+})

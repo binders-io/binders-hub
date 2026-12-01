@@ -93,7 +93,8 @@ The hub listens before its Binders have started: `/health` answers at once, and 
 while for the first to go, then says so and stops.
 
 `deploy/update.sh` keeps a server on the newest commit of its branch: run from a clone by a timer (a systemd timer or cron, every few minutes), it fetches, runs the tests
-(`docker build --target test`), and rebuilds only when they pass. Optionally, `deploy/move.sh user@server` moves a hub on a
+(`deploy/run-tests.sh` in a container of the test environment, at a low CPU weight so the hub keeps answering
+meanwhile; `docker build --target test` runs the same), and rebuilds only when they pass. Optionally, `deploy/move.sh user@server` moves a hub on a
 Mac there, with the hub here stopped: its secret (which seals GitHub's keys), its notes, and its Redis, copied key by
 key (`hub/scripts/copy-redis.ts`), so the two Redis versions needn't match. Then add the new address's
 `/auth/github/callback` to the GitHub App's callback URLs and point runners at it; the hub points the app's webhook at

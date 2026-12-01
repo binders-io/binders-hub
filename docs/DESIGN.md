@@ -388,7 +388,11 @@ with the Mac.
   them into those branches in order, resolve them keeping what both meant, make generated files again, test and push
   without force. Integration runs again a minute after a pull request of the set changes, and when that card is done;
   it starts from what's on the branch, so a resolution stays, and brings in what the base gained. Once nothing is left
-  out the card is done. A set integrated cleanly is approved on its integration pull requests' checks, and its train
+  out the card is done. Parts can merge and still not work together (a type one changed that another uses, a list both
+  add to): when an integration pull request's checks fail, all of them finished, the failures go to the same card (made
+  if the set has none), for an agent to fix on the integration branches; once for each commit at its head and three
+  times at most for one, as a card's own pull request's are (`sendBackIntegrationChecks`). The card isn't closed while an
+  agent is on it or while those checks fail at the same commit. A set integrated cleanly is approved on its integration pull requests' checks, and its train
   merges them, a library's repo first, pinned again by `pinForTrain` among themselves; each merges with the set's pull
   requests in it, which are recorded merged at its merge commit (their cards live) and closed on GitHub with where they
   went. A pull request changed after it was integrated, or an integration pull request that conflicts with what its

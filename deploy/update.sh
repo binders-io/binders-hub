@@ -33,7 +33,10 @@ mkdir -p "$data/hub" "$data/redis" "$data/sandboxes"
 # The hub runs as the image's node user, and so do the machines it keeps in the sandbox.
 chown 1000:1000 "$data/hub" "$data/sandboxes"
 
-if ! docker build --target test -t binders-hub:test . >"$data/test.log" 2>&1; then
+# The tests run in a container of their own, at a low CPU weight and the first the kernel stops if memory runs out, so
+# the hub keeps answering its agents meanwhile: a build's steps can't be given a weight, a container can.
+if ! { docker build --target testenv -t binders-hub:testenv . &&
+  docker run --rm --cpu-shares 128 --oom-score-adj 800 binders-hub:testenv sh deploy/run-tests.sh; } >"$data/test.log" 2>&1; then
   echo "$next" >"$data/failed"
   # For the hub to show its admins: the commit, when, what it was, and how the tests ended.
   { echo "$next"; date -u +%Y-%m-%dT%H:%M:%SZ; echo "$BINDERS_COMMIT_SUBJECT"; tail -n 60 "$data/test.log"; } >"$data/hub/update-failed.txt"

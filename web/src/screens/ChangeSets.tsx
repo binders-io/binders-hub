@@ -337,7 +337,7 @@ function Integration({ set, may }: { set: ChangeSet; may: boolean }) {
       <GitMerge size={16} aria-hidden="true" />
       <div>
         <b>{integrationWords[i.state]}{i.state === 'conflicts' ? ` (${conflicts})` : ''}</b>
-        <p>In <span className="mono">{i.branch}</span> in each repo, checked as one.{i.state === 'conflicts' && card ? <> What’s left out is on <a href={href({ screen: 'work', id: card.id })}>a card</a>{holder ? `, with ${holder.name}` : ''}; the hub integrates again when it’s done.</> : ''}</p>
+        <p>In <span className="mono">{i.branch}</span> in each repo, checked as one.{card && card.stage !== 'live' ? <> {i.state === 'conflicts' ? 'What’s left out' : 'What doesn’t work together yet'} is on <a href={href({ screen: 'work', id: card.id })}>a card</a>{holder ? `, with ${holder.name}` : ''}; the hub integrates again when it’s done.</> : ''}</p>
         {i.error && <p className="agent-warning">{i.error}</p>}
         <ul className="integration-repos">
           {i.repos.map((r) => {

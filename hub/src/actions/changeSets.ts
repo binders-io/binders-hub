@@ -562,7 +562,7 @@ export abstract class ChangeSetService extends EnvironmentService {
     const state: SetIntegration['state'] = broken.length ? 'failed' : conflicting.length ? 'conflicts' : 'clean'
     let cardId = was?.cardId
     if (conflicting.length) cardId = await this.integrationCard(actor, set, branch, repos, agentId)
-    else if (cardId) await this.integrationCardDone(cardId, set)
+    else if (cardId && !this.integrationFailing(repos).length) await this.integrationCardDone(cardId, set)
     await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { integration: { state, at: this.now(), by: login, branch, repos, ...(cardId ? { cardId } : {}), ...(broken.length ? { error: broken.map((r) => `${r.repo}: ${r.error}`).join('; ') } : {}) } } })
     if (actor.kind === 'user') {
       const conflicts = conflicting.reduce((n, r) => n + r.conflicts.length, 0)
@@ -620,11 +620,82 @@ export abstract class ChangeSetService extends EnvironmentService {
     return card.id
   }
 
-  /** Nothing left to resolve: the integration card is done. */
+  /** Nothing left to resolve: the integration card is done, unless an agent is on it still. */
   protected async integrationCardDone(cardId: string, set: ChangeSet) {
     const card = this.hub.state.cards.find((c) => c.id === cardId)
-    if (!card || card.stage === 'live') return
+    if (!card || card.stage === 'live' || card.stage === 'working') return
     await this.hub.record({ kind: 'hub' }, { type: 'card.update', id: cardId, fields: { stage: 'live', agentId: undefined, needsYou: undefined }, activity: { at: this.now(), by: 'hub', kind: 'said', text: `Every pull request of change set #${set.number} is integrated.` } })
+  }
+
+  /** The hub's own sending back of failed checks, then an integration pull request's (sendBackIntegrationChecks). */
+  override async sendBackFailedChecks() {
+    await super.sendBackFailedChecks()
+    await this.sendBackIntegrationChecks()
+  }
+
+  /** A set's integration pull requests whose checks failed, all of them finished. */
+  protected integrationFailing(repos: IntegratedRepo[]) {
+    const failing: { repo: IntegratedRepo; pull: PullRequest; failed: PullRequest['checks'] }[] = []
+    for (const r of repos) {
+      const pull = r.pull ? this.hub.state.pulls.find((p) => p.id === r.pull!.id) : undefined
+      if (!pull || pull.state !== 'open') continue
+      const failed = pull.checks.filter((c) => c.state === 'failed')
+      if (failed.length && !pull.checks.some((c) => c.state === 'queued' || c.state === 'running')) failing.push({ repo: r, pull, failed })
+    }
+    return failing
+  }
+
+  /**
+   * The checks on a whole set failed where each part's own passed: its parts merge but don't work together yet (a type
+   * one changed that another uses, a registry both add to). It goes to the set's integration card, made if it has none,
+   * for an agent to fix on the integration branches: once for each commit at an integration pull request's head, three
+   * times at most for one, after which it's said on the card for a person.
+   */
+  protected async sendBackIntegrationChecks() {
+    const most = 3
+    for (const set of this.hub.state.changeSets) {
+      const i = set.integration
+      if (!i || i.state === 'running' || set.state === 'merged' || set.state === 'shipped') continue
+      const failing = this.integrationFailing(i.repos)
+      const card = i.cardId ? this.hub.state.cards.find((c) => c.id === i.cardId) : undefined
+      const sent = card?.checksSentBack ?? []
+      const keyOf = (pull: PullRequest) => `${pull.id}@${pull.head ?? ''}`
+      const fresh = failing.filter((f) => !sent.includes(keyOf(f.pull)))
+      if (!fresh.length) continue
+      const checksSentBack = [...sent, ...fresh.map((f) => keyOf(f.pull))].slice(-40)
+      const list = fresh.map((f) => `- ${f.repo.repo.split('/')[1]}#${f.pull.number}: ${f.failed.map((c) => (c.url ? `${c.name} (${c.url})` : c.name)).join(', ')}`).join('\n')
+      const at = this.now()
+      if (card && fresh.some((f) => sent.filter((k) => k.startsWith(`${f.pull.id}@`)).length >= most)) {
+        await this.hub.record({ kind: 'hub' }, { type: 'card.update', id: card.id, fields: { checksSentBack }, activity: { at, by: 'hub', kind: 'said', text: `The checks on the whole set failed again:\n\n${list}\n\nThey failed after ${most} goes, so it stays as it is for a person to look at.` } })
+        continue
+      }
+      const text = [
+        `The checks on change set #${set.number} as a whole failed, where each pull request's own passed: its parts merge, but don't work together yet.`,
+        list,
+        `In each repo: fetch, check out ${i.branch}, and find why (a type or function one part changed that another uses, a registry or list both add to, a generated file made from one part only). Fix it there, build and run the tests, and push to ${i.branch}. Never force-push. Then complete the card.`,
+      ].join('\n\n')
+      const meantFor = card?.meantFor ?? this.integratorOf(set)
+      if (card) {
+        const working = card.stage === 'working'
+        await this.hub.record({ kind: 'hub' }, {
+          type: 'card.update', id: card.id,
+          fields: { checksSentBack, ...(working ? {} : { stage: 'ready' as const, agentId: undefined, needsYou: undefined, ...(meantFor ? { meantFor } : {}) }) },
+          activity: { at, by: 'hub', kind: 'comment', text, ...(working ? { resume: true } : {}) },
+        })
+        continue
+      }
+      const repos = [...new Set(fresh.map((f) => f.repo.repo.split('/')[1]))]
+      const made = await this.createCard({ kind: 'hub' }, {
+        binderId: set.binderId, title: `[${repos.join(', ')}] Integrate change set #${set.number} “${set.title}”`, brief: text, size: 'M', stage: 'ready',
+        doneWhen: `The checks on every integration pull request of change set #${set.number} pass, on ${i.branch} in each repo.`,
+        ...(meantFor ? { meantFor } : {}),
+        said: `Made for change set #${set.number}: its pull requests merge together, but the checks on the whole set failed.`,
+      })
+      await this.hub.recordAll({ kind: 'hub' }, [
+        { type: 'card.update', id: made.id, fields: { checksSentBack } },
+        { type: 'set.update', id: set.id, fields: { integration: { ...i, cardId: made.id } } },
+      ])
+    }
   }
 
   /** The agent with the most of a set's work, still on the hub: who resolves its integration unless someone's asked. */
