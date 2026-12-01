@@ -1992,6 +1992,10 @@ describe('GitHub’s webhooks', () => {
 
     await deliver('check_run', { check_run: { name: 'lint', status: 'completed', conclusion: 'failure', pull_requests: [{ number: 9 }] }, repository: { full_name: 'acme/web' } })
     assert.equal(hub.state.pulls.find((p) => p.id === 'acme/web#9')!.checks.find((c) => c.name === 'lint')?.state, 'failed')
+    // A newer run of it passes; an older one that failed, arriving late, doesn't put it back.
+    await deliver('check_run', { check_run: { name: 'lint', status: 'completed', conclusion: 'success', started_at: '2026-11-30T21:30:00Z', completed_at: '2026-11-30T21:38:00Z', pull_requests: [{ number: 9 }] }, repository: { full_name: 'acme/web' } })
+    await deliver('check_run', { check_run: { name: 'lint', status: 'completed', conclusion: 'failure', started_at: '2026-11-30T21:10:00Z', completed_at: '2026-11-30T21:23:00Z', pull_requests: [{ number: 9 }] }, repository: { full_name: 'acme/web' } })
+    assert.equal(hub.state.pulls.find((p) => p.id === 'acme/web#9')!.checks.find((c) => c.name === 'lint')?.state, 'passed')
 
     await deliver('deployment_status', { deployment_status: { state: 'success' }, deployment: { environment: 'staging', ref: 'main', sha: 'abcdef123', payload: { version: '0.3.0' } }, repository: { full_name: 'acme/web' } })
     assert.equal(hub.state.environments.find((e) => e.id === 'acme/web#staging')!.version, '0.3.0')

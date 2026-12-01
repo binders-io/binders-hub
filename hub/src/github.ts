@@ -320,7 +320,7 @@ export class GitHub {
 
   async checks(repo: string, ref: string): Promise<Check[]> {
     const body = await this.call<{ check_runs: CheckRunJSON[] }>('GET', `/repos/${repo}/commits/${ref}/check-runs?per_page=100`)
-    return body.check_runs.map(checkOf)
+    return latestChecks(body.check_runs)
   }
 
   approve(repo: string, number: number, body = 'Approved in Binders as part of a change set.') {
@@ -361,6 +361,23 @@ export function checkOf(run: CheckRunJSON): Check {
   if (run.status === 'completed') state = run.conclusion === 'success' || run.conclusion === 'neutral' || run.conclusion === 'skipped' ? 'passed' : 'failed'
   const seconds = run.started_at && run.completed_at ? Math.round((Date.parse(run.completed_at) - Date.parse(run.started_at)) / 1000) : undefined
   return { name: run.name, state, seconds, url: run.html_url, ...(run.started_at ? { startedAt: run.started_at } : {}), ...(run.completed_at ? { completedAt: run.completed_at } : {}) }
+}
+
+/** When a check run started, or finished, as a number to compare: one with neither is the oldest. */
+const startOf = (run: CheckRunJSON) => Date.parse(run.started_at ?? run.completed_at ?? '') || 0
+
+/**
+ * A commit's checks as a pull request shows them: the newest run of each name. A commit holds every run of a check, from
+ * each workflow run on it (a re-run, or a workflow started by hand on the branch), and GitHub's own page shows the latest:
+ * an older run that failed doesn't make a check failed once a newer one has passed. In the order GitHub gave them.
+ */
+export function latestChecks(runs: CheckRunJSON[]): Check[] {
+  const newest = new Map<string, CheckRunJSON>()
+  for (const run of runs) {
+    const kept = newest.get(run.name)
+    if (!kept || startOf(run) > startOf(kept)) newest.set(run.name, run)
+  }
+  return runs.filter((run) => newest.get(run.name) === run).map(checkOf)
 }
 
 /** "owner/repo#12", or a pull request's address, as a repo and a number. */

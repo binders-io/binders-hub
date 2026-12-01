@@ -1,5 +1,5 @@
 import { mergeableOf } from './actions.ts'
-import { checkOf, type CheckRunJSON, type GitHub } from './github.ts'
+import { latestChecks, type CheckRunJSON, type GitHub } from './github.ts'
 import type { Hub } from './hub.ts'
 import type { RepoAccess } from './savers/issues.ts'
 import type { Webhooks } from './webhooks.ts'
@@ -206,7 +206,7 @@ export class GitHubPoller {
       }
       const runs = await this.ask<{ check_runs: CheckRunJSON[] }>(github, `/repos/${repo}/commits/${head}/check-runs?per_page=100`)
       if (!runs) continue
-      const checks = runs.check_runs.map(checkOf)
+      const checks = latestChecks(runs.check_runs)
       if (JSON.stringify(checks) === JSON.stringify(pull.checks)) continue
       await this.hub.record({ kind: 'hub' }, { type: 'pr.update', id: pull.id, fields: { checks } })
     }

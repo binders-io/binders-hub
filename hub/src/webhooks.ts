@@ -207,7 +207,10 @@ export class Webhooks {
     for (const { number } of check_run.pull_requests ?? []) {
       const pull = this.hub.state.pulls.find((p) => sameRepo(p.repo, repository.full_name) && p.number === number)
       if (!pull) continue
-      const checks = pull.checks.some((c) => c.name === check.name) ? pull.checks.map((c) => (c.name === check.name ? check : c)) : [...pull.checks, check]
+      // A run of a check that started before the one the pull request shows is an older one, arriving late: it's kept out.
+      const shown = pull.checks.find((c) => c.name === check.name)
+      if (shown?.startedAt && check.startedAt && Date.parse(check.startedAt) < Date.parse(shown.startedAt)) continue
+      const checks = shown ? pull.checks.map((c) => (c.name === check.name ? check : c)) : [...pull.checks, check]
       await this.hub.record(hubActor, { type: 'pr.update', id: pull.id, fields: { checks } })
       touched++
     }
