@@ -38,6 +38,7 @@ import type { BrainMachines } from './brain/machines.ts'
 import type { Sandboxes } from './sandbox.ts'
 import { readerMaySend } from './reader.ts'
 import { readerWords, type Role, type Space, type Spaces } from './spaces.ts'
+import { compressAnswers } from './compress.ts'
 
 export { installer } from './routes/machines.ts'
 
@@ -88,6 +89,8 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
   // A Binder with no owner is looked after by the hub's admins: the Binders' roles ask who they are.
   spaces.hubAdmin = isAdmin
   const app = Fastify({ ...(options.logger ? { loggerInstance: options.logger } : { logger: false }), logController: new LogController({ disableRequestLogging: !options.logRequests }), bodyLimit: 4 * 1024 * 1024, trustProxy: trustedProxies() })
+  // JSON and text answers compressed for a client that takes it (a Binder's state is tens of megabytes).
+  compressAnswers(app)
   // The hub listens before its Binders have started, which takes a while with many of them: a server that watches
   // /health then sees a hub that's busy, not one that's gone. Until they're up, it's all that's answered besides /ready.
   app.addHook('onRequest', async (request, reply) => {

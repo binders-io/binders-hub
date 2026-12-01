@@ -885,8 +885,13 @@ export interface CardLeft {
   challenge?: Challenge['state']
 }
 
-/** How long after it finished a card's detail stops being sent with a browser's first load. */
-export const oldAfterMs = 14 * 86_400_000
+/**
+ * How long after it finished a card's detail stops being sent with a browser's first load: two days and an hour, as long
+ * as a browser keeps every line of a card's activity (recentActivityMs in shared/light.ts), so Home's chart of the day's
+ * work still has what it reads. A finished card's debrief, brief and activity are most of a busy Binder's state, and
+ * are asked for when the card is opened (the last twenty opened stay whole).
+ */
+export const oldAfterMs = 49 * 3_600_000
 
 const underWay = (state: 'asked' | 'writing' | 'reviewing' | 'done' | 'failed' | undefined) => state === 'asked' || state === 'writing' || state === 'reviewing'
 

@@ -26,7 +26,7 @@ const hours = (n: number) => new Date(now - n * 3_600_000).toISOString()
 const days = (n: number) => hours(n * 24)
 
 const line = (at: string, text: string, kind: Activity['kind'] = 'step'): Activity => ({ at, by: 'builder', kind, tool: 'Bash', text, result: 'ok' })
-const card = (id: string, extra: Partial<Card> = {}): Card => ({ id, binderId: 'b1', title: `Card ${id}`, brief: '', doneWhen: '', size: 'M', stage: 'live', createdAt: days(30), createdBy: 'ana', updatedAt: days(10), waitsFor: [], activity: [], ...extra })
+const card = (id: string, extra: Partial<Card> = {}): Card => ({ id, binderId: 'b1', title: `Card ${id}`, brief: '', doneWhen: '', size: 'M', stage: 'live', createdAt: days(30), createdBy: 'ana', updatedAt: hours(1), waitsFor: [], activity: [], ...extra })
 const agent: Agent = { id: 'builder', name: 'Builder', provider: 'claude', owner: 'ana', repos: [], binders: [], skills: [], createdAt: days(40) }
 const diff = (path: string, lines = 6): FileDiff => ({ path, added: lines, removed: 0, lines: Array.from({ length: lines }, (_, n) => ({ kind: '+' as const, text: `line ${n} of ${path}`, n: n + 1 })) })
 const pull = (number: number, extra: Partial<PullRequest> = {}): PullRequest => ({ id: `acme/web#${number}`, repo: 'acme/web', number, title: `Pull ${number}`, branch: `agent/${number}`, url: `https://github.test/acme/web/pull/${number}`, state: 'merged', cardId: `c${number}`, checks: [], files: [diff('src/a.ts'), diff('src/b.ts')], ...extra })
@@ -499,11 +499,11 @@ describe('a card that finished a while ago', () => {
   const only = (state: HubState) => state.cards[0]
 
   describe('isOld', () => {
-    it('is true for a live card last changed 15 days ago, and false for 13', () => {
-      assert.equal(isOld(card('c1', { updatedAt: days(15) }), now), true)
-      assert.equal(isOld(card('c1', { updatedAt: days(13) }), now), false)
-      assert.equal(oldAfterMs, 14 * 86_400_000)
-      assert.equal(isOld(card('c1', { updatedAt: new Date(now - oldAfterMs).toISOString() }), now), false, 'exactly 14 days is not over')
+    it('is true for a live card last changed 50 hours ago, and false for 48: two days and an hour, as long as every line of activity is kept', () => {
+      assert.equal(isOld(card('c1', { updatedAt: hours(50) }), now), true)
+      assert.equal(isOld(card('c1', { updatedAt: hours(48) }), now), false)
+      assert.equal(oldAfterMs, recentActivityMs)
+      assert.equal(isOld(card('c1', { updatedAt: new Date(now - oldAfterMs).toISOString() }), now), false, 'exactly 49 hours is not over')
     })
 
     it('is false for a stage other than live', () => {
