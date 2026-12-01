@@ -146,6 +146,8 @@ export async function workRoutes(app: FastifyInstance, context: Context) {
   app.post('/api/sets/:id/review', act(async (request) => sp(request).actions.sendForReview(login(request), param(request, 'id'))))
   app.post('/api/sets/:id/order', act(async (request) => sp(request).actions.reorderSet(login(request), param(request, 'id'), bodyOf(bodies.order, request).prIds)))
   app.post('/api/sets/:id/check', act(async (request) => sp(request).actions.checkSet(param(request, 'id'), request.githubToken)))
+  // Its pull requests merged together before it's approved, in a branch in each repo, checked as one (SetIntegration).
+  app.post('/api/sets/:id/integrate', act(async (request) => sp(request).actions.integrateSet(login(request), param(request, 'id'), bodyOf(bodies.ask, request).agentId || undefined)))
   // A pull request's diff, with its lines: a browser's state leaves them out until it's opened. One that's been over for
   // a while has none in the state, and they're read from GitHub, and not put back.
   app.get('/api/pulls/:repo/:number/files', async (request, reply) => {

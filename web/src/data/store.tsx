@@ -201,6 +201,7 @@ export interface Actions {
   saveNotes: () => Promise<NotesSaved>
   // Change sets and environments
   sendForReview: (setId: string) => Promise<void>
+  integrateSet: (setId: string) => Promise<void>
   deleteSet: (setId: string) => Promise<void>
   approveSet: (setId: string) => Promise<void>
   promote: (envId: string) => Promise<void>
@@ -669,6 +670,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
       },
       sendForReview: (setId) => call('POST', `/api/sets/${setId}/review`),
+      integrateSet: (setId) => call('POST', `/api/sets/${setId}/integrate`),
       deleteSet: (setId) => call('DELETE', `/api/sets/${setId}`),
       approveSet: (setId) => call('POST', `/api/sets/${setId}/approve`),
       // An environment's id has a / and a # in it, so it goes in the path encoded.

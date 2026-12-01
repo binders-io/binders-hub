@@ -373,6 +373,27 @@ with the Mac.
   train sends the hub app's own before asking GitHub whether it merges. Each pull request keeps what became of it
   (`review`), and one held by the repo's rules says so. Approving a set that's merging sends GitHub the approver's
   review again.
+- A set is merged together before it's approved when someone asks (`POST /api/sets/:id/integrate`, Integrate on its
+  page; `SetIntegration` in `shared/work.ts`, `integrateSet` in `hub/src/actions/changeSets.ts`). Each pull request is
+  checked on its own branch, so separate pieces of work that touch the same registry, seed or generated file meet only
+  at review; integration has them meet first. In each of the set's repos, a library's repo first (`upstreamFirst`),
+  the hub merges the set's pull requests in order into one branch, `binders/integrate/<set id>`, the same in every repo
+  so a cross-repo CI checks out siblings by its name (`Merger.integrate`). What has one right answer is settled as the
+  train settles it (both sides only added lines; a go.mod and go.sum made again); a repo that requires the module of
+  another of the set's repos is pinned at what's integrated there (`go get` and `go mod tidy`, a commit of its own); and
+  a pull request from that branch to the base runs the checks on the whole set. These integration pull requests are
+  the hub's (`PullRequest.integrates`): no card, not in the set's own list, checks followed like any. A pull request
+  that changes the same lines as what was merged before it is left out and named, with its files, on one card ("Integrate
+  change set #N", meant for the agent asked, else the one with most of the set's work), which tells the agent to merge
+  them into those branches in order, resolve them keeping what both meant, make generated files again, test and push
+  without force. Integration runs again a minute after a pull request of the set changes, and when that card is done;
+  it starts from what's on the branch, so a resolution stays, and brings in what the base gained. Once nothing is left
+  out the card is done. A set integrated cleanly is approved on its integration pull requests' checks, and its train
+  merges them, a library's repo first, pinned again by `pinForTrain` among themselves; each merges with the set's pull
+  requests in it, which are recorded merged at its merge commit (their cards live) and closed on GitHub with where they
+  went. A pull request changed after it was integrated, or an integration pull request that conflicts with what its
+  base gained since, holds the train and integrates the set again. A set not integrated, or with something left out,
+  merges its own pull requests as before.
 - A binder's members are owners, admins, members and readers, set at `PUT /api/spaces/:id/members/:login` with a `role`
   by its owners and admins (only an owner makes or unmakes owners, and the last owner can't become a reader). A reader
   (`hub/src/reader.ts`) sees everything in a binder

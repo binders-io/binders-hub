@@ -226,6 +226,7 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   actions.mergeMethod = () => options.get().mergeMethod
   actions.agentCommits = () => options.get().agentCommits
   actions.watchTrains()
+  actions.watchIntegrations()
   void actions.resumeTrains()
   actions.watchSwarm()
   // Who ships a shared tree: a personal binder's, the hub (as its GitHub App); a team's, the runner of its person,

@@ -146,7 +146,8 @@ export class Webhooks {
     const id = known?.id ?? `${repo}#${p.number}`
     const card = known?.cardId ? this.hub.state.cards.find((c) => c.id === known.cardId) : this.cardForPull(repo, { body: p.body, branch: p.head.ref })
     if (!known && !card) return 'not ours'
-    const state: PullRequest['state'] = p.merged ? 'merged' : p.state === 'closed' ? 'closed' : known?.state === 'approved' || known?.state === 'queued' ? known.state : 'open'
+    // One the hub merged through its change set's integration pull request stays merged when it's closed after.
+    const state: PullRequest['state'] = p.merged || (known?.state === 'merged' && p.state === 'closed') ? 'merged' : p.state === 'closed' ? 'closed' : known?.state === 'approved' || known?.state === 'queued' ? known.state : 'open'
     const now = new Date().toISOString()
     // When it was opened, and when its head last moved: the timeline's start of its rail and of its checks.
     const times = { openedAt: known?.openedAt ?? p.created_at ?? now, headAt: p.head.sha && known?.head && p.head.sha !== known.head ? now : known?.headAt ?? (known ? undefined : p.created_at ?? now) }

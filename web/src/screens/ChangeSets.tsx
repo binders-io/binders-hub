@@ -149,11 +149,14 @@ export function ChangeSets({ id }: { id: string }) {
   const conflicts = set.prIds.map((p) => state.pulls.find((x) => x.id === p)).filter((p): p is PullRequest => !!p && p.state !== 'merged' && p.mergeable === 'conflicts')
   const pulls = set.prIds.map((p) => state.pulls.find((x) => x.id === p)).filter((p) => !!p)
   const toMerge = pulls.filter((p) => p.state !== 'merged').length
-  const pending = pulls.flatMap((p) => p.checks).filter((c) => c.state !== 'passed').length
+  // Integrated cleanly: its integration pull requests are what merge, and theirs are the checks that count.
+  const integrated = integratedPulls(set, state.pulls)
+  const gate = integrated ?? pulls
+  const pending = gate.flatMap((p) => p.checks).filter((c) => c.state !== 'passed').length
   const added = pulls.flatMap((p) => p.files).reduce((n, f) => n + f.added, 0)
   const removed = pulls.flatMap((p) => p.files).reduce((n, f) => n + f.removed, 0)
   const repos = [...new Set(pulls.map((p) => p.repo))]
-  const failing = pulls.some((p) => p.state !== 'merged' && p.checks.some((c) => c.state === 'failed'))
+  const failing = gate.some((p) => p.state !== 'merged' && p.checks.some((c) => c.state === 'failed'))
   // Diffs start open only when the whole set is small and the screen isn't a phone: a big set's every line at once is
   // more than a phone's browser holds.
   const startOpen = !phone && added + removed <= diffOpenLines
@@ -189,9 +192,9 @@ export function ChangeSets({ id }: { id: string }) {
                     void attempt(() => store.approveSet(set.id)).finally(() => setMerging(undefined))
                   }}
                 >
-                  <ShieldCheck size={16} aria-hidden="true" /> {merging === set.id ? 'Merging…' : pulls.some((p) => p.state === 'merged') ? `Approve the other ${toMerge} and merge` : `Approve ${pulls.length} and merge`}
+                  <ShieldCheck size={16} aria-hidden="true" /> {merging === set.id ? 'Merging…' : integrated ? `Approve and merge the set as one (${integrated.length} ${integrated.length === 1 ? 'repo' : 'repos'})` : pulls.some((p) => p.state === 'merged') ? `Approve the other ${toMerge} and merge` : `Approve ${pulls.length} and merge`}
                 </ConfirmButton>
-                <span className="approve-note">{failing ? 'A check failed: nothing merges until it passes.' : pending > 0 ? `Approve now and each merges once its checks pass (${pending} running).` : conflicts.length ? 'The hub settles conflicts as it merges.' : state.me?.github.token || state.me?.github.server ? 'Every check passed. Approved and merged on GitHub in this order, then staging.' : 'Every check passed. Merges in order, then staging. (GitHub isn’t connected, so the hub records it.)'}</span>
+                <span className="approve-note">{integrated && !failing && !pending ? 'Integrated: every check passed on the whole set. Merges its integration pull requests, a library’s repo first.' : failing ? 'A check failed: nothing merges until it passes.' : pending > 0 ? `Approve now and each merges once its checks pass (${pending} running).` : conflicts.length ? 'The hub settles conflicts as it merges.' : state.me?.github.token || state.me?.github.server ? 'Every check passed. Approved and merged on GitHub in this order, then staging.' : 'Every check passed. Merges in order, then staging. (GitHub isn’t connected, so the hub records it.)'}</span>
                 {set.state === 'assembling' && <button type="button" className="text-button" onClick={() => void attempt(() => store.sendForReview(set.id))}>Close it to new pull requests</button>}
               </div>
             ) : set.approvedBy ? (
@@ -227,6 +230,8 @@ export function ChangeSets({ id }: { id: string }) {
               </div>
             </div>
           )}
+
+          <Integration set={set} may={may} />
 
           {/* Its pull requests and their diffs, its debrief, and its Challenge: a tab each, so one reads at a time. */}
           <div className="tabs set-tabs" role="tablist" aria-label="This change set">
@@ -276,6 +281,83 @@ export function ChangeSets({ id }: { id: string }) {
         </div>
       </div>
     </div>
+  )
+}
+
+/** A set's integration pull requests, when it's integrated cleanly with one in each repo: what its approval merges. */
+function integratedPulls(set: ChangeSet, all: PullRequest[]): PullRequest[] | undefined {
+  const i = set.integration
+  if (i?.state !== 'clean' || !i.repos.length || !i.repos.every((r) => r.pull && !r.error && !r.conflicts.length)) return undefined
+  const found = i.repos.map((r) => all.find((p) => p.id === r.pull!.id))
+  return found.every((p) => !!p) ? found : undefined
+}
+
+const integrationWords: Record<NonNullable<ChangeSet['integration']>['state'], string> = {
+  running: 'Merging its pull requests together…',
+  clean: 'Integrated: every pull request merged together',
+  conflicts: 'Integrated, but some pull requests conflict',
+  failed: 'It couldn’t all be integrated',
+}
+
+/**
+ * Its pull requests merged together before it's approved: in each repo, one branch and a pull request from it whose
+ * checks run on the whole set; what the hub couldn't merge, on one card. Or the button that starts it.
+ */
+function Integration({ set, may }: { set: ChangeSet; may: boolean }) {
+  const store = useStore()
+  const { state } = store
+  const [busy, setBusy] = useState(false)
+  const i = set.integration
+  if (set.state === 'merged' || set.state === 'shipped' || (!i && !(may && set.prIds.length > 1 && (set.state === 'review' || set.state === 'assembling')))) return null
+  const integrate = () => {
+    setBusy(true)
+    void attempt(() => store.integrateSet(set.id)).finally(() => setBusy(false))
+  }
+  const name = (id: string) => {
+    const p = state.pulls.find((x) => x.id === id)
+    return p ? `${p.repo.split('/')[1]}#${p.number}` : id
+  }
+  if (!i) {
+    return (
+      <div className="set-integration" role="status">
+        <GitMerge size={16} aria-hidden="true" />
+        <div>
+          <b>Merge it together before approving</b>
+          <p>The hub merges its pull requests together in one branch in each repo and opens a pull request from it, so the checks run on the whole set, not each part alone. What it can’t merge goes to one card for an agent.</p>
+          <button type="button" className="button small" disabled={busy} onClick={integrate}>{busy ? 'Integrating…' : 'Integrate'}</button>
+        </div>
+      </div>
+    )
+  }
+  const conflicts = i.repos.reduce((n, r) => n + r.conflicts.length, 0)
+  const card = i.cardId ? state.cards.find((c) => c.id === i.cardId) : undefined
+  const holder = card ? state.agents.find((a) => a.id === (card.agentId ?? card.meantFor)) : undefined
+  return (
+    <section className={`set-integration ${i.state}`} aria-label="Integration">
+      <GitMerge size={16} aria-hidden="true" />
+      <div>
+        <b>{integrationWords[i.state]}{i.state === 'conflicts' ? ` (${conflicts})` : ''}</b>
+        <p>In <span className="mono">{i.branch}</span> in each repo, checked as one.{i.state === 'conflicts' && card ? <> What’s left out is on <a href={href({ screen: 'work', id: card.id })}>a card</a>{holder ? `, with ${holder.name}` : ''}; the hub integrates again when it’s done.</> : ''}</p>
+        {i.error && <p className="agent-warning">{i.error}</p>}
+        <ul className="integration-repos">
+          {i.repos.map((r) => {
+            const pull = r.pull ? state.pulls.find((p) => p.id === r.pull!.id) : undefined
+            const checks = pull ? checksSummary(pull.checks) : undefined
+            return (
+              <li key={r.repo}>
+                <RepoTag repo={r.repo} />
+                {r.pull ? <a href={r.pull.url} target="_blank" rel="noreferrer">#{r.pull.number}</a> : <span className="faint">nothing to merge</span>}
+                {checks && <span className={`integration-checks ${checks.state}`}><CheckGlyph state={checks.state} /> {checks.text}</span>}
+                <span className="faint">{r.merged.length} merged{r.settled.length ? ` · ${r.settled.length} settled by the hub` : ''}</span>
+                {r.conflicts.length > 0 && <ul className="integration-conflicts">{r.conflicts.map((c) => <li key={c.prId}>{name(c.prId)} conflicts in {c.files.join(', ')}</li>)}</ul>}
+                {r.error && <span className="agent-warning">{r.error}</span>}
+              </li>
+            )
+          })}
+        </ul>
+        {may && i.state !== 'running' && <button type="button" className="text-button" disabled={busy} onClick={integrate}>{busy ? 'Integrating…' : 'Integrate again'}</button>}
+      </div>
+    </section>
   )
 }
 

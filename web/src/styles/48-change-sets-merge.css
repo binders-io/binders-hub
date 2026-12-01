@@ -15,3 +15,15 @@
 .work-section.debrief h2 .debrief-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-8) var(--space-12); align-items: center; }
 .work-section.debrief .text-button { display: inline-flex; align-items: center; gap: 5px; }
 .work-section.debrief p a { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
+/* Its pull requests merged together before it's approved: one branch and pull request in each repo, checked as one. */
+.set-integration { display: flex; gap: var(--space-12); align-items: flex-start; margin: var(--space-16) 0 0; padding: var(--space-12) var(--space-16); border-radius: var(--r); border: 1px solid var(--line); background: var(--fill-1); color: var(--text); }
+.set-integration > svg { flex: none; margin-top: 2px; color: var(--muted); }
+.set-integration.clean > svg { color: var(--green); }
+.set-integration.conflicts, .set-integration.failed { border-color: var(--amber-line); background: var(--amber-wash); }
+.set-integration.conflicts > svg, .set-integration.failed > svg { color: var(--amber); }
+.set-integration b { font-size: var(--font-14); line-height: var(--leading-14); }
+.set-integration p { margin: 2px 0 var(--space-8); font-size: var(--font-13); line-height: var(--leading-13); color: var(--text-2); }
+.integration-repos { list-style: none; margin: 0 0 var(--space-8); padding: 0; display: grid; gap: 6px; }
+.integration-repos > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-8); font-size: var(--font-13); }
+.integration-checks { display: inline-flex; align-items: center; gap: 4px; }
+.integration-conflicts { flex-basis: 100%; margin: 2px 0 0; padding-left: var(--space-16); color: var(--text-2); }

@@ -2,9 +2,10 @@ import type { Merger } from '../merger.ts'
 import type { Change } from '../../../shared/state.ts'
 import { titleOf } from '../../../shared/notes.ts'
 import { cardChangeSet, cardsOfSet, setChangeSet, pullOf } from '../../../shared/changeSet.ts'
-import type { ChangeSet, FileDiff, PullRequest } from '../../../shared/work.ts'
+import type { ChangeSet, FileDiff, IntegratedRepo, PullRequest, SetIntegration } from '../../../shared/work.ts'
 import { GitHubError, type GitHub } from '../github.ts'
-import { parseGoMod, pseudoCommit, type GoMod } from '../goPins.ts'
+import { parseGoMod, pseudoCommit, upstreamFirst, type GoMod } from '../goPins.ts'
+import type { Integrated } from '../merger.ts'
 import { Refused, type Actor } from '../hub.ts'
 import { noted } from '../history.ts'
 import { EnvironmentService } from './environments.ts'
@@ -93,7 +94,7 @@ export abstract class ChangeSetService extends EnvironmentService {
         const info = await github.pull(repo, number)
         const [files, checks] = await Promise.all([github.files(repo, number).catch(() => pull.files), github.checks(repo, info.headSha).catch(() => pull.checks)])
         const moved = !!pull.head && pull.head !== info.headSha
-        pull = { ...pull, title: info.title, branch: info.branch, url: info.url, head: info.headSha, openedAt: pull.openedAt ?? info.createdAt, headAt: moved ? new Date().toISOString() : pull.headAt ?? info.createdAt, state: info.merged ? 'merged' : info.state === 'closed' ? 'closed' : pull.state, ...(info.merged && info.mergeSha ? { mergeSha: info.mergeSha } : {}), additions: info.additions, deletions: info.deletions, files, checks }
+        pull = { ...pull, title: info.title, branch: info.branch, url: info.url, head: info.headSha, openedAt: pull.openedAt ?? info.createdAt, headAt: moved ? new Date().toISOString() : pull.headAt ?? info.createdAt, state: info.merged || (pull.state === 'merged' && info.state === 'closed') ? 'merged' : info.state === 'closed' ? 'closed' : pull.state, ...(info.merged && info.mergeSha ? { mergeSha: info.mergeSha } : {}), additions: info.additions, deletions: info.deletions, files, checks }
       } catch (error) {
         if (!(error instanceof GitHubError)) throw error
       }
@@ -437,6 +438,207 @@ export abstract class ChangeSetService extends EnvironmentService {
     return this.card(card.id)
   }
 
+  // Integration --------------------------------------------------------------------------------------------------
+
+  protected integrations = new Map<string, Promise<unknown>>()
+  protected integrationTimers = new Map<string, NodeJS.Timeout>()
+  /** How long after a pull request of an integrated set changes the hub integrates it again (shorter in tests). */
+  integrateDelayMs = 60_000
+
+  /**
+   * A change set's pull requests merged together before it's approved (SetIntegration): in each repo, one branch with
+   * them merged in the set's order, a library's repo before what requires it; the set's Go modules pinned there at
+   * what's integrated; a pull request from it, whose checks run on the whole set. What the hub can't merge goes to one
+   * card, for an agent to resolve on those branches. Run again, it carries on from what's there, so what was resolved
+   * stays. One run at a time for a set.
+   */
+  integrateSet(login: string, setId: string, agentId?: string) {
+    const before = this.integrations.get(setId) ?? Promise.resolve()
+    const next = before.catch(() => undefined).then(() => this.integrateOnce(login, setId, agentId))
+    this.integrations.set(setId, next.catch(() => undefined))
+    return next
+  }
+
+  /**
+   * Follows the board: when a pull request of a set being integrated changes (its agent pushed, a tree shipped again),
+   * or its integration card is done, the set is integrated again a minute later.
+   */
+  watchIntegrations() {
+    // One the hub stopped in the middle of is run again: nothing else would.
+    for (const set of this.hub.state.changeSets) if (set.integration?.state === 'running' && set.state !== 'merged' && set.state !== 'shipped') this.integrateLater(set.id)
+    this.hub.on('entries', (entries) => {
+      for (const { change } of entries) {
+        let setId: string | undefined
+        const pullId = change.type === 'pr.update' && change.fields && 'head' in change.fields ? change.id : change.type === 'pr.put' ? change.pull.id : undefined
+        if (pullId) setId = this.hub.state.changeSets.find((s) => s.integration && (s.state === 'assembling' || s.state === 'review') && s.prIds.includes(pullId))?.id
+        // Its card done by whoever worked it; not the hub's own closing of it, which comes of a run that found nothing left.
+        if (change.type === 'card.update' && change.activity?.by !== 'hub' && (change.fields?.stage === 'review' || change.fields?.stage === 'live')) setId = this.hub.state.changeSets.find((s) => s.integration?.cardId === change.id && s.state !== 'merged' && s.state !== 'shipped')?.id
+        if (setId) this.integrateLater(setId)
+      }
+    })
+  }
+
+  /** The set integrated again in a moment, once: what changes meanwhile goes in the same run. */
+  protected integrateLater(setId: string) {
+    clearTimeout(this.integrationTimers.get(setId))
+    this.integrationTimers.set(setId, setTimeout(() => {
+      this.integrationTimers.delete(setId)
+      void this.integrateSet('hub', setId).catch(() => undefined)
+    }, this.integrateDelayMs))
+  }
+
+  protected async integrateOnce(login: string, setId: string, agentId?: string): Promise<ChangeSet> {
+    const set = this.hub.state.changeSets.find((s) => s.id === setId)
+    if (!set) throw new Refused(`No change set ${setId}.`)
+    if (set.state === 'merged' || set.state === 'shipped') throw new Refused('That change set has merged.')
+    if (!this.merger) throw new Refused('This hub can’t merge in working copies of its repos.')
+    const actor: Actor = login === 'hub' ? { kind: 'hub' } : { kind: 'user', login }
+    const open = set.prIds.map((id) => this.hub.state.pulls.find((p) => p.id === id)).filter((p): p is PullRequest => !!p && p.state !== 'merged' && p.state !== 'closed')
+    if (!open.length) throw new Refused('It has no open pull requests to integrate.')
+    const branch = integrationBranch(set)
+    const was = set.integration
+    await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { integration: { ...(was ?? { repos: [] }), state: 'running', at: this.now(), by: login, branch } } })
+    try {
+      return await this.integrateRepos(actor, login, set, open, branch, was, agentId)
+    } catch (error) {
+      await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { integration: { ...(was ?? { repos: [] }), state: 'failed', at: this.now(), by: login, branch, error: firstLine(error) } } })
+      throw error
+    }
+  }
+
+  protected async integrateRepos(actor: Actor, login: string, set: ChangeSet, open: PullRequest[], branch: string, was: SetIntegration | undefined, agentId?: string): Promise<ChangeSet> {
+    const merger = this.merger
+    if (!merger) throw new Refused('This hub can’t merge in working copies of its repos.')
+    const byRepo = new Map<string, PullRequest[]>()
+    for (const pull of open) byRepo.set(pull.repo.toLowerCase(), [...(byRepo.get(pull.repo.toLowerCase()) ?? []), pull])
+    const plans: IntegrationPlan[] = []
+    const repos: IntegratedRepo[] = []
+    for (const pulls of byRepo.values()) {
+      const repo = pulls[0].repo
+      try {
+        const github = await this.github.forRepo(repo)
+        if (!github) throw new Error('GitHub isn’t connected for it')
+        const base = (await github.pull(repo, pulls[0].number)).base
+        const baseHead = await github.headOf(repo, base)
+        const goModText = baseHead ? await github.fileAt(repo, 'go.mod', baseHead).catch(() => undefined) : undefined
+        const branches = await Promise.all(pulls.map(async (p) => ({ id: p.id, branch: p.branch || (await github.pull(repo, p.number)).branch })))
+        plans.push({ repo, github, base, ...(baseHead ? { baseHead } : {}), ...(goModText ? { goMod: parseGoMod(goModText) } : {}), pulls: branches })
+      } catch (error) {
+        repos.push({ repo, base: '', merged: [], settled: [], conflicts: [], error: firstLine(error) })
+      }
+    }
+    // A library's repo first, so what requires it is pinned at what's integrated there.
+    const integrated = new Map<string, { module: string; head: string }>()
+    const done: IntegratedRepo[] = []
+    for (const plan of upstreamFirst(plans)) {
+      try {
+        const merged = await merger.integrate(plan.repo, { base: plan.base, branch, pulls: plan.pulls })
+        let head = merged.head
+        let pinned: Record<string, string> | undefined
+        const mine = plan.goMod
+        const pins = mine ? [...integrated.values()].filter((i) => i.module !== mine.module && mine.requires.has(i.module)).map((i) => ({ module: i.module, rev: i.head })) : []
+        if (pins.length && (await merger.pinsGo())) {
+          const names = pins.map((p) => p.module.split('/').pop()).join(', ')
+          const message = [`Pin ${names} at the integrated change set`, pins.map((p) => `${p.module} at ${p.rev.slice(0, 12)}: what change set #${set.number} integrates there.`).join('\n')].join('\n\n')
+          const result = await merger.repin(plan.repo, branch, { pins }, message)
+          pinned = result.pinned
+          if (result.pushed) head = (await plan.github.headOf(plan.repo, branch)) ?? head
+        }
+        if (mine?.module) integrated.set(plan.repo.toLowerCase(), { module: mine.module, head })
+        let pull: IntegratedRepo['pull']
+        if (head !== plan.baseHead) {
+          const made = await plan.github.pullFor(plan.repo, branch, plan.base, integrationTitle(set), integrationBody(set, merged, this.hub.state.pulls))
+          pull = { id: `${plan.repo}#${made.number}`, number: made.number, url: made.url }
+          await this.recordIntegrationPull(set, plan.repo, made, branch, head)
+        }
+        done.push({ repo: plan.repo, base: plan.base, head, ...(pull ? { pull } : {}), merged: merged.merged, settled: merged.settled, conflicts: merged.conflicts, ...(pinned && Object.keys(pinned).length ? { pinned } : {}) })
+      } catch (error) {
+        done.push({ repo: plan.repo, base: plan.base, merged: [], settled: [], conflicts: [], error: firstLine(error) })
+      }
+    }
+    repos.unshift(...done)
+    const conflicting = repos.filter((r) => r.conflicts.length)
+    const broken = repos.filter((r) => r.error)
+    const state: SetIntegration['state'] = broken.length ? 'failed' : conflicting.length ? 'conflicts' : 'clean'
+    let cardId = was?.cardId
+    if (conflicting.length) cardId = await this.integrationCard(actor, set, branch, repos, agentId)
+    else if (cardId) await this.integrationCardDone(cardId, set)
+    await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { integration: { state, at: this.now(), by: login, branch, repos, ...(cardId ? { cardId } : {}), ...(broken.length ? { error: broken.map((r) => `${r.repo}: ${r.error}`).join('; ') } : {}) } } })
+    if (actor.kind === 'user') {
+      const conflicts = conflicting.reduce((n, r) => n + r.conflicts.length, 0)
+      await noted(this.hub, actor, `Integrated change set #${set.number} “${set.title}”: ${state === 'clean' ? `all of it, in ${repos.length} ${repos.length === 1 ? 'repo' : 'repos'}` : state === 'conflicts' ? `${conflicts} ${conflicts === 1 ? 'pull request conflicts' : 'pull requests conflict'} with what was merged before, on a card to resolve` : 'some repos couldn’t be integrated'}.`)
+    }
+    return this.hub.state.changeSets.find((s) => s.id === set.id)!
+  }
+
+  /** An integration pull request in the state, the hub's: its checks followed like any, and no card or set of its own. */
+  protected async recordIntegrationPull(set: ChangeSet, repo: string, made: { number: number; url: string }, branch: string, head: string) {
+    const id = `${repo}#${made.number}`
+    const known = this.hub.state.pulls.find((p) => sameRepo(p.repo, repo) && p.number === made.number)
+    const github = await this.github.forRepo(repo).catch(() => undefined)
+    const checks = (github ? await github.checks(repo, head).catch(() => undefined) : undefined) ?? known?.checks ?? []
+    const pull: PullRequest = { ...(known ?? { id, repo, number: made.number, files: [], openedAt: this.now() }), title: integrationTitle(set), branch, url: made.url, state: 'open', head, checks, integrates: set.id }
+    await this.hub.record({ kind: 'hub' }, { type: 'pr.put', pull })
+  }
+
+  /**
+   * The card where what the hub couldn't merge is resolved: made the first time, then kept up to date (ready again,
+   * with what's left), and meant for the agent asked, else the one with the most of the set's work.
+   */
+  protected async integrationCard(actor: Actor, set: ChangeSet, branch: string, repos: IntegratedRepo[], agentId?: string): Promise<string> {
+    const pulls = this.hub.state.pulls
+    const named = (id: string) => {
+      const p = pulls.find((x) => x.id === id)
+      return p ? `${p.repo.split('/')[1]}#${p.number} (${p.branch})` : id
+    }
+    const withConflicts = repos.filter((r) => r.conflicts.length)
+    const list = withConflicts.map((r) => `${r.repo}:\n${r.conflicts.map((c) => `- ${named(c.prId)}: ${c.files.join(', ')}`).join('\n')}`).join('\n\n')
+    const brief = [
+      `Change set #${set.number} “${set.title}” is merged together before it's approved, in ${branch} in each of its repos. The hub merged what it could; the pull requests below change the same lines as what was merged before them, so they're left out until they're resolved.`,
+      `In each repo: fetch, check out ${branch}, and merge each listed branch, in this order. Resolve each conflict keeping what both changes meant: they're separate pieces of work that land together. Make generated files again from the merged code (an API spec, a client or schema generated from it), never merge them by hand. Build and run the tests, then push to ${branch}. Never force-push: what's there is the rest of the set. Then complete the card.`,
+      list,
+      'The hub integrates again when you complete the card and whenever one of these pull requests changes: what you resolved stays.',
+    ].join('\n\n')
+    const title = `[${withConflicts.map((r) => r.repo.split('/')[1]).join(', ')}] Integrate change set #${set.number} “${set.title}”`
+    const existing = set.integration?.cardId ? this.hub.state.cards.find((c) => c.id === set.integration!.cardId) : undefined
+    const meantFor = agentId ?? existing?.meantFor ?? this.integratorOf(set)
+    if (existing) {
+      const working = existing.stage === 'working'
+      await this.hub.record(actor, {
+        type: 'card.update', id: existing.id,
+        fields: { title, brief, ...(working ? {} : { stage: 'ready' as const, agentId: undefined, needsYou: undefined, ...(meantFor ? { meantFor } : {}) }) },
+        activity: { at: this.now(), by: 'hub', kind: 'comment', text: `Integrated again. What's still left out:\n\n${list}` },
+      })
+      return existing.id
+    }
+    const card = await this.createCard(actor, {
+      binderId: set.binderId, title, brief, size: 'M', stage: 'ready',
+      doneWhen: `Every pull request of change set #${set.number} is merged into ${branch} in its repo, generated files are made again from the merged code, and the build and tests pass there.`,
+      ...(meantFor ? { meantFor } : {}),
+      said: `Made for change set #${set.number}: the hub couldn’t merge all of its pull requests together.`,
+    })
+    return card.id
+  }
+
+  /** Nothing left to resolve: the integration card is done. */
+  protected async integrationCardDone(cardId: string, set: ChangeSet) {
+    const card = this.hub.state.cards.find((c) => c.id === cardId)
+    if (!card || card.stage === 'live') return
+    await this.hub.record({ kind: 'hub' }, { type: 'card.update', id: cardId, fields: { stage: 'live', agentId: undefined, needsYou: undefined }, activity: { at: this.now(), by: 'hub', kind: 'said', text: `Every pull request of change set #${set.number} is integrated.` } })
+  }
+
+  /** The agent with the most of a set's work, still on the hub: who resolves its integration unless someone's asked. */
+  protected integratorOf(set: ChangeSet): string | undefined {
+    const counts = new Map<string, number>()
+    for (const id of set.prIds) {
+      const pull = this.hub.state.pulls.find((p) => p.id === id)
+      const card = pull?.cardId ? this.hub.state.cards.find((c) => c.id === pull.cardId) : undefined
+      const agent = card?.agentId ?? card?.meantFor ?? pull?.agentId
+      if (agent && this.hub.state.agents.some((a) => a.id === agent && !a.revoked)) counts.set(agent, (counts.get(agent) ?? 0) + 1)
+    }
+    return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
+  }
+
   /** Settles conflicts the hub can (both sides only added lines) by merging the base into a pull request's branch. */
   merger?: Merger
   /** How change sets merge: merge commits unless the hub's options say otherwise. */
@@ -455,7 +657,9 @@ export abstract class ChangeSetService extends EnvironmentService {
     const again = set.state === 'merging'
     if (!again && set.state !== 'review' && set.state !== 'assembling') throw new Refused('That change set was already approved.')
     if (again && !token) throw new Refused('It’s approved and merging already. Connect your GitHub (Your account, from your picture at the top → Connect) and the hub sends GitHub your approval.')
-    const pulls = set.prIds.map((id) => this.hub.state.pulls.find((p) => p.id === id)).filter((p): p is PullRequest => !!p)
+    // A set integrated cleanly merges its integration pull requests: theirs are the checks that count, on the whole set.
+    const integrated = isIntegrated(set)
+    const pulls = (integrated ? integrated.map((r) => r.pull!.id) : set.prIds).map((id) => this.hub.state.pulls.find((p) => p.id === id)).filter((p): p is PullRequest => !!p)
     const open = pulls.filter((p) => p.state !== 'merged' && p.state !== 'closed')
     const failing = open.flatMap((p) => p.checks.filter((c) => c.state === 'failed').map((c) => `${p.repo.split('/')[1]}#${p.number} ${c.name}`))
     if (failing.length && !again) throw new Refused(`Some checks failed: ${failing.join(', ')}.`)
@@ -538,6 +742,7 @@ export abstract class ChangeSetService extends EnvironmentService {
     if (!set || set.state !== 'merging') return
     const actor: Actor = login === 'hub' ? { kind: 'hub' } : { kind: 'user', login }
     const by = set.approvedBy ?? login
+    if (isIntegrated(set)) return this.trainIntegrated(set, actor, by, login, token)
     const waiting: { prId: string; why: string }[] = []
     for (const id of set.prIds) {
       const pull = this.hub.state.pulls.find((p) => p.id === id)
@@ -655,14 +860,14 @@ export abstract class ChangeSetService extends EnvironmentService {
    * A module pinned at a tagged version is left as it is. Says why it waits (pinned again: its checks run again), or
    * undefined to go on. Only when the hub has Go.
    */
-  protected async pinForTrain(set: ChangeSet, pull: PullRequest, headSha: string, branch: string): Promise<string | undefined> {
+  protected async pinForTrain(set: ChangeSet, pull: PullRequest, headSha: string, branch: string, among: string[] = set.prIds): Promise<string | undefined> {
     if (!this.merger || !(await this.merger.pinsGo())) return undefined
     const github = await this.github.forRepo(pull.repo).catch(() => undefined)
     if (!github) return undefined
     const mine = await this.goModAt(github, pull.repo, headSha)
     if (!mine?.requires.size) return undefined
     const again: { module: string; rev: string; from: PullRequest; main: string }[] = []
-    for (const otherId of set.prIds) {
+    for (const otherId of among) {
       const other = this.hub.state.pulls.find((p) => p.id === otherId)
       if (!other || sameRepo(other.repo, pull.repo) || other.state === 'closed') continue
       const theirs = await this.github.forRepo(other.repo).catch(() => undefined)
@@ -696,6 +901,112 @@ export abstract class ChangeSetService extends EnvironmentService {
     await this.hub.record({ kind: 'hub' }, { type: 'pr.update', id: pull.id, fields: { mergeable: 'unknown', checks: pull.checks.map((c) => ({ ...c, state: 'queued' as const })) } })
     if (pull.cardId) await this.hub.record({ kind: 'hub' }, { type: 'card.activity', id: pull.cardId, activity: { at: this.now(), by: 'hub', kind: 'said', text: `Pinned ${names} in ${short} at what ${again.map((a) => `${a.from.repo.split('/')[1]}#${a.from.number}`).join(', ')} merged as, so it lands built against everything merged before it. Its checks run again.` } })
     return `pinned ${names} again at what merged; checks running again`
+  }
+
+  /**
+   * The train of a set integrated cleanly: its integration pull requests merge, a library's repo first, each with the
+   * set's pull requests in it merged with it (their cards live). One a pull request changed since is integrated again
+   * first; one that conflicts with what its base gained meanwhile is brought up to date as any would be.
+   */
+  protected async trainIntegrated(set: ChangeSet, actor: Actor, by: string, login: string, token?: string) {
+    const repos = isIntegrated(set)!
+    const waiting: { prId: string; why: string }[] = []
+    const integrationIds = repos.map((r) => r.pull!.id)
+    for (const r of repos) {
+      const pull = this.hub.state.pulls.find((p) => p.id === r.pull!.id)
+      const short = `${r.repo.split('/')[1]}#${r.pull!.number}`
+      if (!pull) {
+        waiting.push({ prId: r.pull!.id, why: `${short}: the hub has lost its integration pull request; integrate again` })
+        continue
+      }
+      if (pull.state === 'merged') continue
+      const github = await this.githubAs(r.repo, token)
+      if (!github) {
+        await this.mergedThrough(actor, set, r, pull, by)
+        continue
+      }
+      // Moved since it was integrated: integrated again before anything merges.
+      let moved = false
+      for (const prId of r.merged) {
+        const inIt = this.hub.state.pulls.find((p) => p.id === prId)
+        if (inIt?.head && r.head && inIt.state === 'open' && !(await github.includes(r.repo, inIt.head, r.head).catch(() => true))) moved = true
+      }
+      if (moved) {
+        waiting.push({ prId: pull.id, why: `${short}: a pull request in it changed after it was integrated; integrating again` })
+        this.integrateLater(set.id)
+        continue
+      }
+      if (pull.checks.some((c) => c.state === 'failed')) {
+        waiting.push({ prId: pull.id, why: `${short}: a check failed` })
+        continue
+      }
+      if (pull.checks.some((c) => c.state !== 'passed')) {
+        waiting.push({ prId: pull.id, why: `${short}: checks running` })
+        continue
+      }
+      const info = await github.pull(r.repo, pull.number).catch(() => undefined)
+      const pinWait = info ? await this.pinForTrain(set, pull, info.headSha, info.branch, integrationIds).catch((error: Error) => `couldn’t check its Go modules (${firstLine(error)})`) : undefined
+      if (pinWait) {
+        waiting.push({ prId: pull.id, why: `${short}: ${pinWait}` })
+        continue
+      }
+      const current = this.hub.state.pulls.find((p) => p.id === pull.id) ?? pull
+      let sent = false
+      if (!this.reviewed(current)) {
+        const earlier = current.review?.refused && current.review.head === current.head ? current.review : undefined
+        if (earlier?.by !== 'hub') {
+          const asHub = !token || !!earlier
+          const client = asHub ? await this.github.forRepo(r.repo).catch(() => undefined) : github
+          if (client) sent = await this.sendApproval(set, current, asHub ? 'hub' : login, client, earlier)
+        }
+      }
+      let mergeable = await this.checkMergeable(pull.id, token).catch(() => 'unknown' as const)
+      if (mergeable === 'blocked' && sent) {
+        await new Promise((done) => setTimeout(done, this.mergeWaitMs))
+        mergeable = await this.checkMergeable(pull.id, token).catch(() => 'unknown' as const)
+      }
+      if (mergeable === 'conflicts') {
+        waiting.push({ prId: pull.id, why: `${short}: conflicts with what its base gained; integrating again` })
+        this.integrateLater(set.id)
+        continue
+      }
+      if (mergeable === 'blocked') {
+        waiting.push({ prId: pull.id, why: this.heldBecause(pull.id, short) })
+        continue
+      }
+      try {
+        await this.hub.record(actor, { type: 'pr.update', id: pull.id, fields: { state: 'queued' } })
+        const merged = await github.merge(r.repo, pull.number, this.mergeMethod())
+        await this.mergedThrough(actor, set, r, pull, by, merged?.sha, github)
+      } catch (error) {
+        await this.hub.record(actor, { type: 'pr.update', id: pull.id, fields: { state: 'open' } })
+        waiting.push({ prId: pull.id, why: `${short}: GitHub didn’t merge it (${firstLine(error)})` })
+      }
+    }
+    if (waiting.length) {
+      await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { waiting } })
+      return
+    }
+    await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { state: 'merged', waiting: undefined, mergedAt: this.now() } })
+    await this.settleSets()
+  }
+
+  /**
+   * An integration pull request merged: so are the set's pull requests in it (their cards live), each closed on GitHub
+   * with where it went, where GitHub didn't see that itself.
+   */
+  protected async mergedThrough(actor: Actor, set: ChangeSet, repo: IntegratedRepo, pull: PullRequest, by: string, mergeSha?: string, github?: GitHub) {
+    await this.hub.record(actor, { type: 'pr.update', id: pull.id, fields: { state: 'merged', mergeable: undefined, ...(mergeSha ? { mergeSha } : {}) } })
+    for (const id of repo.merged) {
+      const inIt = this.hub.state.pulls.find((p) => p.id === id)
+      if (!inIt || inIt.state === 'merged') continue
+      await this.recordMerged(actor, set, inIt, by, mergeSha)
+      if (!github) continue
+      const info = await github.pull(inIt.repo, inIt.number).catch(() => undefined)
+      if (info?.state !== 'open') continue
+      await github.createComment(inIt.repo, inIt.number, `Merged through #${pull.number} with change set #${set.number}, which merged the set’s pull requests together.`).catch(() => undefined)
+      await github.close(inIt.repo, inIt.number).catch(() => undefined)
+    }
   }
 
   /** A pull request merged: its card is live, and its merge commit is kept for what's deployed to be compared with. */
@@ -736,4 +1047,42 @@ export abstract class ChangeSetService extends EnvironmentService {
     if (card) await this.sendBackToResolve('hub', pull.id).catch(() => undefined)
     return 'with its agent to resolve'
   }
+}
+
+// Integration's names and words ---------------------------------------------------------------------------------------
+
+/** The branch a change set's pull requests are merged together in: the same in every repo (SetIntegration). */
+export const integrationBranch = (set: Pick<ChangeSet, 'id'>) => `binders/integrate/${set.id}`
+
+/** A set's integrated repos, when it's integrated cleanly with a pull request in each: what its train merges. */
+export function isIntegrated(set: ChangeSet): IntegratedRepo[] | undefined {
+  const i = set.integration
+  return i?.state === 'clean' && i.repos.length && i.repos.every((r) => r.pull && !r.error && !r.conflicts.length) ? i.repos : undefined
+}
+
+interface IntegrationPlan {
+  repo: string
+  github: GitHub
+  base: string
+  baseHead?: string
+  goMod?: GoMod
+  pulls: { id: string; branch: string }[]
+}
+
+const firstLine = (error: unknown) => ((error as Error)?.message ?? String(error)).split('\n')[0].slice(0, 300)
+
+const integrationTitle = (set: ChangeSet) => `Change set #${set.number} “${set.title}”, integrated`
+
+/** What an integration pull request says of itself: what's in it, what was settled, and what's left out. */
+function integrationBody(set: ChangeSet, merged: Integrated, pulls: PullRequest[]) {
+  const named = (id: string) => {
+    const p = pulls.find((x) => x.id === id)
+    return p ? `#${p.number} ${p.title}` : id
+  }
+  return [
+    `Binders merges change set #${set.number} “${set.title}” together here before it's approved, so its checks run on the whole set. Approving the set merges this pull request, and with it the pull requests below.`,
+    merged.merged.length ? `In it, in order:\n${merged.merged.map((id) => `- ${named(id)}`).join('\n')}` : '',
+    merged.settled.length ? `Settled by the hub (both sides only added lines, or a go.mod made again): ${merged.settled.join(', ')}.` : '',
+    merged.conflicts.length ? `Left out until they're resolved (they change the same lines as what's in it):\n${merged.conflicts.map((c) => `- ${named(c.prId)}: ${c.files.join(', ')}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n\n')
 }

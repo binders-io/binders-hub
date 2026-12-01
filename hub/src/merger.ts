@@ -31,6 +31,22 @@ export interface MergerOptions {
   go?: GoPins
 }
 
+/** A repo's part of a change set's integration (Merger.integrate). */
+export interface Integrated {
+  /** The integration branch's commit. */
+  head: string
+  /** The pull requests in it, in order (each id). */
+  merged: string[]
+  /** Files where both sides only added lines, or a go.mod and go.sum made again. */
+  settled: string[]
+  /** The pull requests left out: they conflict with what's in it, in these files. */
+  conflicts: { prId: string; files: string[] }[]
+  /** The branch moved (or was made). */
+  pushed: boolean
+}
+
+type Git = (args: string[], network?: boolean) => Promise<{ stdout: string; stderr: string }>
+
 /** A file a commit is to have, for Go to pin in: its text, or deleted. */
 export interface FileAs {
   path: string
@@ -157,16 +173,25 @@ export class Merger {
     await git(['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`, `+refs/heads/${head}:refs/remotes/origin/${head}`], true)
     await git(['checkout', '-q', '-f', '-B', 'binders-merge', `origin/${head}`])
     await git(['clean', '-fdq'])
-    const merged = await git(['merge', '--no-ff', '--no-edit', '-m', `Bring ${base} into ${head}`, `origin/${base}`]).then(() => true, () => false)
-    if (merged) {
-      await git(['push', '-q', 'origin', `HEAD:refs/heads/${head}`], true)
-      return { pushed: true, kept: [], left: [] }
-    }
+    const done = await this.mergeIn(dir, git, auth, `origin/${base}`, `Bring ${base} into ${head}`, base)
+    if (!done.merged) return { pushed: false, kept: [], left: done.left }
+    await git(['push', '-q', 'origin', `HEAD:refs/heads/${head}`], true)
+    return { pushed: true, kept: done.kept, left: [] }
+  }
+
+  /**
+   * Merges `ref` into what's checked out, settling the conflicts that have one right answer (both sides only added
+   * lines), and a go.mod and go.sum both sides changed made again by Go: `ref`'s, with what's checked out required at a
+   * newer version kept, then tidied. A conflict it can't settle is left as it was (the merge aborted), with its files.
+   */
+  private async mergeIn(dir: string, git: Git, auth: Record<string, string>, ref: string, title: string, theirName: string): Promise<{ merged: boolean; kept: string[]; left: string[] }> {
+    const merged = await git(['merge', '--no-ff', '--no-edit', '-m', title, ref]).then(() => true, () => false)
+    if (merged) return { merged: true, kept: [], left: [] }
     const conflicted = (await git(['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean)
     const kept: string[] = []
     const left: string[] = []
     // A go.mod or go.sum both sides changed (each pinned a module, or added one) is made again by Go once the rest is
-    // settled: the base's, with what the pull request required at a newer version kept, tidied.
+    // settled: the other side's, with what this side required at a newer version kept, tidied.
     const goFiles = (await this.pinsGo()) ? conflicted.filter((f) => /(^|\/)go\.(mod|sum)$/.test(f)) : []
     for (const file of conflicted) {
       if (goFiles.includes(file)) continue
@@ -182,12 +207,12 @@ export class Merger {
     }
     if (left.length) {
       await git(['merge', '--abort']).catch(() => undefined)
-      return { pushed: false, kept: [], left }
+      return { merged: false, kept: [], left }
     }
     for (const moduleDir of [...new Set(goFiles.map((f) => dirname(f)))]) {
       const at = (name: string) => (moduleDir === '.' ? name : `${moduleDir}/${name}`)
       const ours = parseGoMod(await git(['show', `:2:${at('go.mod')}`]).then((r) => r.stdout, () => ''))
-      const theirs = parseGoMod(await git(['show', `:3:${at('go.mod')}`]).then((r) => r.stdout, async () => (await git(['show', `origin/${base}:${at('go.mod')}`])).stdout))
+      const theirs = parseGoMod(await git(['show', `:3:${at('go.mod')}`]).then((r) => r.stdout, async () => (await git(['show', `${ref}:${at('go.mod')}`])).stdout))
       const keep = new Map([...ours.requires].filter(([path, version]) => !theirs.requires.has(path) || compareVersions(version, theirs.requires.get(path)!) > 0))
       for (const name of ['go.mod', 'go.sum']) {
         if (goFiles.includes(at(name))) await git(['checkout', '--theirs', '--', at(name)])
@@ -196,16 +221,65 @@ export class Merger {
         await this.options.go!.pin(join(dir, moduleDir), { pins: [], keep }, auth)
       } catch {
         await git(['merge', '--abort']).catch(() => undefined)
-        return { pushed: false, kept: [], left: goFiles.filter((f) => dirname(f) === moduleDir) }
+        return { merged: false, kept: [], left: goFiles.filter((f) => dirname(f) === moduleDir) }
       }
       await git(['add', '-A', '--', at('go.mod'), ...(await access(join(dir, at('go.sum'))).then(() => [at('go.sum')], () => [])), ...((await vendors(join(dir, moduleDir))) ? [at('vendor')] : [])])
       kept.push(...goFiles.filter((f) => dirname(f) === moduleDir))
     }
+    // A merge git refused with nothing in conflict (unrelated histories, say) has nothing to commit: it's left as it was.
+    if (!conflicted.length) {
+      await git(['merge', '--abort']).catch(() => undefined)
+      throw new Error(`git couldn’t merge ${ref}`)
+    }
     const added = kept.filter((f) => !goFiles.includes(f))
     const made = kept.filter((f) => goFiles.includes(f))
-    await git(['commit', '-q', '--no-edit', '-m', [`Bring ${base} into ${head}`, added.length ? `Both sides added lines in ${added.join(', ')}; both are kept.` : '', made.length ? `Both sides changed ${made.join(', ')}: made again from ${base}'s, keeping the newer version of what this branch required, then go mod tidy.` : ''].filter(Boolean).join('\n\n')])
-    await git(['push', '-q', 'origin', `HEAD:refs/heads/${head}`], true)
-    return { pushed: true, kept, left: [] }
+    await git(['commit', '-q', '--no-edit', '-m', [title, added.length ? `Both sides added lines in ${added.join(', ')}; both are kept.` : '', made.length ? `Both sides changed ${made.join(', ')}: made again from ${theirName}'s, keeping the newer version of what this branch required, then go mod tidy.` : ''].filter(Boolean).join('\n\n')])
+    return { merged: true, kept, left: [] }
+  }
+
+  /**
+   * A change set's pull requests in a repo merged together in `branch` (SetIntegration), and pushed: made from the base
+   * the first time, then kept, so what an agent resolved there stays. The base's newer commits come in first; then each
+   * pull request not already in it, in order, settled as the merge train would. One that conflicts is left out, with
+   * its files, and the rest go on. Never forced.
+   */
+  integrate(repo: string, plan: { base: string; branch: string; pulls: { id: string; branch: string }[] }): Promise<Integrated> {
+    return this.inTurn(repo, async () => {
+      const { dir, git, auth } = await this.workingCopy(repo)
+      const branches = [...new Set([plan.base, ...plan.pulls.map((p) => p.branch)])]
+      await git(['fetch', '-q', '--no-tags', 'origin', ...branches.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)], true)
+      const had = await git(['fetch', '-q', '--no-tags', 'origin', `+refs/heads/${plan.branch}:refs/remotes/origin/${plan.branch}`], true).then(() => true, () => false)
+      await git(['checkout', '-q', '-f', '-B', 'binders-integrate', `origin/${had ? plan.branch : plan.base}`])
+      await git(['clean', '-fdq'])
+      const before = (await git(['rev-parse', 'HEAD'])).stdout.trim()
+      const contains = (ref: string) => git(['merge-base', '--is-ancestor', ref, 'HEAD']).then(() => true, () => false)
+      const settled = new Set<string>()
+      if (had && !(await contains(`origin/${plan.base}`))) {
+        const done = await this.mergeIn(dir, git, auth, `origin/${plan.base}`, `Bring ${plan.base} into ${plan.branch}`, plan.base)
+        if (!done.merged) throw new Error(`${plan.base} has changes to the same lines as what’s integrated, in ${done.left.join(', ')}: resolve them in ${plan.branch}`)
+        for (const file of done.kept) settled.add(file)
+      }
+      const merged: string[] = []
+      const conflicts: { prId: string; files: string[] }[] = []
+      for (const pull of plan.pulls) {
+        if (await contains(`origin/${pull.branch}`)) {
+          merged.push(pull.id)
+          continue
+        }
+        const done = await this.mergeIn(dir, git, auth, `origin/${pull.branch}`, `Merge ${pull.id} (${pull.branch}) into ${plan.branch}`, pull.branch)
+          .catch((error: Error) => ({ merged: false, kept: [] as string[], left: [`(${error.message})`] }))
+        if (!done.merged) {
+          conflicts.push({ prId: pull.id, files: done.left })
+          continue
+        }
+        merged.push(pull.id)
+        for (const file of done.kept) settled.add(file)
+      }
+      const head = (await git(['rev-parse', 'HEAD'])).stdout.trim()
+      const pushed = !had || head !== before
+      if (pushed) await git(['push', '-q', 'origin', `HEAD:refs/heads/${plan.branch}`], true)
+      return { head, merged, settled: [...settled], conflicts, pushed }
+    })
   }
 }
 

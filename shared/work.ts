@@ -522,6 +522,48 @@ export interface PullRequest {
   linesDropped?: boolean
   /** Its agent's branch (binders/…) was deleted on GitHub after it merged, or GitHub had deleted it already. */
   branchDeleted?: boolean
+  /** The hub's own: the change set (its id) whose pull requests it merges together in this repo (SetIntegration). */
+  integrates?: string
+}
+
+/**
+ * A change set's pull requests merged together before it's approved: in each repo, one branch (the same name in every
+ * repo, so what checks out its sibling repos by branch name tests the whole set) with the set's pull requests merged in
+ * order, Go modules of the set's repos pinned at what's integrated, and a pull request from it to the base. What the hub
+ * can't merge goes to one card, for an agent to resolve on those branches. Approved, a set whose integration is clean
+ * merges its integration pull requests, and the pull requests in them are merged with them.
+ */
+export interface SetIntegration {
+  /** running: the hub is merging; conflicts: some couldn't be merged and wait on its card; clean: every one is in. */
+  state: 'running' | 'conflicts' | 'clean' | 'failed'
+  at: string
+  by: string
+  /** The branch, in every repo. */
+  branch: string
+  /** Each repo, a library before what requires it: the order they merge in. */
+  repos: IntegratedRepo[]
+  /** The card where an agent resolves what the hub couldn't merge. */
+  cardId?: string
+  error?: string
+}
+
+export interface IntegratedRepo {
+  repo: string
+  /** The branch it merges into. */
+  base: string
+  /** The integration branch's commit. */
+  head?: string
+  /** The pull request from the integration branch to the base: what merges when the set is approved. */
+  pull?: { id: string; number: number; url: string }
+  /** The set's pull requests in it, in order. */
+  merged: string[]
+  /** Files where both sides only added lines (both kept), or a go.mod and go.sum made again by Go. */
+  settled: string[]
+  /** The set's pull requests that conflict with what was merged before them, and in which files. */
+  conflicts: { prId: string; files: string[] }[]
+  /** Go modules of the set's other repos, pinned at what's integrated there: module → version. */
+  pinned?: Record<string, string>
+  error?: string
 }
 
 export type ChangeSetState = 'assembling' | 'review' | 'merging' | 'merged' | 'shipped'
@@ -552,6 +594,8 @@ export interface ChangeSet {
   /** Its debrief and Challenge: of all its pull requests together. A Challenge's findings also go to each one's card. */
   debrief?: Debrief
   challenge?: Challenge
+  /** Its pull requests merged together, before it's approved (SetIntegration). */
+  integration?: SetIntegration
 }
 
 export type EnvState = 'healthy' | 'deploying' | 'waiting' | 'failed'

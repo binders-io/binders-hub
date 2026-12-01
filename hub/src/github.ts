@@ -337,6 +337,11 @@ export class GitHub {
     return this.call<{ message: string }>('PUT', `/repos/${repo}/pulls/${number}/update-branch`, {})
   }
 
+  /** Closes a pull request without merging it (one merged through another). */
+  close(repo: string, number: number) {
+    return this.call('PATCH', `/repos/${repo}/pulls/${number}`, { state: 'closed' })
+  }
+
   merge(repo: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'merge') {
     return this.call<{ merged: boolean; sha: string }>('PUT', `/repos/${repo}/pulls/${number}/merge`, { merge_method: method })
   }
