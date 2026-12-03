@@ -1,11 +1,12 @@
 import { space } from '../data/space'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUpRight, CalendarClock, Check, ChevronLeft, Layers, ListChecks, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronLeft, Layers, ListChecks, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, ScrollText, Sparkles, Trash2, X } from 'lucide-react'
 import { useKeyboardRoom } from '../components/useKeyboardRoom'
 import { stages } from '../data/model'
 import { isOnline, nameFor, sameFields, sameValues, useActions, useClock, useHub, useLiveNote, useNoteText, usePresence, type State } from '../data/store'
 import { linksOf, textOf } from '../data/noteText'
+import { specProgress } from '../data/specs'
 import { cardPrompt } from '../data/prompts'
 import type { Card, Note } from '../data/model'
 import { ago, usePhone } from '../components/bits'
@@ -280,7 +281,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
     : [showTree ? `${layout.tree}px` : '', 'minmax(0, 1fr)', showSide ? (layout.wide ? 'minmax(360px, 50%)' : `${layout.side}px`) : ''].filter(Boolean).join(' ')
 
   return (
-    <div className={`notes${focus !== 'none' ? ` focus-${focus}` : ''}${popped ? ' popped' : ''}${listOpen ? ' list-open' : ''}${views ? ' views' : ''}`} style={{ gridTemplateColumns: columns }}>
+    <div className={`notes${focus !== 'none' ? ` focus-${focus}` : ''}${popped ? ' popped' : ''}${listOpen ? ' list-open' : ''}${views ? ' views' : ''}${!phone && !showTree ? ' tree-hidden' : ''}${!phone && !showSide ? ' side-hidden' : ''}`} style={{ gridTemplateColumns: columns }}>
       {showTree && <NoteTree currentId={note.id} />}
       {views && <NoteViews view={view} onChange={chooseView} waiting={fresh.length} noDistill={!mayChangeBinder} />}
 
@@ -289,7 +290,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         <NoteMeta noteId={note.id} trail={[binder?.name, ...trail].join(' / ')} where={`${space || 'notes'}/${path}`}>
           {phone ? (
             <>
-              {focus === 'none' && <button type="button" className="note-back" onClick={() => setListFor(listOpen ? undefined : note.id)} aria-expanded={listOpen} aria-label={listOpen ? 'Hide the notes list' : 'Show the notes list'}><ChevronLeft size={18} /> Notes</button>}
+              {focus === 'none' && <button type="button" className="note-back" onClick={() => setListFor(listOpen ? undefined : note.id)} aria-expanded={listOpen} aria-label={listOpen ? 'Hide the notes list' : 'Show the notes list'}><ChevronLeft size={18} /> Specs</button>}
               <NoteControls note={note} mayChange={mayChange} more={mayChangeBinder ? [
                 { label: scheduled ? `Schedules (${scheduled})` : 'Schedule it', icon: <CalendarClock size={14} />, onSelect: () => setScheduling(true) },
                 { label: ownSet ? 'Join the open change set' : 'Give it its own change set', icon: <GitPullRequest size={14} />, onSelect: toggleOwnSet },
@@ -329,6 +330,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         </NoteMeta>
         <CameThrough noteId={note.id} />
         {note.locked && !mayChange && <p className="note-locked"><Lock size={13} /> Locked by @{note.locked.by}.{mayChangeBinder && ' Use the versions button to propose a change for review.'}</p>}
+        <SpecStrip noteId={note.id} />
         {mayChange && !phone && <Toolbar editor={editor} raw={raw} onRaw={showRaw} />}
         <NoteEditor key={`${note.id}:${mayChange ? 'edit' : 'read'}`} noteId={note.id} binderId={note.binderId} folderId={note.folderId} editor={editor} raw={raw} readOnly={!mayChange} onFocusChange={setFocused} />
         {mayChange && writing && <Toolbar editor={editor} raw={raw} onRaw={showRaw} onDone={() => editor.current?.view()?.contentDOM.blur()} />}
@@ -360,10 +362,10 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <select id="distiller" value={chosen?.id ?? ''} onChange={(e) => setDistiller(e.target.value)} disabled={distilling}>
               {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
-            reads the whole note and proposes its work, leaving out what’s on the board.
+            reads the whole spec and proposes its work, leaving out what’s on the board.
           </label>
         ) : (
-          <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a>, and it can distill this note into work items.</p>
+          <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a>, and it can distill this spec into work items.</p>
         )}
         {mayChangeBinder && <TargetBranch noteId={note.id} base={base} />}
         {mayChangeBinder && <SetName noteId={note.id} name={setName} />}
@@ -386,7 +388,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         <div className="proposals">
           {fresh.length > 1 && (
             <div className="proposals-head">
-              <span>{oneCard ? (byChange ? `${fresh.length} parts, in ${cardsMade} cards` : `${fresh.length} parts of this note’s card`) : `${fresh.length} proposed`}</span>
+              <span>{oneCard ? (byChange ? `${fresh.length} parts, in ${cardsMade} cards` : `${fresh.length} parts of this spec’s card`) : `${fresh.length} proposed`}</span>
               <span className="proposals-all">
                 {oneCard
                   ? <button className="button small primary" onClick={() => void attempt(() => store.acceptReading(note.id)).then((made) => { if (made?.[0]) toast(byChange ? `On the board as ${made.filter((c) => !c.parent).length} cards.` : 'On the board as one card, with its parts.', { action: { label: 'Open', run: () => openItem(made[0].id) } }) })}>{byChange ? `Accept as ${cardsMade} cards` : 'Accept as one card'}</button>
@@ -424,7 +426,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
               )
             })}
           </AnimatePresence>
-          {!proposals.length && !distilling && <EmptyState compact icon={<Sparkles size={18} />} title="Nothing proposed yet" line="Distill reads this note into work items, each with who it’s for. Nothing reaches the board until you accept it." />}
+          {!proposals.length && !distilling && <EmptyState compact icon={<Sparkles size={18} />} title="Nothing proposed yet" line="Distill reads this spec into work items, each with who it’s for. Nothing reaches the board until you accept it." />}
         </div>
         </>}
       </aside>}
@@ -482,7 +484,7 @@ function workOf(state: State, noteId: string): WorkMark[] {
   return [
     ...(note?.work ?? []).map((w) => {
       const card = state.cards.find((c) => c.id === w.itemId)
-      return { quote: w.quote, kind: 'card' as const, label: (card && cardNumber(card)) ?? card?.title.slice(0, 18) ?? 'card', tone: card ? stageTone[card.stage] : 'faint', stage: card ? stages.find((s) => s.id === card.stage)?.title : undefined, itemId: card?.id }
+      return { quote: w.quote, kind: 'card' as const, label: (card && cardNumber(card)) ?? (card ? chipTitle(card.title) : 'card'), tone: card ? stageTone[card.stage] : 'faint', stage: card ? stages.find((s) => s.id === card.stage)?.title : undefined, itemId: card?.id }
     }),
     ...state.proposals.filter((p) => p.noteId === noteId && p.state === 'new').map((p) => ({ quote: p.quote, kind: 'proposed' as const, label: 'Proposed' })),
   ]
@@ -710,5 +712,51 @@ function TargetBranch({ noteId, base }: { noteId: string; base: string }) {
       <span>Target branch</span>
       <input value={value} onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} placeholder="Each repo’s default" aria-label="Target branch for this note’s work" spellCheck={false} autoCapitalize="off" maxLength={100} />
     </label>
+  )
+}
+
+/** A card's title short enough for the chip beside its words: cut at a word, with an ellipsis, never mid-word. */
+function chipTitle(title: string, most = 24) {
+  if (title.length <= most) return title
+  const cut = title.slice(0, most)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > most / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+/**
+ * Over a spec: how much of it is written, a section at a time, and once its Why, What and Done when are, the way to
+ * Distill it into work. Nothing over a note that isn't a spec.
+ */
+function SpecStrip({ noteId }: { noteId: string }) {
+  // Its own reading of the note's words, so it follows the typing without the page drawing again for each key.
+  const progress = useHub((state) => {
+    const found = state.notes.find((n) => n.id === noteId)
+    return JSON.stringify(specProgress(found ? textOf(found) : undefined) ?? null)
+  })
+  const parsed = JSON.parse(progress) as ReturnType<typeof specProgress> | null
+  return <SpecStripView noteId={noteId} progress={parsed ?? undefined} />
+}
+
+function SpecStripView({ noteId, progress }: { noteId: string; progress: ReturnType<typeof specProgress> }) {
+  if (!progress) return null
+  // Why, What and Done when make it ready; Not now is there for what's left out, and needn't be written.
+  const must = progress.sections.filter((s) => s.name !== 'Not now')
+  const done = must.filter((s) => s.written).length
+  return (
+    <div className={`spec-strip${progress.ready ? ' ready' : ''}`} role="group" aria-label="This spec">
+      <span className="spec-kind"><ScrollText size={13} aria-hidden="true" /> Spec</span>
+      <ol className="spec-sections">
+        {progress.sections.map((s) => (
+          <li key={s.name} className={[s.written ? 'written' : '', s.name === 'Not now' ? 'optional' : ''].filter(Boolean).join(' ') || undefined} title={s.name === 'Not now' ? 'Optional: what’s left out on purpose' : undefined}>
+            <i aria-hidden="true">{s.written ? <Check size={10} strokeWidth={3} /> : null}</i>
+            {s.name}<span className="sr-only">{s.written ? ', written' : s.name === 'Not now' ? ', optional' : ', not written yet'}</span>
+          </li>
+        ))}
+      </ol>
+      <span className="spec-count num">{progress.ready ? 'Ready' : `${done} of ${must.length}`}</span>
+      {progress.ready
+        ? <button type="button" className="button small primary spec-distill" onClick={() => openOnDistill(noteId)}><Sparkles size={13} aria-hidden="true" /> Distill it</button>
+        : <span className="spec-hint">Write its Why, What and Done when, then Distill it.</span>}
+    </div>
   )
 }

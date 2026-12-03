@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { AnimatePresence } from 'motion/react'
 import { Bot, Check, ChevronRight, Clock, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import type { Agent, Provider } from '../data/model'
-import { isListening, isOnline, useStore, runnerPlaces, runnersOf } from '../data/store'
+import { isListening, isOnline, useHub, usePresence, useStore, runnerPlaces, runnersOf } from '../data/store'
 import { agentRepos, asksOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
 import { endpointTools, type AgentEnv } from '../../../shared/agentEnv.ts'
 import { accessLines, accessNames, atLeast, restartSince, toolInfo, tools, type Access, type AgentTool } from '../../../shared/agents.ts'
 import { call } from '../data/api'
 import { ToolIcon } from '../components/ToolIcon'
+import { AgentPulse } from '../components/AgentPulse'
 import { AgentAvatar, ago } from '../components/bits'
 import { attempt } from '../components/Toast'
 import { ConfirmButton } from '../components/ConfirmButton'
@@ -55,14 +56,6 @@ const machineModelHelp = (tool: AgentTool) => (tool === 'claude'
 type EnvSource = 'value' | 'file' | 'keychain'
 const envSourceOf = (e: AgentEnv): EnvSource => (e.file !== undefined ? 'file' : e.keychain !== undefined ? 'keychain' : 'value')
 
-/** Whether an agent's settings are anything but what a new one starts with, so its "More" opens when editing it. */
-const setBeyondDefaults = (agent: Agent) => {
-  const run = runnerShown(agent)
-  return agent.repos.length > 0 || agent.skills.length > 0 || agent.binders.length > 0 || !!run.workspace || !!run.model
-    || run.access !== toolInfo(run.tool).access[0] || run.timeoutMinutes !== defaultRunner.timeoutMinutes || (run.parallel ?? 3) !== 3
-    || !!run.modelUrl || !!run.held || !!run.live || !!run.cli || run.commitAs === 'app' || (run.allow ?? []).length > 0 || (run.env ?? []).length > 0
-}
-
 const list = (text: string) => text.split(/[,\n]/).map((t) => t.trim()).filter(Boolean)
 
 /** A list in words: "a, b and c". */
@@ -98,6 +91,8 @@ export function Agents() {
   // Online first, then the ones set up most recently, so yours come before older ones.
   const up = (a: Agent) => (isModelAgent(a) ? modelReady(a) : isOnline(a))
   const agents = state.agents.filter((a) => !a.revoked).sort((a, b) => Number(up(b)) - Number(up(a)) || b.createdAt.localeCompare(a.createdAt))
+  // Revoked: their tokens stop for good. Said, so an empty page doesn't read as never having had any.
+  const revoked = state.agents.filter((a) => a.revoked)
   const addButton = (
     <button type="button" className="button primary" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />Add an agent</button>
   )
@@ -110,6 +105,7 @@ export function Agents() {
       <div className="page-column">
         <PageHeader title="Agents" lead="Agents take cards from the board and hand them back as pull requests." action={action} />
 
+        {agents.length > 0 && <Fleet agents={agents} />}
         {agents.length ? (
           <div className="agent-grid">
             {agents.map((agent) => (
@@ -128,9 +124,22 @@ export function Agents() {
           </div>
         ) : (
           <div className="agents-empty">
-            <EmptyState icon={<Bot size={20} />} title="No agents yet" line="An agent takes cards from the board, works them where the code is, and hands them back as a pull request."
+            <EmptyState icon={<Bot size={20} />} title={revoked.length ? 'No agents working here now' : 'No agents yet'}
+              line={revoked.length
+                ? `${revoked.length === 1 ? 'The one here was' : `All ${revoked.length} here were`} revoked, so nothing takes cards from the board. Add one to start again.`
+                : 'An agent takes cards from the board, works them where the code is, and hands them back as a pull request.'}
               action={may ? addButton : undefined} />
           </div>
+        )}
+
+        {revoked.length > 0 && (
+          <details className="agents-revoked">
+            <summary>Revoked <span className="count">{revoked.length}</span></summary>
+            <p className="faint">Their tokens stopped the moment each was revoked, and stay stopped: an agent comes back only as a new one, with a token of its own.</p>
+            <ul>
+              {revoked.map((a) => <li key={a.id}><AgentAvatar agent={a} size={22} /><b>{a.name}</b><span className="faint">@{a.owner}’s</span></li>)}
+            </ul>
+          </details>
         )}
 
         {(state.schedules ?? []).length > 0 && (
@@ -146,7 +155,7 @@ export function Agents() {
         {machineModelAgent && <MachineModel key={`machine-model-${machineModelAgent.id}`} agent={machineModelAgent} onClose={() => setModelOf(undefined)} />}
         {editingModelAgent && <EditModel key={`model-${editingModelAgent.id}`} agent={editingModelAgent} onClose={() => setEditingModel(undefined)} />}
         {editing && (
-          <Dialog key="agent" title={`Edit ${editing.name}`} onClose={() => setEditing(undefined)}>
+          <Dialog key="agent" title={`Edit ${editing.name}`} onClose={() => setEditing(undefined)} size="large">
             <AgentForm agent={editing} onCancel={() => setEditing(undefined)} onDone={() => setEditing(undefined)} />
           </Dialog>
         )}
@@ -244,8 +253,6 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
   const restart = () => void attempt(() => call('POST', `/api/agents/${agent.id}/restart`))
   const restartQuestion = `Restart and stop ${holding.length === 1 ? 'a card' : `${holding.length} cards`}? Press again`
   const old = runnerState(agent)
-  // Windows has no pseudo-terminal for the runner to keep one in.
-  const terminal = !hosted && !agent.sandbox && mine && run.tool !== 'custom' && !toolInfo(run.tool).noTerminal && agent.runnerSeen?.platform !== 'win32'
   // Its repos, the first two by name and the rest counted; all of them under Details when there are more.
   const repos = agent.repos.length > 2 ? `${agent.repos.slice(0, 2).join(', ')} and ${agent.repos.length - 2} more` : inWords(agent.repos)
   const takes = hosted ? takesNames(agent.endpoint.takes) : []
@@ -298,6 +305,7 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
             {theirs && <span className="agent-piece faint agent-owner">@{agent.owner}’s</span>}
           </span>
         </div>
+        <AgentPulse agentId={agent.id} />
       </header>
 
       <div className={`agent-doing${holding.length ? ' busy' : ''}${asks.length ? ' asks' : ''}`}>
@@ -331,7 +339,8 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
               {model && <span className="mono agent-model">{model}</span>}
             </span>
             {/* Where it works, changed where it's said: on its runner, or a machine the hub starts for each job. */}
-            {may && mayCloud && <button type="button" className="button small agent-where-change" onClick={onCloud}><Cloud size={13} aria-hidden="true" />{cloud ? 'Change…' : 'In the cloud…'}</button>}
+            {/* Short, so it never reads as cut off: the whole of it is its name for a screen reader, and its hover. */}
+            {may && mayCloud && <button type="button" className="button small quiet agent-where-change" onClick={onCloud} aria-label={cloud ? 'Change…' : 'In the cloud…'} title={cloud ? 'Change where it runs' : 'Run its cards in the cloud'}><Cloud size={13} aria-hidden="true" />{cloud ? 'Change' : 'Cloud'}</button>}
           </dd>
         </div>
         <div>
@@ -368,9 +377,6 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
 
       {may && (
         <footer>
-          {terminal && (
-            <a className="button" href={href({ screen: 'terminal', id: agent.id })} title={`${tool.name} in a terminal on its machine, as you’d use it there`}><SquareTerminal size={14} aria-hidden="true" />Terminal</a>
-          )}
           {(!hosted || manager) && <button type="button" className="button" onClick={onEdit}>Edit</button>}
           {!hosted && !startShown && (restartable || restarting) && (
             <ConfirmButton className="button" question={restartQuestion} ask={holding.length > 0} onConfirm={restart} disabled={restarting} title="Starts its runner again, on the newest runner the hub has"><RotateCw size={14} aria-hidden="true" />{restarting ? 'Restarting…' : 'Restart'}</ConfirmButton>
@@ -399,6 +405,14 @@ function ChipGroup({ items, mono = false }: { items: string[]; mono?: boolean })
  * own dialog). Everything but the tool and its name has a good start, so it's under More. A refusal is the hub's words,
  * shown in the form where the person is looking, and what was typed stays.
  */
+type AgentTab = 'general' | 'work' | 'runner' | 'experiments'
+const agentTabs: { id: AgentTab; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'work', label: 'Work' },
+  { id: 'runner', label: 'Runner' },
+  { id: 'experiments', label: 'Experiments' },
+]
+
 function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCancel?: () => void; onDone?: () => void; onMade?: (made: { agent: Agent; token: string }) => void }) {
   const store = useStore()
   const { state } = store
@@ -422,7 +436,9 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
   let suggested = tool.name
   for (let n = 2; taken.has(suggested.toLowerCase()); n++) suggested = `${tool.name} ${n}`
   const name = typed ?? suggested
-  const [more, setMore] = useState(() => !!agent && setBeyondDefaults(agent))
+  // Setting one up: everything past its tool and name starts folded away, with good starts.
+  const [more, setMore] = useState(false)
+  const [tab, setTab] = useState<AgentTab>('general')
   // Binders' own agent's model: on the hub, which holds its key, or on the agent's own machine, where the runner calls it.
   const [onMachine, setOnMachine] = useState(() => !!agent?.runner?.modelUrl)
   // From the hub: a model from its catalogue (Settings → Inference providers), and one for small jobs. Claude Code and
@@ -492,191 +508,337 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
 
   return (
     <form className="form agent-form" onSubmit={submit} aria-label={agent ? undefined : 'Set up an agent'}>
-      <fieldset className="field">
-        <span className="field-label">Tool</span>
-        <div className="tool-grid" role="radiogroup" aria-label="Tool">
-          {tools.map((t) => (
-            <button key={t.id} type="button" role="radio" aria-checked={runner.tool === t.id} className={`tool-choice${runner.tool === t.id ? ' on' : ''}`} onClick={() => pickTool(t.id)} title={t.tried ? undefined : 'Its command line follows its maker’s documentation; it wasn’t tried here'}>
-              <ToolIcon tool={t.id} size={22} />
-              <span><b>{t.name}</b><em>{t.tried ? t.by : `${t.by} · not tried`}</em></span>
-            </button>
+      {/* Editing has its settings in tabs, its name first; setting one up goes top to bottom, the rest folded away. */}
+      {agent && (
+        <div className="agent-tabs" role="tablist" aria-label="Settings">
+          {agentTabs.map((t) => (
+            <button key={t.id} type="button" role="tab" id={`agent-tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`agent-panel-${t.id}`} onClick={() => setTab(t.id)}>{t.label}</button>
           ))}
         </div>
-        {runner.tool === 'binders' && <span className="field-hint">Binders’ own agent works in the repo on this machine. Nothing else is installed there. Its model is on the hub, or on the machine itself: choose below.</span>}
-        {!tool.mcp && runner.tool !== 'custom' && <span className="field-hint">{tool.name} doesn’t get Binders’ tools for a run, so the runner hands it each card and note, and reports back what it prints.</span>}
-      </fieldset>
-      {runner.tool in endpointTools && (
-        <div className="field" role="radiogroup" aria-label="Its model">
-          <span className="field-label" aria-hidden="true">Its model</span>
-          <div className="model-agent-kinds">
-            {([
-              [false, false, ...modelHomeWords(runner.tool)],
-              // Claude Code and OpenCode on any model the hub has, wherever they run; Binders' own agent's is on the hub already.
-              ...(runner.tool !== 'binders' ? [[false, true, 'From the hub', 'Any model the hub has, its key kept on the hub. What a cloud machine uses, as it has no sign-in.'] as const] : []),
-              [true, false, 'On this machine', machineModelHelp(runner.tool)],
-            ] as const).map(([machine, hub, name, help]) => (
-              <button key={name} type="button" role="radio" aria-checked={onMachine === machine && (runner.tool === 'binders' || fromHub === hub)} className={`model-agent-kind${onMachine === machine && (runner.tool === 'binders' || fromHub === hub) ? ' on' : ''}`} onClick={() => chooseWhere(machine, hub || (runner.tool === 'binders' && !machine))}>
-                <i className="model-agent-radio" aria-hidden="true" />
-                <span>
-                  <b>{name}</b>
-                  <em>{help}</em>
-                </span>
-              </button>
-            ))}
-          </div>
-          {fromHub && !onMachine && (
-            <div className="model-agent-own">
-              <ModelPicker models={catalogue.filter((m) => fitsTool(runner.tool, m))} label="The hub’s models" job="chat" value={hubModel || undefined} onChoose={setHubModel} />
-              {runner.tool === 'binders' && <p className="field-hint">None chosen: the model given on its card, or the hub’s own.</p>}
-              {runner.tool === 'claude' && hubModel && (
-                <Field label="For small jobs" hint="What Claude Code asks Haiku for: titles, summaries. Its model, unless another is chosen.">
-                  <select id="runner-small-model" value={smallModel} onChange={(e) => setSmallModel(e.target.value)}>
-                    <option value="">Its model</option>
-                    {catalogue.filter((m) => fitsTool('claude', m) && m.id !== hubModel).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                  </select>
-                </Field>
-              )}
-              {!catalogue.some((m) => fitsTool(runner.tool, m)) && <p className="field-hint">The hub has no chat model yet: add one in Settings → Inference providers.</p>}
-            </div>
+      )}
+      {(!agent || tab === 'general') && (
+        <div className="agent-panel" {...(agent ? { role: 'tabpanel', id: 'agent-panel-general', 'aria-labelledby': 'agent-tab-general' } : {})}>
+          <Field label="Name"><input id="agent-name" autoFocus required value={name} onChange={(e) => setTyped(e.target.value)} placeholder={tool.name} /></Field>
+          {runner.tool === 'custom' && (
+            <Field label="Command" hint="{prompt}, {dir} and {mcp} (the MCP settings file) are filled in. BINDERS_CARD and BINDERS_TOKEN are set.">
+              <input id="runner-command" className="mono" value={runner.command ?? ''} onChange={(e) => setRun({ command: e.target.value })} placeholder="my-agent --prompt {prompt} --cwd {dir}" />
+            </Field>
           )}
-          {onMachine && (
-            <div className="model-agent-own">
-              <Field label="Address on the machine" hint="As the machine sees it. http is fine here.">
-                <input id="runner-model-url" className="mono" required inputMode="url" value={runner.modelUrl ?? ''} onChange={(e) => setRun({ modelUrl: e.target.value.trim() || undefined })} placeholder="http://127.0.0.1:8000" autoComplete="off" autoCapitalize="none" spellCheck={false} />
-              </Field>
-              <Field label="Model or deployment">
-                <input id="runner-own-model" className="mono" required value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
-              </Field>
-              <p className="field-hint">If the server wants a key, put it in BINDERS_MODEL_KEY in the runner’s environment on that machine. It never leaves the machine.{runner.tool === 'claude' ? ' Every model Claude Code asks for is this one, and it calls nothing else. Each run first checks the server answers.' : runner.tool === 'opencode' ? ' Each run first checks the server answers.' : ''}</p>
+          <fieldset className="field">
+            <span className="field-label">Tool</span>
+            <div className="tool-grid" role="radiogroup" aria-label="Tool">
+              {tools.map((t) => (
+                <button key={t.id} type="button" role="radio" aria-checked={runner.tool === t.id} className={`tool-choice${runner.tool === t.id ? ' on' : ''}`} onClick={() => pickTool(t.id)} title={t.tried ? undefined : 'Its command line follows its maker’s documentation; it wasn’t tried here'}>
+                  <ToolIcon tool={t.id} size={22} />
+                  <span><b>{t.name}</b><em>{t.tried ? t.by : `${t.by} · not tried`}</em></span>
+                </button>
+              ))}
+            </div>
+            {runner.tool === 'binders' && <span className="field-hint">Binders’ own agent works in the repo on this machine. Nothing else is installed there. Its model is on the hub, or on the machine itself: choose below.</span>}
+            {!tool.mcp && runner.tool !== 'custom' && <span className="field-hint">{tool.name} doesn’t get Binders’ tools for a run, so the runner hands it each card and note, and reports back what it prints.</span>}
+          </fieldset>
+          {runner.tool in endpointTools && (
+            <div className="field" role="radiogroup" aria-label="Its model">
+              <span className="field-label" aria-hidden="true">Its model</span>
+              <div className="model-agent-kinds">
+                {([
+                  [false, false, ...modelHomeWords(runner.tool)],
+                  // Claude Code and OpenCode on any model the hub has, wherever they run; Binders' own agent's is on the hub already.
+                  ...(runner.tool !== 'binders' ? [[false, true, 'From the hub', 'Any model the hub has, its key kept on the hub. What a cloud machine uses, as it has no sign-in.'] as const] : []),
+                  [true, false, 'On this machine', machineModelHelp(runner.tool)],
+                ] as const).map(([machine, hub, name, help]) => (
+                  <button key={name} type="button" role="radio" aria-checked={onMachine === machine && (runner.tool === 'binders' || fromHub === hub)} className={`model-agent-kind${onMachine === machine && (runner.tool === 'binders' || fromHub === hub) ? ' on' : ''}`} onClick={() => chooseWhere(machine, hub || (runner.tool === 'binders' && !machine))}>
+                    <i className="model-agent-radio" aria-hidden="true" />
+                    <span>
+                      <b>{name}</b>
+                      <em>{help}</em>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {fromHub && !onMachine && (
+                <div className="model-agent-own">
+                  <ModelPicker models={catalogue.filter((m) => fitsTool(runner.tool, m))} label="The hub’s models" job="chat" value={hubModel || undefined} onChoose={setHubModel} />
+                  {runner.tool === 'binders' && <p className="field-hint">None chosen: the model given on its card, or the hub’s own.</p>}
+                  {runner.tool === 'claude' && hubModel && (
+                    <Field label="For small jobs" hint="What Claude Code asks Haiku for: titles, summaries. Its model, unless another is chosen.">
+                      <select id="runner-small-model" value={smallModel} onChange={(e) => setSmallModel(e.target.value)}>
+                        <option value="">Its model</option>
+                        {catalogue.filter((m) => fitsTool('claude', m) && m.id !== hubModel).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                      </select>
+                    </Field>
+                  )}
+                  {!catalogue.some((m) => fitsTool(runner.tool, m)) && <p className="field-hint">The hub has no chat model yet: add one in Settings → Inference providers.</p>}
+                </div>
+              )}
+              {onMachine && (
+                <div className="model-agent-own">
+                  <Field label="Address on the machine" hint="As the machine sees it. http is fine here.">
+                    <input id="runner-model-url" className="mono" required inputMode="url" value={runner.modelUrl ?? ''} onChange={(e) => setRun({ modelUrl: e.target.value.trim() || undefined })} placeholder="http://127.0.0.1:8000" autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                  </Field>
+                  <Field label="Model or deployment">
+                    <input id="runner-own-model" className="mono" required value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                  </Field>
+                  <p className="field-hint">If the server wants a key, put it in BINDERS_MODEL_KEY in the runner’s environment on that machine. It never leaves the machine.{runner.tool === 'claude' ? ' Every model Claude Code asks for is this one, and it calls nothing else. Each run first checks the server answers.' : runner.tool === 'opencode' ? ' Each run first checks the server answers.' : ''}</p>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
-      <Field label="Name"><input id="agent-name" autoFocus required value={name} onChange={(e) => setTyped(e.target.value)} placeholder={tool.name} /></Field>
-      {runner.tool === 'custom' && (
-        <Field label="Command" hint="{prompt}, {dir} and {mcp} (the MCP settings file) are filled in. BINDERS_CARD and BINDERS_TOKEN are set.">
-          <input id="runner-command" className="mono" value={runner.command ?? ''} onChange={(e) => setRun({ command: e.target.value })} placeholder="my-agent --prompt {prompt} --cwd {dir}" />
-        </Field>
-      )}
-      {/* Everything but the tool and its name has a good start, so it's folded away: open for an agent whose settings differ. */}
-      <details className="agent-more" open={more} onToggle={(e) => setMore(e.currentTarget.open)}>
-        <summary><ChevronRight size={13} aria-hidden /> More</summary>
-        <div className="agent-more-fields">
-          <Field label="Repos it works in" hint={scope.length ? <>Among its binder’s {scope.length} repo{scope.length === 1 ? '' : 's'} (<SettingsLink section="github" />), by name, topic or custom property. None: all of them.</> : 'Search by name, topic or custom property, as many as it works in. None: any repo.'} group htmlFor="agent-repos">
-            {/* All repos is an empty list: every one of its binders' (or any, when they name none). Some: the ones picked below. */}
-            <div className="segmented agent-repos-choice" role="radiogroup" aria-label="Which repos it works in">
-              <button type="button" role="radio" aria-checked={!repos.length} onClick={() => setRepos([])}>All repos{scope.length ? ` (${scope.length})` : ''}</button>
-              <button type="button" role="radio" aria-checked={repos.length > 0} onClick={() => document.getElementById('agent-repos')?.focus()}>Some</button>
-            </div>
-            <RepoInput id="agent-repos" value={repos} within={scope} binders={binders} onChange={setRepos} />
-          </Field>
-          <Field label="What it can do" hint="Comma separated. The agent can add to this itself.">
-            <input id="agent-skills" value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="TypeScript, React, Distill" />
-          </Field>
-          <Field label="Where the code is" hint="On the machine the runner runs on: a repo, or a folder of repos. Empty: the folder you start the runner in.">
-            <input id="agent-workspace" className="mono" value={runner.workspace ?? ''} onChange={(e) => setRun({ workspace: e.target.value || undefined })} placeholder="~/code/my-repo" />
-          </Field>
-          {state.binders.length > 1 && <fieldset className="field">
-            <span className="field-label">Parts it takes work from</span>
-            <div className="checks">
-              {state.binders.map((b) => (
-                <label key={b.id} className="check">
-                  <input type="checkbox" id={`agent-binder-${b.id}`} checked={binders.includes(b.id)} onChange={(e) => setBinders(e.target.checked ? [...binders, b.id] : binders.filter((x) => x !== b.id))} />
-                  {b.name}
-                </label>
-              ))}
-            </div>
-            <span className="field-hint">None ticked: all of it.</span>
-          </fieldset>}
-          <fieldset className="field runner-fields">
-            <span className="field-label">How the Binders runner starts it</span>
-            <span className="field-hint">The runner keeps it listening, and starts it for each card on the machine where the code is.</span>
-            <Field label="Access" hint={accessLines[runner.access]}>
-              <select id="runner-access" value={runner.access} onChange={(e) => setRun({ access: e.target.value as Access })} disabled={tool.access.length < 2}>
-                {tool.access.map((a) => <option key={a} value={a}>{accessNames[a]}</option>)}
-              </select>
-            </Field>
-            <div className="form-row">
-              {/* Binders' own agent's model is the one the hub holds for it, given from its card, not a name on the machine. */}
-              {runner.tool !== 'binders' && !onMachine && (
-                <Field label="Model" hint={runner.tool === 'dsh' ? 'As provider/name, from its settings on that machine: azure/my-deployment, my-gateway/my-model. Empty is DeepSeek Harness’s own default.' : runner.tool === 'codex' ? 'Pick one, or type a provider’s deployment as provider/name (foundry/my-deployment). A name alone goes to your ChatGPT or OpenAI sign-in.' : models.length ? undefined : `Start a runner on a machine with ${tool.name} installed, and the models it finds are suggested here.`}>
-                  {/* Any name, with the models the runner found as suggestions: a provider's own (foundry/…) may not be listed. */}
-                  <input id="runner-model" list="runner-models" value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} placeholder={`${tool.name}’s default`} autoComplete="off" />
-                  <datalist id="runner-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
-                </Field>
-              )}
-              <Field label="Time limit, minutes"><input id="runner-timeout" type="number" min={1} max={1440} value={runner.timeoutMinutes} onChange={(e) => setRun({ timeoutMinutes: Number(e.target.value) })} /></Field>
-            </div>
-            <Field label="Cards at once" group hint="Each in a worktree and branch of its own, never in your own checkout. Several agents can also work the same board.">
-              <div className="segmented" role="radiogroup" id="runner-parallel">
-                {[1, 2, 3, 4, 6, 8].map((n) => (
-                  <button key={n} type="button" role="radio" aria-checked={(runner.parallel ?? 3) === n} className={(runner.parallel ?? 3) === n ? 'on' : ''} onClick={() => setRun({ parallel: n })}>{n}</button>
-                ))}
-              </div>
-            </Field>
-            <Field label="Commits and pull requests by" group hint={commitsFixed ? `Set by the hub’s admins: ${commitsFixed === 'owner' ? 'each agent’s owner, with their GitHub sign-in' : 'the hub’s GitHub App and its bot'}.` : commitsBy === 'owner' ? 'You: it pushes with your GitHub sign-in to the hub, and commits carry your name and private GitHub email.' : 'The hub’s GitHub App: commits and pull requests show as its bot.'}>
-              <div className="segmented" role="radiogroup" id="runner-commit-as" aria-disabled={commitsFixed ? true : undefined}>
-                {([['owner', 'You'], ['app', 'The Binders app']] as const).map(([value, label]) => (
-                  <button key={value} type="button" role="radio" aria-checked={commitsBy === value} className={commitsBy === value ? 'on' : ''} disabled={!!commitsFixed} onClick={() => setRun({ commitAs: value })}>{label}</button>
-                ))}
-              </div>
-            </Field>
-            {(runner.tool ?? 'claude') === 'claude' && (
-              <Field label="Commands it may run" group hint="Claude Code permission rules, one a line, for what it may do without asking where a machine’s policy turns full access off (a work laptop, say): Bash(git:*), WebFetch(domain:github.com). The policy’s own rules still win.">
-                <textarea id="runner-allow" className="mono" rows={Math.min(8, Math.max(3, (runner.allow ?? []).length + 1))} value={(runner.allow ?? []).join('\n')} placeholder={'Bash(git:*)\nBash(npm test:*)'} onChange={(e) => setRun({ allow: e.target.value.split('\n').map((l) => l.trim()).filter(Boolean) })} />
-                <button type="button" className="button" onClick={() => setRun({ allow: [...new Set([...(runner.allow ?? []), ...usualRules])] })}>Add the usual for coding</button>
+      {agent ? (
+        <>
+          {tab === 'work' && (
+            <div className="agent-panel agent-more-fields" role="tabpanel" id="agent-panel-work" aria-labelledby="agent-tab-work">
+              <Field label="Repos it works in" hint={scope.length ? <>Among its binder’s {scope.length} repo{scope.length === 1 ? '' : 's'} (<SettingsLink section="github" />), by name, topic or custom property. None: all of them.</> : 'Search by name, topic or custom property, as many as it works in. None: any repo.'} group htmlFor="agent-repos">
+                {/* All repos is an empty list: every one of its binders' (or any, when they name none). Some: the ones picked below. */}
+                <div className="segmented agent-repos-choice" role="radiogroup" aria-label="Which repos it works in">
+                  <button type="button" role="radio" aria-checked={!repos.length} onClick={() => setRepos([])}>All repos{scope.length ? ` (${scope.length})` : ''}</button>
+                  <button type="button" role="radio" aria-checked={repos.length > 0} onClick={() => document.getElementById('agent-repos')?.focus()}>Some</button>
+                </div>
+                <RepoInput id="agent-repos" value={repos} within={scope} binders={binders} onChange={setRepos} />
               </Field>
-            )}
-            <Field label="Variables" group hint="What its runs get in their environment on its machine. A secret is read there, from a file or the Keychain, so the hub never holds it. Names that change what runs (PATH, NODE_OPTIONS and the like) can’t be set. Only its owner changes these.">
-              <div className="agent-env" id="runner-env">
-                {(runner.env ?? []).map((e, i) => {
-                  const from = envSourceOf(e)
-                  return (
-                    <div className="agent-env-row" key={i}>
-                      <input className="mono" aria-label="Name" value={e.name} placeholder="HTTPS_PROXY" onChange={(ev) => setEnv(i, { ...e, name: ev.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
-                      <select aria-label={`Where ${e.name || 'it'} comes from`} value={from} onChange={(ev) => setEnv(i, { name: e.name, [ev.target.value]: '' })}>
-                        <option value="value">Value</option>
-                        <option value="file">File on the machine</option>
-                        <option value="keychain">Keychain item</option>
-                      </select>
-                      <input className="mono" aria-label={from === 'file' ? 'Path on the machine' : from === 'keychain' ? 'Keychain service' : 'Value'} value={e[from] ?? ''} placeholder={from === 'file' ? '~/.config/my-key' : from === 'keychain' ? 'my-model-key' : 'http://proxy.local:3128'} onChange={(ev) => setEnv(i, { name: e.name, [from]: ev.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
-                      <button type="button" className="mini-button" aria-label={`Remove ${e.name || 'this variable'}`} onClick={() => setRun({ env: (runner.env ?? []).filter((_, j) => j !== i) })}><X size={12} strokeWidth={3} aria-hidden="true" /></button>
+              <Field label="What it can do" hint="Comma separated. The agent can add to this itself.">
+                <input id="agent-skills" value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="TypeScript, React, Distill" />
+              </Field>
+              <Field label="Where the code is" hint="On the machine the runner runs on: a repo, or a folder of repos. Empty: the folder you start the runner in.">
+                <input id="agent-workspace" className="mono" value={runner.workspace ?? ''} onChange={(e) => setRun({ workspace: e.target.value || undefined })} placeholder="~/code/my-repo" />
+              </Field>
+              {state.binders.length > 1 && <fieldset className="field">
+                <span className="field-label">Parts it takes work from</span>
+                <div className="checks">
+                  {state.binders.map((b) => (
+                    <label key={b.id} className="check">
+                      <input type="checkbox" id={`agent-binder-${b.id}`} checked={binders.includes(b.id)} onChange={(e) => setBinders(e.target.checked ? [...binders, b.id] : binders.filter((x) => x !== b.id))} />
+                      {b.name}
+                    </label>
+                  ))}
+                </div>
+                <span className="field-hint">None ticked: all of it.</span>
+              </fieldset>}
+            </div>
+          )}
+          {tab === 'runner' && (
+            <div className="agent-panel agent-more-fields" role="tabpanel" id="agent-panel-runner" aria-labelledby="agent-tab-runner">
+              <fieldset className="field runner-fields">
+                <span className="field-label">How the Binders runner starts it</span>
+                <span className="field-hint">The runner keeps it listening, and starts it for each card on the machine where the code is.</span>
+                <Field label="Access" hint={accessLines[runner.access]}>
+                  <select id="runner-access" value={runner.access} onChange={(e) => setRun({ access: e.target.value as Access })} disabled={tool.access.length < 2}>
+                    {tool.access.map((a) => <option key={a} value={a}>{accessNames[a]}</option>)}
+                  </select>
+                </Field>
+                <div className="form-row">
+                  {/* Binders' own agent's model is the one the hub holds for it, given from its card, not a name on the machine. */}
+                  {runner.tool !== 'binders' && !onMachine && (
+                    <Field label="Model" hint={runner.tool === 'dsh' ? 'As provider/name, from its settings on that machine: azure/my-deployment, my-gateway/my-model. Empty is DeepSeek Harness’s own default.' : runner.tool === 'codex' ? 'Pick one, or type a provider’s deployment as provider/name (foundry/my-deployment). A name alone goes to your ChatGPT or OpenAI sign-in.' : models.length ? undefined : `Start a runner on a machine with ${tool.name} installed, and the models it finds are suggested here.`}>
+                      {/* Any name, with the models the runner found as suggestions: a provider's own (foundry/…) may not be listed. */}
+                      <input id="runner-model" list="runner-models" value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} placeholder={`${tool.name}’s default`} autoComplete="off" />
+                      <datalist id="runner-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
+                    </Field>
+                  )}
+                  <Field label="Time limit, minutes"><input id="runner-timeout" type="number" min={1} max={1440} value={runner.timeoutMinutes} onChange={(e) => setRun({ timeoutMinutes: Number(e.target.value) })} /></Field>
+                </div>
+                <Field label="Cards at once" group hint="Each in a worktree and branch of its own, never in your own checkout. Several agents can also work the same board.">
+                  <div className="segmented" role="radiogroup" id="runner-parallel">
+                    {[1, 2, 3, 4, 6, 8].map((n) => (
+                      <button key={n} type="button" role="radio" aria-checked={(runner.parallel ?? 3) === n} className={(runner.parallel ?? 3) === n ? 'on' : ''} onClick={() => setRun({ parallel: n })}>{n}</button>
+                    ))}
+                  </div>
+                </Field>
+                <Field label="Commits and pull requests by" group hint={commitsFixed ? `Set by the hub’s admins: ${commitsFixed === 'owner' ? 'each agent’s owner, with their GitHub sign-in' : 'the hub’s GitHub App and its bot'}.` : commitsBy === 'owner' ? 'You: it pushes with your GitHub sign-in to the hub, and commits carry your name and private GitHub email.' : 'The hub’s GitHub App: commits and pull requests show as its bot.'}>
+                  <div className="segmented" role="radiogroup" id="runner-commit-as" aria-disabled={commitsFixed ? true : undefined}>
+                    {([['owner', 'You'], ['app', 'The Binders app']] as const).map(([value, label]) => (
+                      <button key={value} type="button" role="radio" aria-checked={commitsBy === value} className={commitsBy === value ? 'on' : ''} disabled={!!commitsFixed} onClick={() => setRun({ commitAs: value })}>{label}</button>
+                    ))}
+                  </div>
+                </Field>
+                {(runner.tool ?? 'claude') === 'claude' && (
+                  <Field label="Commands it may run" group hint="Claude Code permission rules, one a line, for what it may do without asking where a machine’s policy turns full access off (a work laptop, say): Bash(git:*), WebFetch(domain:github.com). The policy’s own rules still win.">
+                    <textarea id="runner-allow" className="mono" rows={Math.min(8, Math.max(3, (runner.allow ?? []).length + 1))} value={(runner.allow ?? []).join('\n')} placeholder={'Bash(git:*)\nBash(npm test:*)'} onChange={(e) => setRun({ allow: e.target.value.split('\n').map((l) => l.trim()).filter(Boolean) })} />
+                    <button type="button" className="button" onClick={() => setRun({ allow: [...new Set([...(runner.allow ?? []), ...usualRules])] })}>Add the usual for coding</button>
+                  </Field>
+                )}
+                <Field label="Variables" group hint="What its runs get in their environment on its machine. A secret is read there, from a file or the Keychain, so the hub never holds it. Names that change what runs (PATH, NODE_OPTIONS and the like) can’t be set. Only its owner changes these.">
+                  <div className="agent-env" id="runner-env">
+                    {(runner.env ?? []).map((e, i) => {
+                      const from = envSourceOf(e)
+                      return (
+                        <div className="agent-env-row" key={i}>
+                          <input className="mono" aria-label="Name" value={e.name} placeholder="HTTPS_PROXY" onChange={(ev) => setEnv(i, { ...e, name: ev.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                          <select aria-label={`Where ${e.name || 'it'} comes from`} value={from} onChange={(ev) => setEnv(i, { name: e.name, [ev.target.value]: '' })}>
+                            <option value="value">Value</option>
+                            <option value="file">File on the machine</option>
+                            <option value="keychain">Keychain item</option>
+                          </select>
+                          <input className="mono" aria-label={from === 'file' ? 'Path on the machine' : from === 'keychain' ? 'Keychain service' : 'Value'} value={e[from] ?? ''} placeholder={from === 'file' ? '~/.config/my-key' : from === 'keychain' ? 'my-model-key' : 'http://proxy.local:3128'} onChange={(ev) => setEnv(i, { name: e.name, [from]: ev.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                          <button type="button" className="mini-button" aria-label={`Remove ${e.name || 'this variable'}`} onClick={() => setRun({ env: (runner.env ?? []).filter((_, j) => j !== i) })}><X size={12} strokeWidth={3} aria-hidden="true" /></button>
+                        </div>
+                      )
+                    })}
+                    <button type="button" className="text-button agent-env-add" onClick={() => setRun({ env: [...(runner.env ?? []), { name: '', value: '' }] })}><Plus size={12} aria-hidden="true" /> Add a variable</button>
+                  </div>
+                </Field>
+              </fieldset>
+            </div>
+          )}
+          {tab === 'experiments' && (
+            <div className="agent-panel agent-more-fields" role="tabpanel" id="agent-panel-experiments" aria-labelledby="agent-tab-experiments">
+              <fieldset className="field runner-fields">
+                <span className="field-label">Experiments</span>
+                <span className="field-hint">Not settled yet: they may change.</span>
+                <Field label="Keep cards running through restarts" group hint="Its cards carry on while its runner stops or updates, and a restarted machine picks them up in the same conversation. Needs python3 on the machine.">
+                  <div className="segmented" role="radiogroup" id="runner-held">
+                    {([[false, 'Off'], [true, 'On']] as const).map(([value, label]) => (
+                      <button key={label} type="button" role="radio" aria-checked={!!runner.held === value} className={!!runner.held === value ? 'on' : ''} onClick={() => setRun({ held: value || undefined })}>{label}</button>
+                    ))}
+                  </div>
+                </Field>
+                {/* Live terminals are gone from the web app: the choice shows only where it's still on, to turn it off. */}
+                {runner.held && runner.live && (runner.tool ?? 'claude') === 'claude' && (
+                  <Field label="Runs as" group hint="A live terminal can no longer be opened from the hub. A background process works the same, and reports as it goes.">
+                    <div className="segmented" role="radiogroup" id="runner-live">
+                      {([[false, 'A background process'], [true, 'A live terminal']] as const).map(([value, label]) => (
+                        <button key={label} type="button" role="radio" aria-checked={!!runner.live === value} className={!!runner.live === value ? 'on' : ''} onClick={() => setRun({ live: value || undefined })}>{label}</button>
+                      ))}
                     </div>
-                  )
-                })}
-                <button type="button" className="text-button agent-env-add" onClick={() => setRun({ env: [...(runner.env ?? []), { name: '', value: '' }] })}><Plus size={12} aria-hidden="true" /> Add a variable</button>
+                  </Field>
+                )}
+                <Field label="Talks to Binders through" group hint="The binders command needs no config and leaves no token in the agent’s environment, and the agent hears what people write on its card without being stopped.">
+                  <div className="segmented" role="radiogroup" id="runner-cli">
+                    {([[false, 'MCP'], [true, 'The binders command']] as const).map(([value, label]) => (
+                      <button key={label} type="button" role="radio" aria-checked={!!runner.cli === value} className={!!runner.cli === value ? 'on' : ''} onClick={() => setRun({ cli: value || undefined })}>{label}</button>
+                    ))}
+                  </div>
+                </Field>
+              </fieldset>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+        {/* Everything but the tool and its name has a good start, so it's folded away: open for an agent whose settings differ. */}
+        <details className="agent-more" open={more} onToggle={(e) => setMore(e.currentTarget.open)}>
+          <summary><ChevronRight size={13} aria-hidden /> More</summary>
+          <div className="agent-more-fields">
+            <Field label="Repos it works in" hint={scope.length ? <>Among its binder’s {scope.length} repo{scope.length === 1 ? '' : 's'} (<SettingsLink section="github" />), by name, topic or custom property. None: all of them.</> : 'Search by name, topic or custom property, as many as it works in. None: any repo.'} group htmlFor="agent-repos">
+              {/* All repos is an empty list: every one of its binders' (or any, when they name none). Some: the ones picked below. */}
+              <div className="segmented agent-repos-choice" role="radiogroup" aria-label="Which repos it works in">
+                <button type="button" role="radio" aria-checked={!repos.length} onClick={() => setRepos([])}>All repos{scope.length ? ` (${scope.length})` : ''}</button>
+                <button type="button" role="radio" aria-checked={repos.length > 0} onClick={() => document.getElementById('agent-repos')?.focus()}>Some</button>
               </div>
+              <RepoInput id="agent-repos" value={repos} within={scope} binders={binders} onChange={setRepos} />
             </Field>
-          </fieldset>
-          <fieldset className="field runner-fields">
-            <span className="field-label">Experiments</span>
-            <span className="field-hint">Not settled yet: they may change.</span>
-            <Field label="Keep cards running through restarts" group hint="Its cards carry on while its runner stops or updates, and a restarted machine picks them up in the same conversation. Needs python3 on the machine.">
-              <div className="segmented" role="radiogroup" id="runner-held">
-                {([[false, 'Off'], [true, 'On']] as const).map(([value, label]) => (
-                  <button key={label} type="button" role="radio" aria-checked={!!runner.held === value} className={!!runner.held === value ? 'on' : ''} onClick={() => setRun({ held: value || undefined })}>{label}</button>
+            <Field label="What it can do" hint="Comma separated. The agent can add to this itself.">
+              <input id="agent-skills" value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="TypeScript, React, Distill" />
+            </Field>
+            <Field label="Where the code is" hint="On the machine the runner runs on: a repo, or a folder of repos. Empty: the folder you start the runner in.">
+              <input id="agent-workspace" className="mono" value={runner.workspace ?? ''} onChange={(e) => setRun({ workspace: e.target.value || undefined })} placeholder="~/code/my-repo" />
+            </Field>
+            {state.binders.length > 1 && <fieldset className="field">
+              <span className="field-label">Parts it takes work from</span>
+              <div className="checks">
+                {state.binders.map((b) => (
+                  <label key={b.id} className="check">
+                    <input type="checkbox" id={`agent-binder-${b.id}`} checked={binders.includes(b.id)} onChange={(e) => setBinders(e.target.checked ? [...binders, b.id] : binders.filter((x) => x !== b.id))} />
+                    {b.name}
+                  </label>
                 ))}
               </div>
-            </Field>
-            {runner.held && (runner.tool ?? 'claude') === 'claude' && (
-              <Field label="Runs as" group hint="As a live terminal, you can open a card’s run, watch it, type to it and take over, in Claude Code’s own interface. Try it on a test card first: a first-run prompt would wait for you there.">
-                <div className="segmented" role="radiogroup" id="runner-live">
-                  {([[false, 'A background process'], [true, 'A live terminal']] as const).map(([value, label]) => (
-                    <button key={label} type="button" role="radio" aria-checked={!!runner.live === value} className={!!runner.live === value ? 'on' : ''} onClick={() => setRun({ live: value || undefined })}>{label}</button>
+              <span className="field-hint">None ticked: all of it.</span>
+            </fieldset>}
+            <fieldset className="field runner-fields">
+              <span className="field-label">How the Binders runner starts it</span>
+              <span className="field-hint">The runner keeps it listening, and starts it for each card on the machine where the code is.</span>
+              <Field label="Access" hint={accessLines[runner.access]}>
+                <select id="runner-access" value={runner.access} onChange={(e) => setRun({ access: e.target.value as Access })} disabled={tool.access.length < 2}>
+                  {tool.access.map((a) => <option key={a} value={a}>{accessNames[a]}</option>)}
+                </select>
+              </Field>
+              <div className="form-row">
+                {/* Binders' own agent's model is the one the hub holds for it, given from its card, not a name on the machine. */}
+                {runner.tool !== 'binders' && !onMachine && (
+                  <Field label="Model" hint={runner.tool === 'dsh' ? 'As provider/name, from its settings on that machine: azure/my-deployment, my-gateway/my-model. Empty is DeepSeek Harness’s own default.' : runner.tool === 'codex' ? 'Pick one, or type a provider’s deployment as provider/name (foundry/my-deployment). A name alone goes to your ChatGPT or OpenAI sign-in.' : models.length ? undefined : `Start a runner on a machine with ${tool.name} installed, and the models it finds are suggested here.`}>
+                    {/* Any name, with the models the runner found as suggestions: a provider's own (foundry/…) may not be listed. */}
+                    <input id="runner-model" list="runner-models" value={runner.model ?? ''} onChange={(e) => setRun({ model: e.target.value.trim() || undefined })} placeholder={`${tool.name}’s default`} autoComplete="off" />
+                    <datalist id="runner-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
+                  </Field>
+                )}
+                <Field label="Time limit, minutes"><input id="runner-timeout" type="number" min={1} max={1440} value={runner.timeoutMinutes} onChange={(e) => setRun({ timeoutMinutes: Number(e.target.value) })} /></Field>
+              </div>
+              <Field label="Cards at once" group hint="Each in a worktree and branch of its own, never in your own checkout. Several agents can also work the same board.">
+                <div className="segmented" role="radiogroup" id="runner-parallel">
+                  {[1, 2, 3, 4, 6, 8].map((n) => (
+                    <button key={n} type="button" role="radio" aria-checked={(runner.parallel ?? 3) === n} className={(runner.parallel ?? 3) === n ? 'on' : ''} onClick={() => setRun({ parallel: n })}>{n}</button>
                   ))}
                 </div>
               </Field>
-            )}
-            <Field label="Talks to Binders through" group hint="The binders command needs no config and leaves no token in the agent’s environment, and the agent hears what people write on its card without being stopped.">
-              <div className="segmented" role="radiogroup" id="runner-cli">
-                {([[false, 'MCP'], [true, 'The binders command']] as const).map(([value, label]) => (
-                  <button key={label} type="button" role="radio" aria-checked={!!runner.cli === value} className={!!runner.cli === value ? 'on' : ''} onClick={() => setRun({ cli: value || undefined })}>{label}</button>
-                ))}
-              </div>
-            </Field>
-          </fieldset>
-        </div>
-      </details>
+              <Field label="Commits and pull requests by" group hint={commitsFixed ? `Set by the hub’s admins: ${commitsFixed === 'owner' ? 'each agent’s owner, with their GitHub sign-in' : 'the hub’s GitHub App and its bot'}.` : commitsBy === 'owner' ? 'You: it pushes with your GitHub sign-in to the hub, and commits carry your name and private GitHub email.' : 'The hub’s GitHub App: commits and pull requests show as its bot.'}>
+                <div className="segmented" role="radiogroup" id="runner-commit-as" aria-disabled={commitsFixed ? true : undefined}>
+                  {([['owner', 'You'], ['app', 'The Binders app']] as const).map(([value, label]) => (
+                    <button key={value} type="button" role="radio" aria-checked={commitsBy === value} className={commitsBy === value ? 'on' : ''} disabled={!!commitsFixed} onClick={() => setRun({ commitAs: value })}>{label}</button>
+                  ))}
+                </div>
+              </Field>
+              {(runner.tool ?? 'claude') === 'claude' && (
+                <Field label="Commands it may run" group hint="Claude Code permission rules, one a line, for what it may do without asking where a machine’s policy turns full access off (a work laptop, say): Bash(git:*), WebFetch(domain:github.com). The policy’s own rules still win.">
+                  <textarea id="runner-allow" className="mono" rows={Math.min(8, Math.max(3, (runner.allow ?? []).length + 1))} value={(runner.allow ?? []).join('\n')} placeholder={'Bash(git:*)\nBash(npm test:*)'} onChange={(e) => setRun({ allow: e.target.value.split('\n').map((l) => l.trim()).filter(Boolean) })} />
+                  <button type="button" className="button" onClick={() => setRun({ allow: [...new Set([...(runner.allow ?? []), ...usualRules])] })}>Add the usual for coding</button>
+                </Field>
+              )}
+              <Field label="Variables" group hint="What its runs get in their environment on its machine. A secret is read there, from a file or the Keychain, so the hub never holds it. Names that change what runs (PATH, NODE_OPTIONS and the like) can’t be set. Only its owner changes these.">
+                <div className="agent-env" id="runner-env">
+                  {(runner.env ?? []).map((e, i) => {
+                    const from = envSourceOf(e)
+                    return (
+                      <div className="agent-env-row" key={i}>
+                        <input className="mono" aria-label="Name" value={e.name} placeholder="HTTPS_PROXY" onChange={(ev) => setEnv(i, { ...e, name: ev.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                        <select aria-label={`Where ${e.name || 'it'} comes from`} value={from} onChange={(ev) => setEnv(i, { name: e.name, [ev.target.value]: '' })}>
+                          <option value="value">Value</option>
+                          <option value="file">File on the machine</option>
+                          <option value="keychain">Keychain item</option>
+                        </select>
+                        <input className="mono" aria-label={from === 'file' ? 'Path on the machine' : from === 'keychain' ? 'Keychain service' : 'Value'} value={e[from] ?? ''} placeholder={from === 'file' ? '~/.config/my-key' : from === 'keychain' ? 'my-model-key' : 'http://proxy.local:3128'} onChange={(ev) => setEnv(i, { name: e.name, [from]: ev.target.value })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                        <button type="button" className="mini-button" aria-label={`Remove ${e.name || 'this variable'}`} onClick={() => setRun({ env: (runner.env ?? []).filter((_, j) => j !== i) })}><X size={12} strokeWidth={3} aria-hidden="true" /></button>
+                      </div>
+                    )
+                  })}
+                  <button type="button" className="text-button agent-env-add" onClick={() => setRun({ env: [...(runner.env ?? []), { name: '', value: '' }] })}><Plus size={12} aria-hidden="true" /> Add a variable</button>
+                </div>
+              </Field>
+            </fieldset>
+            <fieldset className="field runner-fields">
+              <span className="field-label">Experiments</span>
+              <span className="field-hint">Not settled yet: they may change.</span>
+              <Field label="Keep cards running through restarts" group hint="Its cards carry on while its runner stops or updates, and a restarted machine picks them up in the same conversation. Needs python3 on the machine.">
+                <div className="segmented" role="radiogroup" id="runner-held">
+                  {([[false, 'Off'], [true, 'On']] as const).map(([value, label]) => (
+                    <button key={label} type="button" role="radio" aria-checked={!!runner.held === value} className={!!runner.held === value ? 'on' : ''} onClick={() => setRun({ held: value || undefined })}>{label}</button>
+                  ))}
+                </div>
+              </Field>
+              {/* Live terminals are gone from the web app: the choice shows only where it's still on, to turn it off. */}
+              {runner.held && runner.live && (runner.tool ?? 'claude') === 'claude' && (
+                <Field label="Runs as" group hint="A live terminal can no longer be opened from the hub. A background process works the same, and reports as it goes.">
+                  <div className="segmented" role="radiogroup" id="runner-live">
+                    {([[false, 'A background process'], [true, 'A live terminal']] as const).map(([value, label]) => (
+                      <button key={label} type="button" role="radio" aria-checked={!!runner.live === value} className={!!runner.live === value ? 'on' : ''} onClick={() => setRun({ live: value || undefined })}>{label}</button>
+                    ))}
+                  </div>
+                </Field>
+              )}
+              <Field label="Talks to Binders through" group hint="The binders command needs no config and leaves no token in the agent’s environment, and the agent hears what people write on its card without being stopped.">
+                <div className="segmented" role="radiogroup" id="runner-cli">
+                  {([[false, 'MCP'], [true, 'The binders command']] as const).map(([value, label]) => (
+                    <button key={label} type="button" role="radio" aria-checked={!!runner.cli === value} className={!!runner.cli === value ? 'on' : ''} onClick={() => setRun({ cli: value || undefined })}>{label}</button>
+                  ))}
+                </div>
+              </Field>
+            </fieldset>
+          </div>
+        </details>
+        </>
+      )}
       {problem && <p className="model-agent-result bad" role="alert"><TriangleAlert size={14} aria-hidden="true" /> {problem}</p>}
       <footer className="form-actions">
         {onCancel && <button type="button" className="button" onClick={onCancel}>Cancel</button>}
@@ -724,5 +886,25 @@ function TokenDialog({ agent, token, onClose }: { agent: Agent; token: string; o
         </More>
       </div>
     </Dialog>
+  )
+}
+
+/** The day's agents in four numbers: how many, how many are online, how many build now, and what the day has cost. */
+function Fleet({ agents }: { agents: Agent[] }) {
+  usePresence()
+  const cards = useHub((state) => state.cards)
+  const online = agents.filter((a) => isOnline(a) || (isModelAgent(a) && modelReady(a))).length
+  const building = new Set(cards.filter((c) => c.stage === 'working' && c.agentId).map((c) => c.agentId)).size
+  const day = Date.now() - 24 * 3600_000
+  const doneToday = cards.filter((c) => (c.stage === 'review' || c.stage === 'live') && c.agentId && Date.parse(c.updatedAt) > day).length
+  const tokens = cards.reduce((n, c) => n + (c.tokens ?? 0), 0)
+  const cost = cards.reduce((n, c) => n + (c.cost ?? 0), 0)
+  return (
+    <section className="delivery-stats fleet-stats" aria-label="Your agents today">
+      <div className="delivery-stat"><span><Bot size={14} aria-hidden="true" /> Agents</span><b>{agents.length}</b><em>{online} online now</em></div>
+      <div className={`delivery-stat${building ? ' running' : ''}`}><span><Play size={14} aria-hidden="true" /> Building</span><b>{building}</b><em>{building ? `${building === 1 ? 'An agent is' : 'Agents are'} on a card` : 'All waiting for work'}</em></div>
+      <div className="delivery-stat"><span><Check size={14} aria-hidden="true" /> Handed back</span><b>{doneToday}</b><em>In review or done today</em></div>
+      <div className="delivery-stat"><span><Clock size={14} aria-hidden="true" /> Tokens</span><b>{tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : tokens}</b><em>{cost ? `≈ $${cost.toFixed(2)} at API prices` : 'Nothing spent yet'}</em></div>
+    </section>
   )
 }

@@ -7,7 +7,7 @@
 .tool-choice b { font: 600 var(--font-13)/var(--leading-13) var(--body); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tool-choice em { font-style: normal; font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tool-icon { flex: none; display: inline-grid; place-items: center; }
-.tool-icon.initials { border-radius: 6px; background: var(--fill-3); font-weight: 800; font-family: var(--display); color: var(--text); }
+.tool-icon.initials { border-radius: 6px; background: var(--fill-3); font-weight: 700; font-family: var(--display); color: var(--text); }
 .form .check, .runner-fields .check { display: flex; align-items: center; gap: var(--space-8); grid-column: 1 / -1; justify-content: flex-start; text-align: left; }
 .form .check input { width: auto; flex: none; }
 .avatar-mark { display: grid; place-items: center; color: #fff; }

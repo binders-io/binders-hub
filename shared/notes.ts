@@ -253,9 +253,10 @@ export function apply<S extends NotesState>(state: S, change: Change): S {
 
 /** A note's title: its first top heading, or the start of its first words with the Markdown taken off. */
 export function titleOf(text: string) {
-  const heading = /^#\s+(.+?)\s*#*\s*$/m.exec(text)?.[1]
+  // Kept to its own line: `\s` would cross into the next, and a title line emptied to "# " would take "## Why" for it.
+  const heading = /^#[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(text)?.[1]
   if (heading?.trim()) return heading.trim().slice(0, 120)
-  const first = text.split('\n').map((line) => line.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, '').replace(/[*_`~\[\]]/g, '').trim()).find(Boolean)
+  const first = text.split('\n').map((line) => line.replace(/^\s*(#{1,6}(\s+|$)|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, '').replace(/[*_`~\[\]]/g, '').trim()).find(Boolean)
   return first ? first.slice(0, 60) : 'Untitled'
 }
 

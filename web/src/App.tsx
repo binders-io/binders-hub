@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, MotionConfig } from 'motion/react'
-import { AlertTriangle, Bot, Brain, ChartGantt, FileText, LayoutDashboard, GitPullRequestArrow, Menu, Monitor, Moon, Rocket, Search, Settings as SettingsIcon, SquareTerminal, Sun, Workflow, X } from 'lucide-react'
+import { AlertTriangle, Bot, Brain, ChartGantt, House, ScrollText, SquareKanban, GitPullRequestArrow, Menu, Monitor, Moon, Orbit, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Settings as SettingsIcon, Sun, Workflow, X } from 'lucide-react'
 import { isOnline, sameValues, useActions, useClock, useHub, type State } from './data/store'
 import { Kbd, PersonAvatar, leaveCard, usePhone } from './components/bits'
 import { Github } from './components/Github'
@@ -12,8 +12,10 @@ import { ReaderLine } from './components/ReaderLine'
 import { useMayChangeBinder } from './screens/settings/access'
 import { Toast } from './components/Toast'
 import { SideAgents } from './components/SideAgents'
+import { InboxButton } from './components/InboxButton'
 import { openRow, useNotifications, useWaiting, waitingFor } from './data/notify'
-import { Account, AgentTerminal, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Notes, prefetchScreens, Settings, Terminals, Timeline, Work } from './lazyScreens'
+import { Account, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Network, Notes, prefetchScreens, Settings, Timeline, Work } from './lazyScreens'
+import { newSpec } from './data/specs'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { UIContext, type UI } from './ui'
 import { SignIn } from './screens/SignIn'
@@ -37,27 +39,30 @@ function useBinder(ids: string[]) {
   return [binder, setBinder] as const
 }
 
-// In the order the work runs: a question, a note, the board, what the board made, where it went. The number keys follow.
-const nav: { route: Route; label: string; icon: typeof Workflow; key: string }[] = [
-  { route: { screen: 'home' }, label: 'Home', icon: LayoutDashboard, key: '1' },
-  { route: { screen: 'brain' }, label: 'Brain', icon: Brain, key: '2' },
-  { route: { screen: 'notes', id: '' }, label: 'Notes', icon: FileText, key: '3' },
-  { route: { screen: 'flow' }, label: 'Board', icon: Workflow, key: '4' },
-  { route: { screen: 'changes', id: '' }, label: 'Change sets', icon: GitPullRequestArrow, key: '5' },
-  { route: { screen: 'timeline' }, label: 'Timeline', icon: ChartGantt, key: '' },
-  { route: { screen: 'delivery' }, label: 'Delivery', icon: Rocket, key: '6' },
-  { route: { screen: 'agents' }, label: 'Agents', icon: Bot, key: '7' },
-  { route: { screen: 'terminals' }, label: 'Terminals', icon: SquareTerminal, key: '8' },
-  { route: { screen: 'settings' }, label: 'Settings', icon: SettingsIcon, key: '9' },
+// In the order the work runs, in three groups: building it (a note, the board, what the board made), shipping it, and
+// the agents that do it. Home and the Brain stand over them, Settings at the foot. The number keys follow.
+type NavItem = { route: Route; label: string; icon: typeof Workflow; key: string; group: '' | 'Build' | 'Ship' | 'Agents' | 'foot' }
+const nav: NavItem[] = [
+  { route: { screen: 'home' }, label: 'Home', icon: House, key: '1', group: '' },
+  { route: { screen: 'brain' }, label: 'Brain', icon: Brain, key: '2', group: '' },
+  { route: { screen: 'notes', id: '' }, label: 'Specs', icon: ScrollText, key: '3', group: 'Build' },
+  { route: { screen: 'flow' }, label: 'Board', icon: SquareKanban, key: '4', group: 'Build' },
+  { route: { screen: 'changes', id: '' }, label: 'Change sets', icon: GitPullRequestArrow, key: '5', group: 'Build' },
+  { route: { screen: 'timeline' }, label: 'Timeline', icon: ChartGantt, key: '', group: 'Ship' },
+  { route: { screen: 'delivery' }, label: 'Delivery', icon: Rocket, key: '6', group: 'Ship' },
+  { route: { screen: 'network' }, label: 'Network', icon: Orbit, key: '8', group: 'Agents' },
+  { route: { screen: 'agents' }, label: 'Agents', icon: Bot, key: '7', group: 'Agents' },
+  { route: { screen: 'settings' }, label: 'Settings', icon: SettingsIcon, key: '9', group: 'foot' },
 ]
+const navGroups = ['', 'Build', 'Ship', 'Agents', 'foot'] as const
 
 /**
  * A phone's tab bar: the screens a thumb wants most, the Brain second as the place to ask and decide. Change sets,
  * Delivery and Settings are in the menu, whose button says when something waits there.
  */
-const tabs: { screen: Route['screen']; label: string }[] = [{ screen: 'home', label: 'Home' }, { screen: 'brain', label: 'Brain' }, { screen: 'flow', label: 'Board' }, { screen: 'notes', label: 'Notes' }, { screen: 'agents', label: 'Agents' }]
+const tabs: { screen: Route['screen']; label: string }[] = [{ screen: 'home', label: 'Home' }, { screen: 'brain', label: 'Brain' }, { screen: 'flow', label: 'Board' }, { screen: 'notes', label: 'Specs' }, { screen: 'agents', label: 'Agents' }]
 
-const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Notes', changes: 'Change sets', delivery: 'Delivery', timeline: 'Timeline', work: 'Card', agents: 'Agents', terminal: 'Terminal', terminals: 'Terminals', settings: 'Settings', account: 'Your account', brain: 'Brain', kit: 'Style guide' }
+const titles: Record<Route['screen'], string> = { home: 'Home', flow: 'Board', notes: 'Specs', changes: 'Change sets', delivery: 'Delivery', timeline: 'Timeline', work: 'Card', agents: 'Agents', settings: 'Settings', account: 'Your account', brain: 'Brain', network: 'Network', kit: 'Style guide' }
 
 type Theme = 'system' | 'light' | 'dark'
 
@@ -83,6 +88,20 @@ function useTheme() {
     }
   }, [theme])
   return [theme, setTheme] as const
+}
+
+/**
+ * The sidebar as a narrow rail of icons, for more room: the names come back on a hover. Remembered in this browser, and
+ * ⌘\ switches it.
+ */
+function useRail() {
+  const [rail, setRail] = useState(() => {
+    try { return window.localStorage.getItem('binders-hub-rail') === '1' } catch { return false }
+  })
+  useEffect(() => {
+    try { window.localStorage.setItem('binders-hub-rail', rail ? '1' : '0') } catch { /* only a convenience */ }
+  }, [rail])
+  return [rail, setRail] as const
 }
 
 /** The tab's title: the screen, or the card or note that's open, with how many things wait on you in front of it. */
@@ -147,6 +166,7 @@ export default function App() {
   const setMenu = (open: boolean) => setMenuOn(open ? href(route) : undefined)
   const menu = menuOn === href(route)
   const [theme, setTheme] = useTheme()
+  const [rail, setRail] = useRail()
   const binderName = useBinderName()
   // A phone has a top bar with the binder's name, a tab bar, and the sidebar as a menu.
   const phone = usePhone()
@@ -170,8 +190,6 @@ export default function App() {
   const counts = useHub((state) => countsIn(state, binder), sameValues)
   const agents = useMemo(() => allAgents.filter((a) => !a.revoked), [allAgents])
 
-  // A card opens full screen, with its whole way from the note to production.
-  const ui = useMemo<UI>(() => ({ openItem: (id: string) => go({ screen: 'work', id }), openPalette: () => setPalette(true), binder, setBinder, splitCard: (id: string) => setSplitting(id), connectClaudeCode: () => setClaudeCode(true), askQuestion: (question: string) => { setAsked({ question, at: Date.now() }); go({ screen: 'brain' }) } }), [binder, setBinder])
 
   // A new note in the binder you're looking at, opened.
   const mayChange = useMayChangeBinder()
@@ -180,6 +198,15 @@ export default function App() {
     const target = binder !== 'all' ? binder : binders[0]?.id
     go({ screen: 'notes', id: target ? store.addNote(target) : '' })
   }, [binder, binders, store, mayChange])
+  // A new spec, the note work starts from, in the binder's Specs folder, opened to write.
+  const startSpec = useCallback((words?: string) => {
+    if (!mayChange) return
+    const target = binder !== 'all' ? binder : binders[0]?.id
+    if (target) go({ screen: 'notes', id: newSpec(store, target, words) })
+  }, [binder, binders, store, mayChange])
+
+  // A card opens full screen, with its whole way from the note to production.
+  const ui = useMemo<UI>(() => ({ openItem: (id: string) => go({ screen: 'work', id }), openPalette: () => setPalette(true), binder, setBinder, splitCard: (id: string) => setSplitting(id), connectClaudeCode: () => setClaudeCode(true), newSpec: startSpec, toggleRail: () => setRail((on) => !on), askQuestion: (question: string) => { setAsked({ question, at: Date.now() }); go({ screen: 'brain' }) } }), [binder, setBinder, setRail, startSpec])
 
   const onKey = useCallback((event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -194,8 +221,20 @@ export default function App() {
       newNote()
       return
     }
+    // The sidebar as a rail, or whole again.
+    if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
+      event.preventDefault()
+      setRail((on) => !on)
+      return
+    }
     const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName))
     if (typing || event.metaKey || event.ctrlKey || event.altKey) return
+    // S for a new spec, from anywhere: work starts from a spec, as N starts a plain note.
+    if (event.code === 'KeyS' && !palette && mayChange && !document.querySelector('[role="dialog"]')) {
+      event.preventDefault()
+      startSpec()
+      return
+    }
     // And N on its own, when you're not typing.
     if (event.code === 'KeyN' && !palette) {
       event.preventDefault()
@@ -207,7 +246,7 @@ export default function App() {
     // Escape leaves a card only when nothing else is open to take it: a menu, a picker or a dialog (the palette, the
     // phone's menu) closes first, as does a field being edited, which is typing above, and a toast with focus in it.
     if (event.key === 'Escape' && route.screen === 'work' && !palette && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest('.toast')) && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) leaveCard()
-  }, [palette, route.screen, newNote])
+  }, [palette, route.screen, newNote, startSpec, mayChange, setRail])
 
   useEffect(() => {
     window.addEventListener('keydown', onKey)
@@ -250,37 +289,50 @@ export default function App() {
     <UIContext.Provider value={ui}>
       {/* Whoever asked for less motion gets fades, with nothing sliding or growing. */}
       <MotionConfig reducedMotion="user">
-      <div className={`app${menuOpen ? ' menu-open' : ''}${route.screen === 'terminal' || route.screen === 'terminals' ? ' terminal-open' : ''}`}>
+      <div className={`app${menuOpen ? ' menu-open' : ''}${rail && !phone ? ' rail' : ''}`}>
         {/* A button, as a link to #main would be a route. */}
         <button type="button" className="skip-link" onClick={() => content.current?.focus()}>Skip to the content</button>
         {menuOpen && <button type="button" className="menu-scrim" aria-label="Close the menu" onClick={() => setMenu(false)} />}
-        <aside ref={sidebar} className="sidebar" aria-label="Sidebar" {...(menuOpen ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Menu', tabIndex: -1 } : {})} onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setMenu(false) }}>
+        <aside ref={sidebar} className={`sidebar${rail && !phone ? ' rail' : ''}`} aria-label="Sidebar" {...(menuOpen ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Menu', tabIndex: -1 } : {})} onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setMenu(false) }}>
           <div className="sidebar-top">
             <BinderSwitcher binder={binder} onPick={setBinder} />
             {menuOpen && <button type="button" className="icon-button sidebar-close" onClick={() => setMenu(false)} aria-label="Close the menu"><X size={18} /></button>}
           </div>
-          <button type="button" className="search-button" onClick={() => setPalette(true)}>
-            <Search size={14} /> <span>Search or ask</span> <Kbd>⌘K</Kbd>
-          </button>
+          <div className="side-actions">
+            <button type="button" className="search-button" onClick={() => setPalette(true)} title="Search or ask (⌘K)">
+              <Search size={14} /> <span>Search or ask</span> <Kbd>⌘K</Kbd>
+            </button>
+            {mayChange && (
+              <button type="button" className="new-card-button new-spec-button" onClick={() => startSpec()} title="A new spec: what to build, for agents to propose the work from (S)" aria-label="New spec">
+                <Plus size={16} strokeWidth={2.4} /> <span>New spec</span> <Kbd>S</Kbd>
+              </button>
+            )}
+          </div>
           <nav className="nav" aria-label="Screens">
-            {nav.map((n) => {
-              const Icon = n.icon
-              const on = n.route.screen === route.screen || (n.route.screen === 'agents' && route.screen === 'terminal')
-              return (
-                <a key={n.label} href={href(n.route)} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined}>
-                  <Icon size={16} strokeWidth={2.2} />
-                  <span>{n.label}</span>
-                  {counts[n.route.screen] ? <em className={`count count-${n.route.screen}`} title={countTitle(n.route.screen, counts[n.route.screen]!)}>{counts[n.route.screen]}</em> : n.key ? <Kbd>{n.key}</Kbd> : null}
-                </a>
-              )
-            })}
+            {navGroups.map((group) => (
+              <div key={group || 'top'} className={`nav-group${group === 'foot' ? ' nav-foot' : ''}`}>
+                {group && group !== 'foot' && <p className="nav-label" aria-hidden="true">{group}</p>}
+                {nav.filter((n) => n.group === group).map((n) => {
+                  const Icon = n.icon
+                  const on = n.route.screen === route.screen
+                  const count = counts[n.route.screen]
+                  return (
+                    <a key={n.label} href={href(n.route)} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined} title={rail ? (count ? `${n.label} · ${countTitle(n.route.screen, count)}` : n.label) : undefined}>
+                      <Icon size={16} strokeWidth={2.2} />
+                      <span>{n.label}</span>
+                      {count ? <em className={`count count-${n.route.screen}`} title={countTitle(n.route.screen, count)}>{count}</em> : n.key ? <Kbd>{n.key}</Kbd> : null}
+                    </a>
+                  )
+                })}
+              </div>
+            ))}
           </nav>
 
           <SideAgents agents={agents} />
 
           <footer className="side-foot">
             <span className={`sync ${connection}`} title={connection === 'live' ? 'Connected to the hub: changes save as you make them' : waiting ? `${waiting} changes wait in this browser for the hub` : 'The hub isn’t reachable'}>
-              <i /> {connection === 'live' ? 'Hub' : connection === 'connecting' ? 'Connecting' : waiting ? `Offline · ${waiting} waiting` : 'Offline'}
+              <i /> <span className="sync-word">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : waiting ? `Offline · ${waiting} waiting` : 'Offline'}</span>
             </span>
             <div className="theme-switch" role="group" aria-label="Appearance">
               {([['system', Monitor, 'Match the system'], ['light', Sun, 'Black on white'], ['dark', Moon, 'White on black']] as const).map(([value, Icon, label]) => (
@@ -289,6 +341,11 @@ export default function App() {
                 </button>
               ))}
             </div>
+            {!phone && (
+              <button type="button" className="icon-button rail-toggle" onClick={() => setRail(!rail)} aria-label={rail ? 'Show the whole sidebar' : 'Make the sidebar a rail'} title={rail ? 'Show the whole sidebar (⌘\\)' : 'Make the sidebar a rail (⌘\\)'}>
+                {rail ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+              </button>
+            )}
           </footer>
         </aside>
 
@@ -302,11 +359,14 @@ export default function App() {
             <div className="topbar-heading">
               {/* The switcher is in the menu, three taps away: the binder's name says where you are, and opens it. */}
               {phone && <button type="button" className="topbar-binder" onClick={() => setMenu(true)} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`${binderName}: open the menu`}>{binderName}</button>}
+              {!phone && binderName && <span className="topbar-crumb" aria-hidden="true">{binderName}<i>/</i></span>}
               <Title key={Title} className="topbar-title" ref={heading} tabIndex={-1}>{titles[route.screen]}</Title>
             </div>
-            <span className={`live-pill ${connection === 'signed-out' ? 'offline' : connection}`}><i /> {connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Offline'}</span>
+            {/* Live is the usual state, said once at the sidebar's foot; the top bar speaks up only when it isn't. */}
+            {connection !== 'live' && <span className={`live-pill ${connection === 'signed-out' ? 'offline' : connection}`}><i /> {connection === 'connecting' ? 'Connecting' : 'Offline'}</span>}
             <button type="button" className="icon-button topbar-search" onClick={() => setPalette(true)} aria-label="Search or ask"><Search size={18} /></button>
             <div className="presence">
+              <InboxButton binder={binder} />
               {unlinked && <a className="gh-pill" href={href({ screen: 'account' })} aria-label="GitHub not connected" title="This binder’s GitHub App is set up, but you haven’t connected to it: you can’t link repos to agents, approve or merge as yourself until you do."><Github size={13} /> <span>GitHub not connected</span></a>}
               {me && <a className={`me${route.screen === 'account' ? ' on' : ''}${unlinked ? ' unlinked' : ''}`} href={href({ screen: 'account' })} aria-current={route.screen === 'account' ? 'page' : undefined} title={`Your account: signed in as ${me.user.login}${unlinked ? ', not connected to this binder’s GitHub' : me.github.token ? ', connected to this binder’s GitHub' : ''}`} aria-label="Your account"><PersonAvatar id={me.user.login} size={32} /></a>}
             </div>
@@ -325,11 +385,10 @@ export default function App() {
                 {route.screen === 'timeline' && <Timeline />}
                 {route.screen === 'work' && <Work id={route.id} />}
                 {route.screen === 'agents' && <Agents />}
-                {route.screen === 'terminal' && <AgentTerminal key={route.id} id={route.id} sid={route.sid} />}
-                {route.screen === 'terminals' && <Terminals />}
                 {route.screen === 'settings' && <Settings />}
                 {route.screen === 'account' && <Account />}
                 {route.screen === 'brain' && <BrainScreen asked={asked} />}
+                {route.screen === 'network' && <Network />}
                 {route.screen === 'kit' && <KitPage />}
               </Suspense>
             </ErrorBoundary>

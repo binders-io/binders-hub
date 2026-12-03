@@ -1,10 +1,11 @@
 import { guideTemplate } from '../../../shared/guide.ts'
 import type { NoteProposal } from '../../../shared/notes.ts'
-import { createElement, useEffect, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowUpRight, BookPlus, ChevronRight, CloudUpload, FilePlus, LoaderCircle, FileText, BookMarked, Lock, Folder as FolderIcon, FolderOpen, FolderCog, FolderInput, FolderPlus, Link2, Pencil, Search, Settings2, Trash2, X } from 'lucide-react'
+import { createElement, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { ArrowUpRight, BookPlus, CheckSquare, ChevronRight, CloudUpload, FilePlus, LoaderCircle, FileText, BookMarked, Lock, Folder as FolderIcon, FolderOpen, FolderCog, FolderInput, FolderPlus, Link2, Pencil, Search, Settings2, Trash2, X } from 'lucide-react'
 import { MenuButton } from '../kit'
 import { copyNoteLink, sendAndSumItems, useSendTargets } from './NoteControls'
-import { openMenu, type MenuItem } from './ContextMenu'
+import { openMenu, openMenuUnder, type MenuItem } from './ContextMenu'
+import { ConfirmButton } from './ConfirmButton'
 import { FolderRuleDialog } from './FolderRules'
 import { attempt, failure, toast } from './Toast'
 import type { Folder, Note } from '../data/model'
@@ -13,6 +14,11 @@ import { headOf, textOf } from '../data/noteText'
 import { go, href } from '../route'
 import { useUI } from '../ui'
 import { useMayChangeBinder } from '../screens/settings/access'
+import { specStanding, specsFolder } from '../data/specs'
+import { SpecRing, specWords } from './SpecRing'
+
+/** A binder's folders by name, its Specs first: where work starts is where you look first. */
+const specsFirst = (a: Folder, b: Folder) => Number(b.name === specsFolder) - Number(a.name === specsFolder) || a.name.localeCompare(b.name)
 
 const collapsedKey = 'binders-hub-collapsed'
 const noProposals: NoteProposal[] = []
@@ -113,6 +119,50 @@ export function NoteTree({ currentId }: { currentId: string }) {
   const ruled = useHub((state) => (state.folderRules ?? []).filter((r) => r.enabled).map((r) => r.folderId).join())
   const mayRule = useHub((state) => state.me?.role === 'owner' || state.me?.role === 'admin')
   const current = notes.find((n) => n.id === currentId)
+  // Notes selected together, to move or delete at once: ⌘-click (Ctrl-click) adds or takes one, Shift-click takes the run
+  // from the last one to it, as in the Finder. A plain click opens a note and lets them go.
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const anchor = useRef<string>(undefined)
+  // The notes in the order they're drawn, for Shift-click's run: filled as the rows are made.
+  const drawn: string[] = []
+  const select = (id: string, how: 'toggle' | 'run') => {
+    setSelected((was) => {
+      // Starting a selection takes the open note with it, as the Finder's highlighted file is.
+      const next = new Set(was.size || !currentId || currentId === id ? was : [currentId])
+      if (how === 'run') {
+        const from = drawn.indexOf(anchor.current ?? currentId ?? id)
+        const to = drawn.indexOf(id)
+        if (from >= 0 && to >= 0) for (const n of drawn.slice(Math.min(from, to), Math.max(from, to) + 1)) next.add(n)
+        else next.add(id)
+      } else if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+    if (how === 'toggle') anchor.current = id
+  }
+  const letGoAll = () => { setSelected(new Set()); anchor.current = undefined }
+  useEffect(() => {
+    if (!selected.size) return
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) letGoAll()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [selected.size])
+  // The open note is always in sight: its binder and every folder it's in open, as they would be after clicking down to it.
+  const openFolderId = current?.folderId
+  const openBinderId = current?.binderId
+  useEffect(() => {
+    if (!openBinderId) return
+    const shut: string[] = []
+    if (collapsed.has(openBinderId)) shut.push(openBinderId)
+    for (let folder = folders.find((f) => f.id === openFolderId); folder; folder = folders.find((f) => f.id === folder!.parentId)) {
+      if (collapsed.has(folder.id)) shut.push(folder.id)
+    }
+    for (const id of shut) toggle(id, true)
+  }, [currentId, openFolderId, openBinderId]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A note that's gone (deleted here or elsewhere) leaves the selection.
+  const chosen = [...selected].filter((id) => notes.some((n) => n.id === id))
 
   const toggle = (id: string, open?: boolean) => {
     setCollapsed((was) => {
@@ -140,21 +190,63 @@ export function NoteTree({ currentId }: { currentId: string }) {
     setRenaming(store.addFolder(binderId, parentId))
   }
 
-  // A note or a folder dropped here moves into it: a folder, or the top of a binder.
+  // A closed folder held under a dragged note for a moment opens, as in the Finder, so a note can go deep in one drag.
+  const springOpen = useRef<{ key: string; timer: number }>(undefined)
+  const holdOver = (key: string, folderId?: string) => {
+    if (!folderId || !collapsed.has(folderId)) return
+    if (springOpen.current?.key === key) return
+    if (springOpen.current) window.clearTimeout(springOpen.current.timer)
+    springOpen.current = { key, timer: window.setTimeout(() => { toggle(folderId, true); springOpen.current = undefined }, 600) }
+  }
+  const letGo = (key?: string) => {
+    if (springOpen.current && (!key || springOpen.current.key === key)) {
+      window.clearTimeout(springOpen.current.timer)
+      springOpen.current = undefined
+    }
+  }
+  // Said where it went, with the way back: a drop is easy to miss in a long tree.
+  const moved = (id: string, binderId: string, folderId?: string) => {
+    const note = notes.find((n) => n.id === id)
+    if (!note || (note.binderId === binderId && note.folderId === folderId)) return
+    const from = { binderId: note.binderId, folderId: note.folderId }
+    store.moveNote(id, binderId, folderId)
+    const place = folderId ? folders.find((f) => f.id === folderId)?.name : binders.find((b) => b.id === binderId)?.name
+    toast(`Moved “${note.title || 'Untitled'}” to ${place ?? 'its place'}.`, { action: { label: 'Undo', run: () => store.moveNote(id, from.binderId, from.folderId) } })
+  }
+
+  // Several at once: one line saying where they went, and one Undo for all of them.
+  const movedAll = (ids: string[], binderId: string, folderId?: string) => {
+    const moving = notes.filter((n) => ids.includes(n.id) && (n.binderId !== binderId || n.folderId !== folderId))
+    if (!moving.length) return
+    if (moving.length === 1) return moved(moving[0].id, binderId, folderId)
+    const from = moving.map((n) => ({ id: n.id, binderId: n.binderId, folderId: n.folderId }))
+    for (const n of moving) store.moveNote(n.id, binderId, folderId)
+    const place = folderId ? folders.find((f) => f.id === folderId)?.name : binders.find((b) => b.id === binderId)?.name
+    toast(`Moved ${moving.length} notes to ${place ?? 'their place'}.`, { action: { label: 'Undo', run: () => { for (const f of from) store.moveNote(f.id, f.binderId, f.folderId) } } })
+    letGoAll()
+  }
+
+  // A note or a folder dropped here moves into it: a folder, the top of a binder, or the folder of the note it's dropped on.
   const dropProps = (key: string, binderId: string, folderId?: string) => ({
     onDragOver: (event: DragEvent) => {
       if (!may || !event.dataTransfer.types.includes('text/note') && !event.dataTransfer.types.includes('text/folder')) return
       event.preventDefault()
       event.stopPropagation()
+      event.dataTransfer.dropEffect = 'move'
       setDropOn(key)
+      holdOver(key, folderId)
     },
-    onDragLeave: () => setDropOn((on) => (on === key ? undefined : on)),
+    onDragLeave: () => { setDropOn((on) => (on === key ? undefined : on)); letGo(key) },
     onDrop: (event: DragEvent) => {
+      event.preventDefault()
       event.stopPropagation()
+      letGo()
       const note = event.dataTransfer.getData('text/note')
+      const several = event.dataTransfer.getData('text/notes')
       const folder = event.dataTransfer.getData('text/folder')
       setDropOn(undefined)
-      if (note) store.moveNote(note, binderId, folderId)
+      if (several) movedAll(JSON.parse(several) as string[], binderId, folderId)
+      else if (note) moved(note, binderId, folderId)
       if (folder && folder !== folderId) store.moveFolder(folder, binderId, folderId)
       if (folderId) toggle(folderId, true)
     },
@@ -172,20 +264,26 @@ export function NoteTree({ currentId }: { currentId: string }) {
     return names
   }
   // Moving without dragging, which a phone or a keyboard can't do: anywhere but where it is, and never a folder into itself.
-  const moveItems = (here: { binderId: string; folderId?: string }, move: (binderId: string, folderId?: string) => void, moving?: Folder): MenuItem[] => {
+  const placeItems = (here: { binderId: string; folderId?: string }, move: (binderId: string, folderId?: string) => void, moving?: Folder): MenuItem[] => {
     const within = (folder?: Folder): boolean => !!folder && (folder.id === moving?.id || within(folders.find((f) => f.id === folder.parentId)))
-    const places = binders.flatMap((b) => [
+    return binders.flatMap((b) => [
       { binderId: b.id, folderId: undefined as string | undefined, label: b.name },
       ...folders.filter((f) => f.binderId === b.id && !within(f)).map((f) => ({ binderId: b.id, folderId: f.id, label: [b.name, ...folderPath(f.id)].join(' / ') })),
     ]).filter((place) => place.binderId !== here.binderId || place.folderId !== here.folderId)
-    return places.length ? [{ label: 'Move to', icon: icon(FolderInput), submenu: places.map((place) => ({ label: place.label, onSelect: () => move(place.binderId, place.folderId) })) }] : []
+      .map((place) => ({ label: place.label, onSelect: () => move(place.binderId, place.folderId) }))
+  }
+  const moveItems = (here: { binderId: string; folderId?: string }, move: (binderId: string, folderId?: string) => void, moving?: Folder): MenuItem[] => {
+    const places = placeItems(here, move, moving)
+    return places.length ? [{ label: 'Move to', icon: icon(FolderInput), submenu: places }] : []
   }
   const noteMenu = (note: Note): MenuItem[] => may ? [
     { label: 'Open', icon: icon(ArrowUpRight), onSelect: () => go({ screen: 'notes', id: note.id }) },
     { label: 'Copy link', icon: icon(Link2), onSelect: () => copyNoteLink(note.id) },
     { separator: true },
     { label: 'New note beside it', icon: icon(FilePlus), onSelect: () => newNote(note.binderId, note.folderId) },
-    ...moveItems({ binderId: note.binderId, folderId: note.folderId }, (binderId, folderId) => store.moveNote(note.id, binderId, folderId)),
+    // A finger has no ⌘ to click with: selecting starts here too.
+    { label: selected.has(note.id) ? 'Deselect' : 'Select', icon: icon(CheckSquare), onSelect: () => select(note.id, 'toggle') },
+    ...moveItems({ binderId: note.binderId, folderId: note.folderId }, (binderId, folderId) => moved(note.id, binderId, folderId)),
     // Its words as they are now: the list's own copy leaves out what's typed since.
     ...sendAndSumItems(store.current().notes.find((n) => n.id === note.id) ?? note, sendTargets),
     { separator: true },
@@ -222,19 +320,38 @@ export function NoteTree({ currentId }: { currentId: string }) {
   /** A row's ⋯: its right-click menu, on hover with a mouse and always there for a finger or a keyboard. */
   const more = (name: string, items: () => MenuItem[]) => <MenuButton className="tree-more" label={`Actions for ${name}`} items={items} />
 
-  const noteRow = (note: Note, depth: number, path?: string) => (
+  const noteRow = (note: Note, depth: number, path?: string) => {
+    drawn.push(note.id)
+    const isSelected = selected.has(note.id)
+    // A spec shows how far it's got where a note's page goes.
+    const standing = specStanding(note)
+    return (
     <div key={note.id} className="tree-item">
       <a
         href={href({ screen: 'notes', id: note.id })}
-        className={`tree-row note-row${note.id === currentId ? ' on' : ''}`}
+        className={`tree-row note-row${note.id === currentId ? ' on' : ''}${isSelected ? ' selected' : ''}${dropOn === `in-${note.id}` ? ' drop-beside' : ''}`}
         style={{ paddingLeft: 12 + depth * 16 }}
+        aria-describedby={isSelected ? 'tree-selected-word' : undefined}
         draggable={may}
-        onDragStart={(event) => event.dataTransfer.setData('text/note', note.id)}
+        onClick={(event) => {
+          if (may && (event.metaKey || event.ctrlKey)) { event.preventDefault(); select(note.id, 'toggle'); return }
+          if (may && event.shiftKey) { event.preventDefault(); select(note.id, 'run'); return }
+          if (selected.size) letGoAll()
+        }}
+        onDragStart={(event) => {
+          event.dataTransfer.setData('text/note', note.id)
+          // Dragging one of several selected takes them all.
+          if (isSelected && chosen.length > 1) event.dataTransfer.setData('text/notes', JSON.stringify(chosen))
+          event.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={() => { setDropOn(undefined); letGo() }}
+        {...dropProps(`in-${note.id}`, note.binderId, note.folderId)}
         onContextMenu={(event) => openMenu(event, noteMenu(note))}
       >
-        {guides.has(note.id) ? <BookMarked size={16} className="tree-icon" aria-label="The binder’s guide" /> : <FileText size={16} className="tree-icon" />}
+        {guides.has(note.id) ? <BookMarked size={16} className="tree-icon" aria-label="The binder’s guide" /> : standing ? <SpecRing written={standing.written} ready={standing.ready} /> : <FileText size={16} className="tree-icon" />}
         <span className="tree-label">
           <b>{note.title || 'Untitled'}</b>
+          {standing && <span className="sr-only">{specWords(standing)}</span>}
           {path && <em>{path}</em>}
         </span>
         {waiting(note) > 0 && <i className="waiting num">{waiting(note)}</i>}
@@ -244,7 +361,8 @@ export function NoteTree({ currentId }: { currentId: string }) {
       </a>
       {more(note.title || 'Untitled', () => noteMenu(note))}
     </div>
-  )
+    )
+  }
 
   const count = (binderId: string, folderId: string): number =>
     notes.filter((n) => n.folderId === folderId).length + folders.filter((f) => f.binderId === binderId && f.parentId === folderId).reduce((sum, f) => sum + count(binderId, f.id), 0)
@@ -311,7 +429,7 @@ export function NoteTree({ currentId }: { currentId: string }) {
       <div className="tree-tools">
         <label className="tree-filter">
           <Search size={14} aria-hidden="true" />
-          <input id="note-filter" placeholder="Filter notes" value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => event.key === 'Escape' && setFilter('')} />
+          <input id="note-filter" placeholder="Filter" value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => event.key === 'Escape' && setFilter('')} />
           {filter && <button type="button" onClick={() => setFilter('')} aria-label="Clear filter"><X size={14} /></button>}
         </label>
         {may && <button type="button" className="icon-button" onClick={() => binders[0] && newNote(here(), current?.folderId)} disabled={!binders.length} aria-label="New note" title="New note (N, or ⌥⌘N)"><FilePlus size={16} /></button>}
@@ -319,6 +437,17 @@ export function NoteTree({ currentId }: { currentId: string }) {
         {may && <SaveAll />}
         {may && !binders.length && <button type="button" className="icon-button" onClick={() => setNewBinder('')} aria-label="Start its notes" title="Start its notes"><BookPlus size={16} /></button>}
       </div>
+      <span id="tree-selected-word" className="sr-only">selected</span>
+      {chosen.length > 0 && may && (
+        <div className="tree-selection" role="toolbar" aria-label="Selected notes">
+          <span className="tree-selection-count"><b>{chosen.length}</b> selected</span>
+          <button type="button" className="icon-button" onClick={letGoAll} aria-label="Clear the selection" title="Clear the selection (Esc)"><X size={14} /></button>
+          <div className="tree-selection-actions">
+            <button type="button" className="button small" onClick={(event) => openMenuUnder(event, placeItems({ binderId: '', folderId: '' }, (binderId, folderId) => movedAll(chosen, binderId, folderId)))}><FolderInput size={14} aria-hidden="true" />Move to…</button>
+            <ConfirmButton className="button small danger" question={`Delete ${chosen.length}?`} onConfirm={() => { const openGone = !!currentId && chosen.includes(currentId); store.deleteNotes(chosen); letGoAll(); if (openGone) go({ screen: 'notes', id: '' }) }}><Trash2 size={14} aria-hidden="true" />Delete</ConfirmButton>
+          </div>
+        </div>
+      )}
       {newBinder !== undefined && (
         <form className="tree-new-binder" onSubmit={(event) => { event.preventDefault(); if (newBinder.trim()) store.addBinder(newBinder); setNewBinder(undefined) }}>
           <input id="new-binder" autoFocus value={newBinder} onChange={(e) => setNewBinder(e.target.value)} onBlur={() => !newBinder.trim() && setNewBinder(undefined)} onKeyDown={(e) => e.key === 'Escape' && setNewBinder(undefined)} placeholder="New part’s name" />
@@ -344,7 +473,7 @@ export function NoteTree({ currentId }: { currentId: string }) {
               </div>
               {open && (
                 <>
-                  {folders.filter((f) => f.binderId === binder.id && !f.parentId).sort((a, b) => a.name.localeCompare(b.name)).map((f) => folderRows(f, 0))}
+                  {folders.filter((f) => f.binderId === binder.id && !f.parentId).sort(specsFirst).map((f) => folderRows(f, 0))}
                   {notes.filter((n) => n.binderId === binder.id && !n.folderId).map((note) => noteRow(note, 0))}
                 </>
               )}

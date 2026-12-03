@@ -1,7 +1,7 @@
 import { lazy, type ComponentType } from 'react'
 import { loadDocs } from './data/liveNote'
 
-// Each screen on its own, with what only it needs: the editor with Notes, the terminal with AgentTerminal. Opening the
+// Each screen on its own, with what only it needs: the editor with Notes, the diagrams with the Brain. Opening the
 // app takes the shell, and the rest follows.
 
 const loaders: (() => Promise<unknown>)[] = []
@@ -19,11 +19,10 @@ export const Delivery = screen(() => import('./screens/Delivery'), 'Delivery')
 export const Timeline = screen(() => import('./screens/Timeline'), 'Timeline')
 export const Work = screen(() => import('./screens/Work'), 'Work')
 export const Agents = screen(() => import('./screens/Agents'), 'Agents')
-export const AgentTerminal = screen(() => import('./screens/AgentTerminal'), 'AgentTerminal')
-export const Terminals = screen(() => import('./screens/Terminals'), 'Terminals')
 export const Settings = screen(() => import('./screens/Settings'), 'Settings')
 export const Account = screen(() => import('./screens/Account'), 'Account')
 export const BrainScreen = screen(() => import('./screens/Brain'), 'BrainScreen')
+export const Network = screen(() => import('./screens/Network').then((m) => ({ Network: m.Network })), 'Network')
 /** The style guide, for whoever looks for it: never fetched ahead with the screens. */
 export const KitPage = lazy(() => import('./kit/KitPage').then((module) => ({ default: module.KitPage })))
 

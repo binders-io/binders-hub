@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from 'react'
 import { ReasoningPicker, reasoningWords } from './Reasoning'
-import { ArrowUpRight, Ban, CornerUpLeft, MessageSquareReply, SquarePlus, Swords, Undo2 } from 'lucide-react'
+import { ArrowUpRight, Ban, CornerUpLeft, EyeOff, MessageSquareReply, SquarePlus, Swords, Undo2 } from 'lucide-react'
 import { authorOf, authorsOf, byWorst, cardsOfSet, challengeable, openFindings, pullOf, repliable, replying, setOfCard, type BlastRadius, type Challenge, type Finding } from '../../../shared/changeSet.ts'
 import type { Card, ChangeSet, PullRequest } from '../data/model'
 import { nameFor, useBlastSymbols, useClock, useStore } from '../data/store'
@@ -157,7 +157,16 @@ export function ChallengeView({ card, under = false, offer = false }: { card: Ca
       {replies?.state === 'done' && <p className="faint small">{nameFor(state, replies.agentId)} replied to each finding{replies.repliedAt ? ` ${ago(replies.repliedAt)}` : ''}. That was the one round: the reviewer doesn’t answer back.</p>}
       {reviewed && (
         <>
-          <p className="faint small">By {agent}{challenge.picked === 'hub' ? ', picked by the hub' : ''}{challenge.reviewedAt ? `, ${ago(challenge.reviewedAt)}` : ''}, from the diff, brief and done-when alone: not {challenge.authors.length ? challenge.authors.map((id) => nameFor(state, id)).join(' or ') + '’s' : 'the author’s'} log. Asked by {nameFor(state, challenge.askedBy)}{challenge.effort ? `, ${reasoningWords(challenge.effort)}` : ''}.</p>
+          {/* Who reviewed it and how, in short pieces; that it read the diff, brief and done-when alone, never the author's
+              log, in a word, the whole of it on a hover. */}
+          <p className="challenge-by">
+            <span>By <b>{agent}</b></span>
+            {challenge.picked === 'hub' && <span>picked by the hub</span>}
+            {challenge.reviewedAt && <span>{ago(challenge.reviewedAt)}</span>}
+            <span>asked by {nameFor(state, challenge.askedBy)}</span>
+            {challenge.effort && <span>{reasoningWords(challenge.effort)}</span>}
+            <span className="challenge-blind" title={`It read the diff, the brief and done-when alone: not ${challenge.authors.length ? challenge.authors.map((id) => nameFor(state, id)).join(' or ') + '’s' : 'the author’s'} log.`}><EyeOff size={11} aria-hidden="true" /> Didn’t see the author’s log</span>
+          </p>
           {!under && challenge.summary && <p className="debrief-does">{challenge.summary}</p>}
           {challenge.review && (challenge.review.url
             ? <p className="faint small">Posted as a review on <a href={challenge.review.url} target="_blank" rel="noreferrer">{challenge.review.repo.split('/')[1]}#{challenge.review.number} <ArrowUpRight size={11} /></a>{challenge.review.onLines !== findings.length ? `, ${challenge.review.onLines ?? 0} of ${findings.length} on their lines` : ''}.</p>

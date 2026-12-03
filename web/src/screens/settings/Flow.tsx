@@ -255,7 +255,7 @@ function FolderRules() {
     }
     return names.join(' / ')
   }
-  const notes = <a href={href({ screen: 'notes', id: '' })}>Notes</a>
+  const notes = <a href={href({ screen: 'notes', id: '' })}>Specs</a>
   return (
     <Section title="Folder rules" lead={<>What a folder does with the notes in it by itself. Add one from a folder’s menu in {notes}.</>}>
       {rules.length ? (

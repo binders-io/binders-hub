@@ -80,7 +80,7 @@
 .hub-binder-name .tag { flex: none; font-weight: 500; }
 .binder-summary { display: grid; gap: var(--space-8); padding: var(--space-12); border-radius: var(--r); background: var(--fill-1); border: 1px solid var(--line); }
 .binder-summary-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); min-width: 0; }
-.binder-summary-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.binder-summary-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .binder-summary-head .text-button { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: var(--font-13); }
 .binder-summary p { margin: 0; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
 .binder-summary .value-box { background: var(--field-bg); }
@@ -90,7 +90,7 @@
 /* Your account */
 .account-me { display: flex; align-items: center; gap: var(--space-16); min-width: 0; padding: var(--space-16); border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); }
 .account-me-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.account-me-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-8); min-width: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); overflow-wrap: anywhere; }
+.account-me-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--space-8); min-width: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); overflow-wrap: anywhere; }
 .account-me-line { min-width: 0; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); overflow-wrap: anywhere; }
 .account-admin { font-family: var(--body); }
 .notify-switch.with-line { display: grid; gap: var(--space-4); }

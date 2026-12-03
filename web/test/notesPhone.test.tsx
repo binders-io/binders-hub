@@ -124,7 +124,7 @@ describe('a note on a phone', () => {
     const accepted = standInRoute('POST', '/api/notes/n1/accept', () => [])
     await mount(<Notes id="n1" />)
     fireEvent.click(views().getByRole('button', { name: 'Distill, 2 proposed' }))
-    expect(screen.getByText('2 parts of this note’s card')).toBeTruthy()
+    expect(screen.getByText('2 parts of this spec’s card')).toBeTruthy()
     // One on its own is still there, as a card of its own.
     expect(screen.getAllByRole('button', { name: 'Its own card' })).toHaveLength(2)
     fireEvent.click(screen.getByRole('button', { name: 'Accept as one card' }))

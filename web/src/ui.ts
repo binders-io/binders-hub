@@ -11,6 +11,10 @@ export interface UI {
   askQuestion?: (question: string) => void
   /** Opens the dialog with the command that adds the hub to Claude Code. */
   connectClaudeCode?: () => void
+  /** Starts a new spec, the note work starts from, with these words as what to build, and opens it. */
+  newSpec?: (words?: string) => void
+  /** The sidebar as a rail of icons, or whole again. */
+  toggleRail?: () => void
   /** The binder the app shows, or 'all'. */
   binder: string
   setBinder: (id: string) => void

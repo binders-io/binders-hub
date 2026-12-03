@@ -18,6 +18,7 @@ import { linkCompletions, wikiLinks } from './wikiLinks'
 import { setMarks, workMarks, type Marks } from './workMarks'
 import type { LiveNote } from '../data/liveNote'
 import type { TextEdit } from '../../../shared/noteDoc.ts'
+import { specCaret } from '../data/specs'
 
 // Colours come from the page's tokens, so the editor is black on white or white on black with everything else.
 const highlight = HighlightStyle.define([
@@ -130,8 +131,12 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     })
     view.current = editor
     editor.dispatch({ effects: setMarks.of(marks) })
-    // A new note opens with the caret ready.
-    if (!text.replace(/^#\s*$/m, '').trim()) {
+    // A new note opens with the caret ready; a spec not yet written, with its title or its Why chosen to type over.
+    const spec = specCaret(text)
+    if (spec) {
+      editor.dispatch({ selection: { anchor: spec.from, head: spec.to } })
+      editor.focus()
+    } else if (!text.replace(/^#\s*$/m, '').trim()) {
       editor.dispatch({ selection: { anchor: editor.state.doc.length } })
       editor.focus()
     }

@@ -8,7 +8,7 @@ import type { BlastRadius, BlastSymbol, TestOutcome } from '../../../shared/chan
 import { call } from './api'
 import { askedReasoning } from '../components/Reasoning'
 import { attempt, failure, toast } from '../components/Toast'
-import { clientId, HubConnection, hold, holdCard as takeCard, keptCards, keptTexts, queue, receive, rememberCache, rememberOutbox, settled, shown, snapshot, startingSync, withHistory, type AgentTerminals, type Connection, type Sync } from './sync'
+import { clientId, HubConnection, hold, holdCard as takeCard, keptCards, keptTexts, queue, receive, rememberCache, rememberOutbox, settled, shown, snapshot, startingSync, withHistory, type Connection, type Sync } from './sync'
 import { isEmpty, textOf } from './noteText'
 import { guardCard } from './cardDetail'
 import { LiveNotes, type LiveNote, type Waiting } from './liveNote'
@@ -27,8 +27,6 @@ export interface State extends HubState {
   sync: Sync
   /** Agents' presence, live from the hub. */
   presence: Record<string, Presence>
-  /** The terminals open on the agents you own, live from the hub. */
-  terminals: Record<string, AgentTerminals>
   me?: Me
   /** Not signed in: the sign-in screen shows. */
   signedOut: boolean
@@ -40,7 +38,7 @@ type Step = (state: State) => State
 
 const withShown = (s: State): State => ({ ...s, ...shown(s.sync, s) })
 
-const starting = (): State => withShown({ ...emptyState(), sync: startingSync(emptyState()), presence: {}, terminals: {}, signedOut: false, unreachable: false })
+const starting = (): State => withShown({ ...emptyState(), sync: startingSync(emptyState()), presence: {}, signedOut: false, unreachable: false })
 
 let made = 0
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(++made).toString(36)}`
@@ -117,6 +115,8 @@ export interface Actions {
   moveNote: (noteId: string, binderId: string, folderId?: string) => void
   /** Deletes a note, which the hub keeps for 30 days: the toast that follows has Undo. */
   deleteNote: (noteId: string) => void
+  /** Deletes several notes at once, with one Undo that puts them all back. */
+  deleteNotes: (noteIds: string[]) => void
   clearChat: (chatId: string) => void
   /**
    * An edit to a note: Automerge changes to its document, with its text after them; or the whole text, until the document
@@ -395,7 +395,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         presenceNow = presence
         held.step((s) => ({ ...s, presence }))
       },
-      terminals: (agentId, open) => held.step((s) => ({ ...s, terminals: { ...s.terminals, [agentId]: open } })),
     })
     hub.current = connection
     void loadMe().then((ok) => {
@@ -495,6 +494,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       deleteNote: (noteId) => {
         change({ type: 'note.delete', id: noteId })
         toast('Deleted.', { action: { label: 'Undo', run: () => void putBack('note', noteId) } })
+      },
+      deleteNotes: (noteIds) => {
+        if (!noteIds.length) return
+        for (const id of noteIds) change({ type: 'note.delete', id })
+        toast(noteIds.length === 1 ? 'Deleted.' : `Deleted ${noteIds.length} notes.`, { action: { label: 'Undo', run: () => void (async () => { for (const id of noteIds) await putBack('note', id) })() } })
       },
       clearChat: (chatId) => change({ type: 'chat.clear', id: chatId }),
       editNote: (noteId, text, changes) => {

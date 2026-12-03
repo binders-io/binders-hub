@@ -232,7 +232,7 @@ describe('before anything is asked', () => {
     const { show } = await load()
     await show()
     expect(screen.getByRole('heading', { name: 'Brain' })).toBeTruthy()
-    expect(screen.getByText(/It answers from your notes/).textContent).toContain('it asks you first')
+    expect(screen.getByText(/It answers from your specs and notes/).textContent).toContain('it asks you first')
     expect(box().placeholder).toBe('Ask or tell the Brain…')
   })
 

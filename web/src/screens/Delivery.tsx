@@ -1,6 +1,6 @@
-import { Fragment, type CSSProperties } from 'react'
+import { Fragment, useMemo, useState, type CSSProperties } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRight, ArrowUpRight, Globe, Rocket, ShieldCheck } from 'lucide-react'
+import { Activity, ArrowRight, ArrowUpRight, CircleCheck, Globe, History, Rocket, ShieldCheck } from 'lucide-react'
 import { environmentBefore, promotion, repoEnvironments, sameRepo, type EnvState, type Run } from '../../../shared/work.ts'
 import type { Environment, HubState } from '../data/model'
 import { useStore } from '../data/store'
@@ -86,6 +86,7 @@ export function Delivery() {
     <div className="page delivery">
       <div className="page-column delivery-column">
         <PageHeader title="Delivery" lead={repos.length ? howEnvironmentsArrive : undefined} action={repos.length && may ? <LookButton /> : undefined} />
+        {repos.length > 0 && <DeliverySummary state={state} />}
 
         {!repos.length && (
           <section className="delivery-empty" aria-label="Nothing deployed yet">
@@ -144,6 +145,32 @@ export function Delivery() {
                             })}
                           </ul>
                         )}
+                        {(() => {
+                          // What Promote would bring here: the change sets on the environment before that this one lacks.
+                          const before = index > 0 ? list[index - 1] : undefined
+                          const coming = before ? before.changeSetIds.filter((id) => !env.changeSetIds.includes(id)) : []
+                          return coming.length > 0 && (
+                            <div className="env-coming">
+                              <p>Promoting brings</p>
+                              <ul aria-label={`What promoting brings to ${env.name}`}>
+                                {coming.map((id) => {
+                                  const set = state.changeSets.find((c) => c.id === id)
+                                  return set && <li key={id}><a href={href({ screen: 'changes', id })}><span className="mono">CS-{set.number}</span> {set.title}</a></li>
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })()}
+                        {(env.deploys?.length ?? 0) > 1 && (
+                          <details className="env-history">
+                            <summary><History size={12} aria-hidden="true" /> Recent deploys</summary>
+                            <ol>
+                              {[...env.deploys!].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5).map((d) => (
+                                <li key={`${d.version}-${d.at}`}><b className="num">{d.version}</b><time dateTime={d.at}>{deployedWords(d.at)}</time>{d.seconds !== undefined && <span className="num">{took(d.seconds)}</span>}</li>
+                              ))}
+                            </ol>
+                          </details>
+                        )}
                         {(env.deployedAt || run) && (
                           <footer>
                             {env.deployedAt && <span>Deployed <time dateTime={env.deployedAt}>{deployedWords(env.deployedAt)}</time></span>}
@@ -179,10 +206,73 @@ export function Delivery() {
         })}
 
         <Section level={2} title="Runs" className="runs" lead={state.me?.github.webhooks ? 'From GitHub Actions.' : 'GitHub’s webhooks aren’t set up, so runs show when the hub records them.'}>
-          <DataTable label="Runs" columns={runColumns} rows={state.runs} rowKey={(run) => run.id} pageSize={25}
-            empty={<EmptyState compact icon={<Rocket size={18} />} title="No runs yet" line="They show here as GitHub Actions reports them." />} />
+          <Runs runs={state.runs} />
         </Section>
       </div>
     </div>
+  )
+}
+
+/** The day's delivery in four numbers: the last deploy, what's ready to promote, how CI has gone, and what's running. */
+function DeliverySummary({ state }: { state: Pick<HubState, 'environments' | 'runs'> }) {
+  const day = Date.now() - 24 * 3600_000
+  const last = [...state.environments].filter((e) => e.version && e.deployedAt).sort((a, b) => b.deployedAt.localeCompare(a.deployedAt))[0]
+  const ready = state.environments.filter((e) => promotion(state, e)).length
+  const recent = state.runs.filter((r) => Date.parse(r.at) > day && r.workflow !== 'deploy')
+  const ended = recent.filter((r) => r.state === 'passed' || r.state === 'failed')
+  const passed = ended.filter((r) => r.state === 'passed').length
+  const times = ended.map((r) => r.seconds).sort((a, b) => a - b)
+  const median = times.length ? times[Math.floor(times.length / 2)] : 0
+  const running = state.runs.filter((r) => r.state === 'running' || r.state === 'queued').length
+  return (
+    <section className="delivery-stats" aria-label="Delivery today">
+      <div className="delivery-stat">
+        <span><Rocket size={14} aria-hidden="true" /> Last deploy</span>
+        <b>{last ? last.version : '—'}</b>
+        <em>{last ? `to ${last.name} ${deployedWords(last.deployedAt)}` : 'Nothing deployed yet'}</em>
+      </div>
+      <div className={`delivery-stat${ready ? ' waiting' : ''}`}>
+        <span><ShieldCheck size={14} aria-hidden="true" /> Ready to promote</span>
+        <b>{ready}</b>
+        <em>{ready ? `${ready === 1 ? 'A version waits' : 'Versions wait'} for your word` : 'Every environment is up to date'}</em>
+      </div>
+      <div className="delivery-stat">
+        <span><CircleCheck size={14} aria-hidden="true" /> Checks, last day</span>
+        <b>{ended.length ? `${Math.round((passed / ended.length) * 100)}%` : '—'}</b>
+        <em>{ended.length ? `${passed} of ${ended.length} passed · about ${took(median)} each` : 'No runs in the last day'}</em>
+      </div>
+      <div className={`delivery-stat${running ? ' running' : ''}`}>
+        <span><Activity size={14} aria-hidden="true" /> Running now</span>
+        <b>{running}</b>
+        <em>{running ? `${running === 1 ? 'A run is' : 'Runs are'} going on GitHub` : 'Nothing running'}</em>
+      </div>
+    </section>
+  )
+}
+
+type RunFilter = 'all' | 'ci' | 'deploy' | 'failed'
+const runFilters: { id: RunFilter; label: string; keep: (run: Run) => boolean }[] = [
+  { id: 'all', label: 'All', keep: () => true },
+  { id: 'ci', label: 'Checks', keep: (run) => run.workflow !== 'deploy' },
+  { id: 'deploy', label: 'Deploys', keep: (run) => run.workflow === 'deploy' },
+  { id: 'failed', label: 'Failed', keep: (run) => run.state === 'failed' },
+]
+
+/** The runs, narrowed to one kind at a time: each chip says how many it holds. */
+function Runs({ runs }: { runs: Run[] }) {
+  const [shown, setShown] = useState<RunFilter>('all')
+  const keep = runFilters.find((f) => f.id === shown)!.keep
+  const rows = useMemo(() => runs.filter(keep), [runs, keep])
+  return (
+    <>
+      <div className="run-filters" role="group" aria-label="Show">
+        {runFilters.map((f) => {
+          const n = runs.filter(f.keep).length
+          return <button key={f.id} type="button" aria-pressed={shown === f.id} onClick={() => setShown(f.id)} className={f.id === 'failed' && n ? 'has-failed' : undefined}>{f.label}<span className="num">{n}</span></button>
+        })}
+      </div>
+      <DataTable label="Runs" columns={runColumns} rows={rows} rowKey={(run) => run.id} pageSize={25}
+        empty={<EmptyState compact icon={<Rocket size={18} />} title={shown === 'all' ? 'No runs yet' : 'None of these'} line={shown === 'all' ? 'They show here as GitHub Actions reports them.' : 'Nothing of this kind has run lately.'} />} />
+    </>
   )
 }

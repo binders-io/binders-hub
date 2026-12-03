@@ -26,7 +26,7 @@
 .stat-label { min-width: 0; font: 600 var(--font-13)/var(--leading-13) var(--body); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stat-go { margin-left: auto; flex: none; color: var(--faint); transition: color var(--dur-fast), transform var(--dur-fast); }
 .stat:hover .stat-go { color: var(--tone); transform: translate(2px, -2px); }
-.stat b { font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; color: var(--tone); }
+.stat b { font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; color: var(--tone); }
 .stat:not(.blue, .amber, .green) b { color: var(--text); }
 .stat-detail { width: 100%; min-width: 0; margin-top: calc(-1 * var(--space-4)); font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stat.zero { background: var(--tile); }
@@ -71,7 +71,7 @@
 @keyframes pulse { 50% { opacity: 0.35; } }
 .home-empty { border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); }
 
-.home .home-waiting h2 { font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.home .home-waiting h2 { font: 700 var(--font-16)/var(--leading-16) var(--display); }
 
 /* What's been happening: a line each, in one card. */
 .home-happening .home-feed { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -95,7 +95,7 @@ ul.waiting li > button small { display: flex; flex-wrap: wrap; align-items: cent
 ul.waiting li > button > svg { flex: none; margin-top: 2px; }
 .home-waiting { display: grid; gap: 10px; align-content: start; scroll-margin-top: 8px; }
 .home-waiting:focus { outline: none; }
-.home-waiting h2 { margin: 0; font: 800 14px/1.2 var(--display); }
+.home-waiting h2 { margin: 0; font: 700 14px/1.2 var(--display); }
 .waiting-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; }
 .waiting-head .switch { font-size: 12.5px; color: var(--muted); }
 .notify-note { margin: 4px 0 0; font-size: 12px; }

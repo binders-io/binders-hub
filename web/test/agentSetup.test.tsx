@@ -86,27 +86,32 @@ describe('setting up an agent is short', () => {
       standInHub(() => hubState({ agents: [{ ...agent, name, ...over }] }))
       await mount(<Agents />)
       fireEvent.click(within(screen.getByRole('heading', { name }).closest('article')!).getByRole('button', { name: 'Edit' }))
-      return more((await screen.findByRole('dialog', { name: `Edit ${name}` })) as HTMLElement).open
+      return (await screen.findByRole('dialog', { name: `Edit ${name}` })) as HTMLElement
     }
 
-    it('keeps More closed for an agent whose settings are the usual', async () => {
-      expect(await opened('Plain', { runner: run })).toBe(false)
+    it('opens on General, its name first, with Work, Runner and Experiments a tab each', async () => {
+      const dialog = within(await opened('Plain', { runner: run }))
+      expect(dialog.getAllByRole('tab').map((t) => t.textContent)).toEqual(['General', 'Work', 'Runner', 'Experiments'])
+      expect(dialog.getByRole('tab', { name: 'General' }).getAttribute('aria-selected')).toBe('true')
+      expect((dialog.getByLabelText('Name') as HTMLInputElement).value).toBe('Plain')
+      expect(dialog.queryByRole('combobox', { name: /Access/ })).toBeNull()
     })
 
-    it('opens More for an agent whose settings aren’t', async () => {
-      expect(await opened('Careful', { runner: { ...run, access: 'edits' } })).toBe(true)
-      cleanup()
-      expect(await opened('Picky', { runner: run, repos: ['o/r'] })).toBe(true)
-      cleanup()
-      expect(await opened('Slow', { runner: { ...run, timeoutMinutes: 120 } })).toBe(true)
-      cleanup()
-      expect(await opened('Experimenting', { runner: { ...run, cli: true } })).toBe(true)
+    it('keeps each setting in its tab: repos under Work, access under Runner, what’s tried under Experiments', async () => {
+      const dialog = within(await opened('Careful', { runner: { ...run, access: 'edits', cli: true }, repos: ['o/r'] }))
+      fireEvent.click(dialog.getByRole('tab', { name: 'Work' }))
+      expect(dialog.getByRole('radiogroup', { name: 'Which repos it works in' })).toBeTruthy()
+      fireEvent.click(dialog.getByRole('tab', { name: 'Runner' }))
+      expect((dialog.getByRole('combobox', { name: /Access/ }) as HTMLSelectElement).value).toBe('edits')
+      fireEvent.click(dialog.getByRole('tab', { name: 'Experiments' }))
+      expect(dialog.getByRole('radio', { name: 'The binders command' }).getAttribute('aria-checked')).toBe('true')
     })
 
     it('works in all repos with one choice, its list emptied, as the hub reads it', async () => {
       await opened('Narrowed', { runner: run, repos: ['o/one', 'o/two'] })
       const saved = standInRoute('PATCH', `/api/agents/${agent.id}`, () => ({}))
       const dialog = screen.getByRole('dialog', { name: 'Edit Narrowed' })
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Work' }))
       const choice = within(dialog).getByRole('radiogroup', { name: 'Which repos it works in' })
       expect(within(choice).getByRole('radio', { name: 'Some' }).getAttribute('aria-checked')).toBe('true')
       fireEvent.click(within(choice).getByRole('radio', { name: /^All repos/ }))

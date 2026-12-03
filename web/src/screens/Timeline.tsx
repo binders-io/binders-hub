@@ -5,6 +5,7 @@ import { useStore } from '../data/store'
 import { useUI } from '../ui'
 import { href } from '../route'
 import { EmptyState, PageHeader } from '../kit'
+import { usePhone } from '../components/bits'
 
 // Every card on its way to production, as rows of stages over time: where each one is, how long each stage has taken,
 // and when it should be live. Built from what the hub keeps (shared/timeline.ts), live as the board is.
@@ -37,9 +38,10 @@ function kept<T extends string | number>(key: string, fallback: T): [T, (value: 
 const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 
 /** The time axis' ticks: about eight across, on round minutes. */
-function ticks(start: number, end: number) {
+/** The times along the axis: as many as fit, at most `most` of them, on a round step. */
+function ticks(start: number, end: number, most = 10) {
   const span = end - start
-  const step = [15, 30, 60, 120, 180, 360].map((m) => m * 60_000).find((s) => span / s <= 10) ?? 12 * 3600_000
+  const step = [15, 30, 60, 120, 180, 360, 720].map((m) => m * 60_000).find((s) => span / s <= most) ?? 24 * 3600_000
   const out: number[] = []
   for (let at = Math.ceil(start / step) * step; at < end; at += step) out.push(at)
   return out
@@ -47,6 +49,8 @@ function ticks(start: number, end: number) {
 
 export function Timeline() {
   const { state } = useStore()
+  // A phone's track is a fraction of a desk's: three times along it, kept clear of now's.
+  const phone = usePhone()
   const { binder } = useUI()
   const [now, setNow] = useState(() => Date.now())
   const [hours, setHours] = kept<number>('binders-timeline-hours', 12)
@@ -61,7 +65,8 @@ export function Timeline() {
 
   const timeline = useMemo(() => timelineOf(state, now, { binder, hours }), [state, now, binder, hours])
   const start = timeline.start
-  const end = Math.max(timeline.end, now + (hours * 3600_000) / 6)
+  // Room after now for what each row says comes next, so its words fit before the edge.
+  const end = Math.max(timeline.end, now + (hours * 3600_000) / 4)
   const at = (ms: number) => `${Math.min(100, Math.max(0, ((ms - start) / (end - start)) * 100))}%`
   const shown = timeline.lanes.flatMap((lane) => (lane.folded && !open.has(lane.id) ? [] : lane.rows))
   const pickedRow = shown.find((r) => r.card.id === picked) ?? timeline.lanes.flatMap((l) => l.rows).find((r) => r.card.id === picked)
@@ -91,23 +96,26 @@ export function Timeline() {
   return (
     <div className="page timeline">
       <PageHeader title="Timeline" lead="Every card on its way to production: where it is, how long each stage took, and when it should be live." />
-      <div className="tl-chips" role="list">
-        <div className={`tl-chip${timeline.chips.waitingOnYou ? ' tl-chip-you' : ''}`} role="listitem">
-          <strong>{timeline.chips.waitingOnYou}</strong> waiting on you
-        </div>
-        <div className="tl-chip" role="listitem">
-          <Globe size={14} aria-hidden="true" /> {timeline.chips.nextLive ? <>Next live in <strong>{lengthWords(timeline.chips.nextLive.at - now)}</strong> <span className="tl-muted">{timeline.chips.nextLive.title}</span></> : <span className="tl-muted">Nothing on its way out</span>}
-        </div>
-        <div className="tl-chip" role="listitem">
-          <strong>{timeline.chips.landedToday}</strong> landed today{timeline.chips.lastDeploy ? <span className="tl-muted"> · last deploy {clock(timeline.chips.lastDeploy)}</span> : null}
-        </div>
-        {wentTotal > 0 && (
-          <div className="tl-chip tl-went" role="listitem" title={went.map(([phase, ms]) => `${phaseWords[phase]}: ${lengthWords(ms)}`).join('\n')}>
-            <span className="tl-went-bar" aria-hidden="true">{went.map(([phase, ms]) => <i key={phase} className={`tl-${phase}`} style={{ width: `${(ms / wentTotal) * 100}%` }} />)}</span>
-            where the last day went
+      {/* The chips are a list; the zoom beside them is controls, not one of its items. */}
+      <div className="tl-bar">
+        <div className="tl-chips" role="list">
+          <div className={`tl-chip${timeline.chips.waitingOnYou ? ' tl-chip-you' : ''}`} role="listitem">
+            <strong>{timeline.chips.waitingOnYou}</strong> waiting on you
           </div>
-        )}
-        <div className="tl-zoom">
+          <div className="tl-chip" role="listitem">
+            <Globe size={14} aria-hidden="true" /> {timeline.chips.nextLive ? <>Next live in <strong>{lengthWords(timeline.chips.nextLive.at - now)}</strong> <span className="tl-muted">{timeline.chips.nextLive.title}</span></> : <span className="tl-muted">Nothing on its way out</span>}
+          </div>
+          <div className="tl-chip" role="listitem">
+            <strong>{timeline.chips.landedToday}</strong> landed today{timeline.chips.lastDeploy ? <span className="tl-muted"> · last deploy {clock(timeline.chips.lastDeploy)}</span> : null}
+          </div>
+          {wentTotal > 0 && (
+            <div className="tl-chip tl-went" role="listitem" title={went.map(([phase, ms]) => `${phaseWords[phase]}: ${lengthWords(ms)}`).join('\n')}>
+              <span className="tl-went-bar" aria-hidden="true">{went.map(([phase, ms]) => <i key={phase} className={`tl-${phase}`} style={{ width: `${(ms / wentTotal) * 100}%` }} />)}</span>
+              where the last day went
+            </div>
+          )}
+        </div>
+        <div className="tl-zoom" role="group" aria-label="Time shown">
           <button type="button" className="icon-button" aria-label="Show less time" title="Show less time (+)" onClick={() => setHours(zooms[Math.max(0, zooms.indexOf(hours) - 1)] ?? hours)}><Plus size={14} /></button>
           <span className="tl-muted">{hours}h</span>
           <button type="button" className="icon-button" aria-label="Show more time" title="Show more time (-)" onClick={() => setHours(zooms[Math.min(zooms.length - 1, zooms.indexOf(hours) + 1)] ?? hours)}><Minus size={14} /></button>
@@ -123,7 +131,7 @@ export function Timeline() {
             <div className="tl-side" />
             <div className="tl-track">
               {/* No tick right next to now: its label would sit under now's. */}
-              {ticks(start, end).filter((tick) => Math.abs(tick - now) > (end - start) * 0.06).map((tick) => <span key={tick} className="tl-tick" style={{ left: at(tick) }}>{clock(tick)}</span>)}
+              {ticks(start, end, phone ? 3 : 10).filter((tick) => Math.abs(tick - now) > (end - start) * (phone ? 0.22 : 0.06)).map((tick) => <span key={tick} className="tl-tick" style={{ left: at(tick) }}>{clock(tick)}</span>)}
               {timeline.deploys.map((d) => <span key={`${d.at}-${d.env}`} className="tl-deploy" style={{ left: at(d.at) }} title={`${d.version} on ${d.env} at ${clock(d.at)}`}><Globe size={11} aria-hidden="true" /></span>)}
               <span className="tl-now-label" style={{ left: at(now) }}>{clock(now)}</span>
             </div>
@@ -175,7 +183,8 @@ function RowView({ row, now, at, span, picked, onPick }: { row: Row; now: number
       <div className="tl-track">
         {rail.map((s, i) => <SegmentView key={i} segment={s} at={at} roomy={s.to - s.from >= span * 0.07} />)}
         {row.markers.map((m, i) => <MarkerView key={`m${i}`} marker={m} at={at} />)}
-        <span className="tl-steps" aria-hidden="true">{row.steps.map((step, i) => <i key={i} style={{ left: at(step) }} />)}</span>
+        {/* Only the steps under a bar: one before the first shown would float on its own. */}
+        <span className="tl-steps" aria-hidden="true">{row.steps.filter((step) => rail.some((s) => step >= s.from && step <= s.to)).map((step, i) => <i key={i} style={{ left: at(step) }} />)}</span>
         {row.next && <span className={`tl-next tl-next-${row.lane}`} style={{ left: at(last) }}>{row.next}</span>}
       </div>
     </div>

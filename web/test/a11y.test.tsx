@@ -39,7 +39,7 @@ afterEach(() => {
 })
 
 describe('axe', () => {
-  it.each(['#/home', '#/flow', '#/notes/n1', '#/changes', '#/delivery', '#/agents', '#/settings', '#/account', '#/brain', '#/work/c3'])('finds nothing on %s', async (hash) => {
+  it.each(['#/home', '#/flow', '#/notes/n1', '#/changes', '#/delivery', '#/timeline', '#/network', '#/agents', '#/settings', '#/account', '#/brain', '#/work/c3'])('finds nothing on %s', async (hash) => {
     await open(hash)
     expect(await violations()).toEqual([])
   })

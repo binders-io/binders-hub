@@ -75,3 +75,16 @@ describe('Approve and merge', () => {
     expect((screen.getByRole('button', { name: 'Approve 1 and merge' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
+
+describe('the order they merge in', () => {
+  it('lines the pull requests up in order, each saying in a word how it stands', async () => {
+    const pulls = [pr(1, { state: 'merged' }), pr(2), pr(3)]
+    const set = { ...setOf(pulls), state: 'merging' as const, waiting: [{ prId: pulls[1].id, why: 'web#2: GitHub didn’t merge it (fetch failed)' }, { prId: pulls[2].id, why: 'web#3: conflicts with what merged before it; settling it next' }] }
+    standInHub(() => hubState({ pulls, changeSets: [set] }))
+    mount(<UIContext.Provider value={ui}><ChangeSets id="set-3" /><Toast /></UIContext.Provider>)
+    const path = await screen.findByRole('list', { name: 'The order they merge in' })
+    const steps = [...path.querySelectorAll('li')].map((li) => li.textContent)
+    expect(steps).toEqual(['web#1Merged', '2web#2Didn’t merge', '3web#3Conflicts'])
+    expect(path.querySelectorAll('li')[1].getAttribute('title')).toBe('web#2: GitHub didn’t merge it (fetch failed)')
+  })
+})

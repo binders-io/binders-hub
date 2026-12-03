@@ -9,7 +9,7 @@
 .binder-menu button, .binder-menu a { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 8px; border-radius: var(--r-sm); text-align: left; color: var(--text); text-decoration: none; }
 .binder-menu button:hover, .binder-menu a:hover { background: var(--fill-2); }
 .binder-menu-head { padding: 8px 8px 4px; font: 600 var(--font-12)/var(--leading-12) var(--body); }
-.binder-initial { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--fill-3); font: 800 12px/1 var(--display); }
+.binder-initial { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--fill-3); font: 700 12px/1 var(--display); }
 .binder-menu-name { flex: 1; min-width: 0; display: grid; }
 .binder-menu-name b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .binder-menu-name em { font-style: normal; font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -7,7 +7,7 @@
 .gh-setup { display: flex; align-items: flex-start; gap: var(--space-16); }
 .gh-setup-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--r); background: var(--fill-2); color: var(--text); }
 .gh-setup-text { flex: 1; min-width: 0; display: grid; gap: var(--space-4); }
-.gh-setup-text h4 { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.gh-setup-text h4 { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .gh-setup-text p { margin: 0; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
 .gh-setup-text p b { color: var(--text); font-weight: 600; }
 .gh-setup-step { display: flex; align-items: center; gap: var(--space-12); font: 600 var(--font-12)/var(--leading-12) var(--body); }

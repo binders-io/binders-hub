@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { CircleAlert, CircleCheck } from 'lucide-react'
 import { isNetworkFailure, unreachable } from '../data/api'
 
 /** What a toast can carry besides its words: a button for what to do about it, and whether it's bad news. */
@@ -68,9 +69,10 @@ export function Toast() {
         {shown && (
           <motion.div
             className={`toast${shown.bad ? ' bad' : ''}`}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
+            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 520, damping: 34 }}
             onClick={clear}
             onPointerEnter={() => hold(true)}
             onPointerLeave={() => hold(false)}
@@ -78,7 +80,8 @@ export function Toast() {
             onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) hold(false) }}
             onKeyDown={(event) => { if (event.key === 'Escape') clear() }}
           >
-            {/* The regions above say it, so not again here. */}
+            {/* The regions above say it, so not again here. A mark first: done, or that it didn't work. */}
+            {shown.bad ? <CircleAlert size={16} className="toast-mark" aria-hidden="true" /> : <CircleCheck size={16} className="toast-mark" aria-hidden="true" />}
             <span aria-hidden="true">{shown.message}</span>
             {shown.action && (
               <button type="button" className="toast-action" onClick={(event) => { event.stopPropagation(); clear(); shown.action!.run() }}>{shown.action.label}</button>

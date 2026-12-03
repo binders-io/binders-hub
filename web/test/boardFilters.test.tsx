@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { agent, card, hubState, mount, standInHub, standInRoute } from './harness'
+import { agent, card, hubState, mount, standInHub } from './harness'
 import { Toast } from '../src/components/Toast'
 import type { Proposal } from '../src/data/model'
 import { Flow } from '../src/screens/Flow'
@@ -169,42 +169,14 @@ describe('why a card stopped, on the board', () => {
   })
 })
 
-describe('a new card', () => {
-  const made = card('card-9', 'ready', { title: 'Write the docs' })
-  const add = async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'New card' }))
-    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Write the docs' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Put on the board' }))
-  }
-
-  it('says which column it’s in, with a button that opens it', async () => {
+describe('a new piece of work', () => {
+  it('starts from a spec: the board has New spec, and no New card', async () => {
     standInHub(() => hubState({ cards: [] }))
-    const created = standInRoute('POST', '/api/cards', () => made)
-    window.location.hash = ''
-    await board()
-    await add()
-    await waitFor(() => expect(created).toHaveLength(1))
-    expect((await screen.findAllByText('On the board, in Ready.')).length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
-    expect(window.location.hash).toBe('#/work/card-9')
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  })
-
-  it('names the column the hub put it in', async () => {
-    standInHub(() => hubState({ cards: [] }))
-    standInRoute('POST', '/api/cards', () => ({ ...made, stage: 'proposed' }))
-    await board()
-    await add()
-    expect((await screen.findAllByText('On the board, in Proposed.')).length).toBeGreaterThan(0)
-  })
-
-  it('says what went wrong, and not that it worked, when the hub refuses', async () => {
-    standInHub(() => hubState({ cards: [] }))
-    standInRoute('POST', '/api/cards', () => new Response(JSON.stringify({ error: 'No binder b1.' }), { status: 404 }))
-    await board()
-    await add()
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('No binder b1.'))
-    expect(screen.queryByText(/On the board, in/)).toBeNull()
-    expect(screen.getByRole('dialog', { name: 'New card' })).toBeTruthy()
+    const newSpec = vi.fn()
+    await mount(<UIContext.Provider value={{ ...ui, newSpec }}><Flow /><Toast /></UIContext.Provider>)
+    expect(screen.queryByRole('button', { name: 'New card' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New spec' }))
+    expect(newSpec).toHaveBeenCalled()
   })
 })
+

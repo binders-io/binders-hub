@@ -91,12 +91,16 @@ function FileDiff({ file, boxed }: { file: Files[number]; boxed: boolean }) {
     <div className={boxed ? 'pull file-card' : 'file'}>
       <FileHead file={file} />
       <div className="diff mono">
-        {lines.map((line, i) => (
-          <div key={i} className={`d-line ${line.kind === '+' ? 'add' : line.kind === '-' ? 'del' : line.kind === '@' ? 'hunk' : ''}`}>
-            <span className="d-sign">{line.kind === '@' ? '' : line.kind}</span>
-            <span className="d-text">{line.text || ' '}</span>
-          </div>
-        ))}
+        {lines.map((line, i) => {
+          // A hunk's header with nothing after its numbers says nothing at the top of a file, and only "lines skipped" between hunks.
+          if (line.kind === '@' && !line.text.trim()) return i === 0 ? null : <div key={i} className="d-line hunk gap" aria-label="Lines skipped"><span className="d-sign" /><span className="d-text">⋯</span></div>
+          return (
+            <div key={i} className={`d-line ${line.kind === '+' ? 'add' : line.kind === '-' ? 'del' : line.kind === '@' ? 'hunk' : ''}`}>
+              <span className="d-sign">{line.kind === '@' ? '' : line.kind}</span>
+              <span className="d-text">{line.text || ' '}</span>
+            </div>
+          )
+        })}
       </div>
       {lines.length < file.lines.length && (
         <button type="button" className="file-more" onClick={() => setAll(true)}>Show the other {file.lines.length - lines.length} lines</button>

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { motion } from 'motion/react'
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, CornerUpLeft, FilePen, FileSearch, FileText, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Globe, Link2, ListChecks, MessageCircleQuestion, OctagonAlert, Quote, ShieldQuestionMark, Rocket, Send, ShieldCheck, Sparkles, Square, SquareDashed, SquareTerminal, Trash2, Workflow } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, CornerUpLeft, FilePen, FileSearch, FileText, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Globe, Link2, ListChecks, MessageCircleQuestion, OctagonAlert, Quote, ShieldQuestionMark, Rocket, Send, ShieldCheck, Sparkles, Square, SquareDashed, SquareTerminal, Trash2, Workflow } from 'lucide-react'
 import { stages, type Card, type Environment, type HubState, type PullRequest } from '../data/model'
 import { nameFor, useCardHistory, useCardWhole, useHub, useStore } from '../data/store'
-import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, ago, askedWords, checksSummary, foldRepeats, leaveCard, onTouch, stageTone, stoppedBlock, stoppedWords, usePhone } from '../components/bits'
+import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, afterName, ago, askedWords, checksSummary, foldRepeats, leaveCard, onTouch, stageTone, stoppedBlock, stoppedWords, usePhone } from '../components/bits'
 import { PullDiffs } from '../components/Diffs'
 import { Terminal } from '../components/Terminal'
 import { DebriefButton, DebriefView } from '../components/Debrief'
@@ -15,7 +15,6 @@ import { ConfirmButton } from '../components/ConfirmButton'
 import { copyCardLink, moveAsk, movesOf, stopHolding } from '../components/CardMenu'
 import { EditableText } from '../components/EditableText'
 import { CardLoading } from '../components/CardLoading'
-import { OpenInTerminals } from '../components/OpenInTerminals'
 import { briefOf, doneWhenOf } from '../data/cardDetail'
 import { go, href } from '../route'
 import { useUI } from '../ui'
@@ -88,6 +87,15 @@ const sizeNames: Record<Card['size'], string> = { S: 'Small', M: 'Medium', L: 'L
 const stageStatus: Record<Card['stage'], Tone> = { proposed: 'waiting', ready: 'off', working: 'running', blocked: 'bad', review: 'review', live: 'ok' }
 const pullWords: Record<PullRequest['state'], string> = { open: 'Open', approved: 'Approved', queued: 'In the merge queue', merged: 'Merged', closed: 'Closed' }
 
+type StreamEntry = { kind: 'message'; a: Card['activity'][number] } | { kind: 'steps'; steps: Card['activity'][number][] }
+
+/** How long a run of steps took, in words, when it took long enough to say: " for 3m". */
+function workedFor(from: string, to: string) {
+  const seconds = Math.round((Date.parse(to) - Date.parse(from)) / 1000)
+  if (!(seconds >= 1)) return ''
+  return seconds < 60 ? ` for ${seconds}s` : seconds < 3600 ? ` for ${Math.round(seconds / 60)}m` : ` for ${Math.floor(seconds / 3600)}h ${Math.round((seconds % 3600) / 60)}m`
+}
+
 export function Work({ id }: { id: string }) {
   const store = useStore()
   const { state } = store
@@ -105,17 +113,11 @@ export function Work({ id }: { id: string }) {
     if (card && inBinder !== 'all' && card.binderId !== inBinder) setBinder(card.binderId)
   }, [card, inBinder, setBinder])
   const [showSession, setShowSession] = useState(true)
-  // What it did: a box of its own that scrolls, opening at the latest step and following new ones while you're there.
-  const stepsBox = useRef<HTMLOListElement>(null)
+  // What it did: the latest steps, the earlier ones folded above them until asked for, so the page scrolls as one and
+  // nothing scrolls inside it. A step that arrives while you're here comes in with a little motion.
   const seenSteps = useRef(0)
   const stepCount = activity.filter((x) => x.kind === 'step').length
-  useEffect(() => {
-    const box = stepsBox.current
-    if (!box) return
-    const atEnd = seenSteps.current === 0 || box.scrollHeight - box.scrollTop - box.clientHeight < 80
-    if (atEnd) box.scrollTop = box.scrollHeight
-    seenSteps.current = stepCount
-  }, [stepCount])
+  useEffect(() => { seenSteps.current = stepCount }, [stepCount])
   const [reply, setReply] = useState('')
   // While the hub has the words, so a second press can't send them twice.
   const [sending, setSending] = useState(false)
@@ -156,9 +158,6 @@ export function Work({ id }: { id: string }) {
       {pull ? <RepoTag repo={pull.repo} title={`Its pull request is in ${pull.repo}`} /> : !card.issue && binder?.repo && <RepoTag repo={binder.repo} />}
       <span className="size-tag" title={`Size: ${sizeNames[card.size].toLowerCase()}`}>{sizeNames[card.size]}</span>
       {card.base && <span className="mono" title="Its work starts from this branch, and its pull request goes to it, where a repo has it">→ {card.base}</span>}
-      {card.agentId && (state.terminals?.[card.agentId]?.sessions ?? []).filter((s) => s.card === card.id).map((s) => (
-        <a key={s.sid} href={href({ screen: 'terminal', id: card.agentId!, sid: s.sid })} title={s.dir}>{s.run ? 'Watch or take over its terminal' : `Its terminal: ${s.name ?? s.tool}`}</a>
-      ))}
       {parts.length > 0 && <button type="button" className="text-button" onClick={() => document.getElementById('parts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{parts.length} part{parts.length === 1 ? '' : 's'}{card.sharedTree ? ', in one shared tree' : ''}</button>}
       {parent && <span>Part of <a href={href({ screen: 'work', id: parent.id })}>{parent.title}</a>{parent.sharedTree ? ', in its shared tree' : ''}</span>}
     </div>
@@ -212,6 +211,16 @@ export function Work({ id }: { id: string }) {
   const asking = !!card.needsYou && !(stoppedHere && card.stopped)
   const openQuestion = asking && lastQuestion >= 0 ? conversation[lastQuestion] : undefined
   const earlier = conversation.filter((_, index) => !(openQuestion && index === lastQuestion))
+  // The session, in the order it happened: what was said on the card, what the agent said as it went, and its work
+  // between, each run of steps one group.
+  const stream: StreamEntry[] = []
+  for (const a of [...earlier, ...activity.filter((x) => x.kind === 'said'), ...tasks].sort((x, y) => x.at.localeCompare(y.at))) {
+    const last = stream.at(-1)
+    if (a.kind !== 'step') stream.push({ kind: 'message', a })
+    else if (last?.kind === 'steps') last.steps.push(a)
+    else stream.push({ kind: 'steps', steps: [a] })
+  }
+  const agentIds = new Set(state.agents.map((x) => x.id))
   // The one box for words to the card: with what it asks when it asks, under the conversation otherwise.
   const boxUp = !!card.needsYou
   const plan = card.plan ?? []
@@ -298,6 +307,14 @@ export function Work({ id }: { id: string }) {
         })}
       </ol>
 
+      <JumpBar items={[
+        ...(parts.length ? [{ id: 'parts', label: 'Parts', count: `${parts.length}` }] : []),
+        { id: 'card-conversation', label: 'Session', count: stream.length ? `${earlier.length + tasks.length}` : undefined },
+        ...(plan.length ? [{ id: 'card-plan', label: 'Plan', count: `${plan.filter((p) => p.done).length}/${plan.length}` }] : []),
+        ...(lines.length ? [{ id: 'card-session', label: 'Log' }] : []),
+        ...(pull && pull.files.length ? [{ id: 'card-changes', label: 'Changes', count: `${pull.files.length} ${pull.files.length === 1 ? 'file' : 'files'}` }] : []),
+      ]} />
+
       <div className="work-body">
         <div className="work-main">
           {card.stopped && (
@@ -348,13 +365,11 @@ export function Work({ id }: { id: string }) {
           {parts.length > 0 && (
             <section className="work-section parts-section" id="parts" aria-label="Its parts">
               <h2>Parts <span className="num faint">{parts.filter((p) => p.stage === 'review' || p.stage === 'live').length} of {parts.length} done</span></h2>
-              <OpenInTerminals cardId={card.id} />
               {card.sharedTree && <p className="faint small">They work at the same time in one shared tree of files, and ship together as one pull request per repo.</p>}
               <ol className="work-parts">
                 {parts.map((p) => {
                   const who = state.agents.find((a) => a.id === (p.agentId ?? meantForNow(state, p)))
                   const asks = asksOf(p)
-                  const terms = p.agentId ? (state.terminals?.[p.agentId]?.sessions ?? []).filter((t) => t.card === p.id) : []
                   return (
                     <li key={p.id} className={`work-part ${p.stage}`}>
                       <a className="work-part-title" href={href({ screen: 'work', id: p.id })}><i className={`dot ${stageTone[p.stage]}`} aria-hidden="true" />{p.title}</a>
@@ -366,7 +381,6 @@ export function Work({ id }: { id: string }) {
                           {!asks && p.progress !== undefined && <Progress value={p.progress} />}
                         </p>
                       )}
-                      {terms.map((t) => <a key={t.sid} className="work-part-term" href={href({ screen: 'terminal', id: p.agentId!, sid: t.sid })}>{t.run ? 'Watch or take over its terminal' : `Its terminal: ${t.name ?? t.tool}`}</a>)}
                       {/* A shared tree's part not being worked: worked again from the start, or dropped, its changes taken out of the tree. */}
                       {may && card.sharedTree && card.stage !== 'review' && card.stage !== 'live' && !((p.stage === 'working' || p.stage === 'blocked') && p.agentId) && (
                         <span className="work-part-actions">
@@ -393,35 +407,79 @@ export function Work({ id }: { id: string }) {
 
           {historyFailed && <p className="faint small work-history" role="status">The older part of what it did didn’t load. <button type="button" className="text-button" onClick={loadHistory}>Try again</button></p>}
 
-          {(earlier.length > 0 || (may && !boxUp)) && (
-            <section className="work-section conversation-section">
-              <h2>Conversation <span className="num faint">{earlier.length}</span></h2>
-              {earlier.length > 0 && (
-                <ol className="conversation">
-                  {earlier.map((a, index) => {
-                    // The open question when it's here and not at the top: a card stopped twice, whose top says why.
-                    const open = !openQuestion && conversation.indexOf(a) === lastQuestion
+          <section className="work-section session-section" id="card-conversation">
+            <h2>
+              Session <span className="num faint">{stream.filter((e) => e.kind === 'message').length} messages · {tasks.length} steps · {edits.length} edits · {runs.length} commands</span>
+              {working && <span className="session-live"><i aria-hidden="true" /> Live</span>}
+            </h2>
+            {stream.length > 0 || working ? (
+              <ol className="conversation session-stream">
+                {stream.map((entry, index) => {
+                  if (entry.kind === 'steps') {
+                    const first = entry.steps[0]
+                    const last = entry.steps.at(-1)!
+                    const made = entry.steps.filter((t) => /Edit|Write|Update/.test(t.tool ?? '')).length
+                    const ran = entry.steps.filter((t) => t.tool === 'Bash').length
+                    const latest = stream.slice(index + 1).every((e) => e.kind !== 'steps')
                     return (
-                      <li key={index} className={`${a.kind}${open ? ' open' : ''}`}>
-                        <Who id={a.by} size={24} />
-                        <div>
-                          <div className="conversation-head">
-                            <b>{nameFor(state, a.by)}</b>{a.to && <span className="faint"> to {nameFor(state, a.to)}</span>} <time>{ago(a.at)}</time>
-                            {open && <span className="asks-tag"><MessageCircleQuestion size={11} aria-hidden="true" /> {stoppedHere ? 'Stopped twice' : 'Asks you'}</span>}
-                          </div>
-                          <p>{a.text}</p>
-                        </div>
+                      <li key={`steps-${first.at}`} className="stream-steps">
+                        <details open={latest}>
+                          <summary>
+                            <ChevronRight size={13} aria-hidden="true" className="stream-chevron" />
+                            <span>Worked{workedFor(first.at, last.at)} · {entry.steps.length} {entry.steps.length === 1 ? 'step' : 'steps'}{made ? ` · ${made} ${made === 1 ? 'edit' : 'edits'}` : ''}{ran ? ` · ${ran} ${ran === 1 ? 'command' : 'commands'}` : ''}</span>
+                            <time>{ago(last.at)}</time>
+                          </summary>
+                          <ol className="tasks">
+                            {entry.steps.map((task) => {
+                              const Icon = taskIcon[task.tool ?? ''] ?? SquareTerminal
+                              const fresh = tasks.indexOf(task) >= seenSteps.current
+                              return (
+                                <motion.li key={`${task.at}-${task.text}`} initial={fresh ? { opacity: 0, y: 4 } : false} animate={{ opacity: 1, y: 0 }}>
+                                  <span className={`task-icon ${(task.tool ?? '').toLowerCase()}`} aria-hidden="true"><Icon size={13} /></span>
+                                  <span className="task-text"><b>{taskVerb[task.tool ?? ''] ?? task.tool ?? 'Did'}</b> <code>{task.text}</code></span>
+                                  {task.result && <span className={`task-result${/✓|passed|SUCCEEDED/.test(task.result) ? ' ok' : ''}`}>{task.result}</span>}
+                                </motion.li>
+                              )
+                            })}
+                          </ol>
+                        </details>
                       </li>
                     )
-                  })}
-                </ol>
-              )}
-              {!boxUp && replyBox}
-            </section>
-          )}
+                  }
+                  const a = entry.a
+                  // The open question when it's here and not at the top: a card stopped twice, whose top says why.
+                  const open = a.kind === 'question' && lastQuestion >= 0 && !openQuestion && conversation.indexOf(a) === lastQuestion
+                  const person = !agentIds.has(a.by)
+                  return (
+                    <li key={`${a.kind}-${a.at}-${index}`} className={`${a.kind}${open ? ' open' : ''}${person ? ' from-person' : ' from-agent'}`}>
+                      <Who id={a.by} size={24} />
+                      <div>
+                        <div className="conversation-head">
+                          <b>{nameFor(state, a.by)}</b>{a.to && <span className="faint"> to {nameFor(state, a.to)}</span>} <time>{ago(a.at)}</time>
+                          {open && <span className="asks-tag"><MessageCircleQuestion size={11} aria-hidden="true" /> {stoppedHere ? 'Stopped twice' : 'Asks you'}</span>}
+                        </div>
+                        <p>{a.text}</p>
+                      </div>
+                    </li>
+                  )
+                })}
+                {working && (
+                  <li className="stream-now" aria-live="polite">
+                    <span className="stream-now-dot" aria-hidden="true" />
+                    <span>{card.doing ?? 'Working'}</span>
+                    {typeof card.progress === 'number' && <span className="num faint">{Math.round(card.progress * 100)}%</span>}
+                  </li>
+                )}
+              </ol>
+            ) : (
+              <p className="empty-line">{agent ? 'Nothing reported yet.' : 'No agent has taken it yet. The first one free that can do it will.'}</p>
+            )}
+            {!boxUp && replyBox}
+            {(card.minutes !== undefined || card.cost !== undefined) && <p className="run-stats num">{working ? 'Running for' : 'Took'} {card.minutes ?? '?'} min{card.tokens ? ` · ${card.tokens.toLocaleString()} tokens` : ''}{card.cost !== undefined ? ` · ≈ $${card.cost.toFixed(2)} at API prices` : ''}</p>}
+          </section>
 
           {plan.length > 0 && (
-            <section className="work-section">
+            <section className="work-section" id="card-plan">
               <h2>Plan <span className="num faint">{plan.filter((p) => p.done).length} of {plan.length}</span></h2>
               <ul className="plan">
                 {plan.map((step) => (
@@ -431,32 +489,11 @@ export function Work({ id }: { id: string }) {
             </section>
           )}
 
-          <section className="work-section">
-            <h2>What it did <span className="num faint">{tasks.length} steps · {edits.length} edits · {runs.length} commands</span></h2>
-            {tasks.length ? (
-              <ol className="tasks" ref={stepsBox}>
-                {tasks.map((task, index) => {
-                  const Icon = taskIcon[task.tool ?? ''] ?? SquareTerminal
-                  return (
-                    <motion.li key={index} initial={index >= seenSteps.current ? { opacity: 0, y: 4 } : false} animate={{ opacity: 1, y: 0 }}>
-                      <span className={`task-icon ${(task.tool ?? '').toLowerCase()}`} aria-hidden="true"><Icon size={13} /></span>
-                      <span className="task-text"><b>{taskVerb[task.tool ?? ''] ?? task.tool ?? 'Did'}</b> <code>{task.text}</code></span>
-                      {task.result && <span className={`task-result${/✓|passed|SUCCEEDED/.test(task.result) ? ' ok' : ''}`}>{task.result}</span>}
-                    </motion.li>
-                  )
-                })}
-              </ol>
-            ) : (
-              <p className="empty-line">{agent ? 'Nothing reported yet.' : 'No agent has taken it yet. The first one free that can do it will.'}</p>
-            )}
-            {(card.minutes !== undefined || card.cost !== undefined) && <p className="run-stats num">{working ? 'Running for' : 'Took'} {card.minutes ?? '?'} min{card.tokens ? ` · ${card.tokens.toLocaleString()} tokens` : ''}{card.cost !== undefined ? ` · ≈ $${card.cost.toFixed(2)} at API prices` : ''}</p>}
-          </section>
-
           {lines.length > 0 && (
-            <section className="work-section">
+            <section className="work-section" id="card-session">
               <h2>
                 <button type="button" className="section-toggle" onClick={() => setShowSession(!showSession)} aria-expanded={showSession}>
-                  Session <ChevronDown size={16} aria-hidden="true" style={{ transform: showSession ? 'none' : 'rotate(-90deg)' }} />
+                  Log <ChevronDown size={16} aria-hidden="true" style={{ transform: showSession ? 'none' : 'rotate(-90deg)' }} />
                 </button>
               </h2>
               {showSession && <Terminal lines={lines} working={working} doing={card.doing} />}
@@ -464,7 +501,7 @@ export function Work({ id }: { id: string }) {
           )}
 
           {pull && pull.files.length > 0 && (
-            <section className="work-section">
+            <section className="work-section" id="card-changes">
               <h2>
                 <button type="button" className="section-toggle" onClick={() => setShowChanges(!changesOpen)} aria-expanded={changesOpen}>
                   Changes <span className="num faint"><span className="plus">+{pull.files.reduce((n, f) => n + f.added, 0)}</span> <span className="minus">−{pull.files.reduce((n, f) => n + f.removed, 0)}</span></span> <ChevronDown size={16} aria-hidden="true" style={{ transform: changesOpen ? 'none' : 'rotate(-90deg)' }} />
@@ -599,7 +636,7 @@ export function Work({ id }: { id: string }) {
             <ol className="activity">
               {shownTimeline.map((event, index) => {
                 const Icon = event.kind === 'pr' ? GitPullRequest : event.kind === 'merged' ? GitMerge : event.kind === 'deployed' ? Rocket : event.kind === 'claimed' ? Workflow : event.kind === 'completed' ? Check : event.kind === 'created' ? Sparkles : event.kind === 'question' ? MessageCircleQuestion : GitCommitHorizontal
-                return <li key={index}><Icon size={12} aria-hidden="true" /> <span><b>{nameFor(state, event.by)}</b> {event.text}{event.times > 1 && <em className="times"> ×{event.times}</em>}</span><time>{ago(event.at)}</time></li>
+                return <li key={index}><Icon size={12} aria-hidden="true" /> <span><b>{nameFor(state, event.by)}</b> {afterName(nameFor(state, event.by), event.text)}{event.times > 1 && <em className="times"> ×{event.times}</em>}</span><time>{ago(event.at)}</time></li>
               })}
             </ol>
             {timeline.length > shownTimeline.length && <button className="text-button" onClick={() => setAllActivity(true)}>Show all {timeline.length}</button>}
@@ -607,5 +644,51 @@ export function Work({ id }: { id: string }) {
         </aside>
       </div>
     </div>
+  )
+}
+
+/**
+ * The card's sections in a bar that stays at the top of the page as it scrolls, as a workspace's tabs do: each one press
+ * away, and the one you're reading marked. They're buttons, not links, as a link's #address would be a route here.
+ */
+function JumpBar({ items }: { items: { id: string; label: string; count?: string }[] }) {
+  const [on, setOn] = useState(items[0]?.id)
+  // The section just pressed stays marked while the page scrolls to it, and after, when it's too near the end to reach the top.
+  const pressed = useRef(0)
+  const ids = items.map((i) => i.id).join(' ')
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const seen = new Map<string, boolean>()
+    const watched = ids.split(' ')
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) seen.set(entry.target.id, entry.isIntersecting)
+      if (Date.now() - pressed.current < 1200) return
+      const first = watched.find((id) => seen.get(id))
+      if (first) setOn(first)
+    }, { rootMargin: '-96px 0px -50% 0px' })
+    for (const id of watched) {
+      const element = document.getElementById(id)
+      if (element) observer.observe(element)
+    }
+    return () => observer.disconnect()
+  }, [ids])
+  if (items.length < 2) return null
+  return (
+    <nav className="work-jump" aria-label="On this card">
+      {items.map((item) => (
+        <button key={item.id} type="button" aria-current={on === item.id ? 'location' : undefined} onClick={() => {
+          setOn(item.id)
+          pressed.current = Date.now()
+          // The page's own scroller only: scrollIntoView would move the app's frame around it too.
+          const section = document.getElementById(item.id)
+          const scroller = section?.closest('.work')
+          if (!section || !scroller) return
+          const top = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 64
+          scroller.scrollTo({ top, behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+        }}>
+          {item.label}{item.count && <span className="num">{item.count}</span>}
+        </button>
+      ))}
+    </nav>
   )
 }

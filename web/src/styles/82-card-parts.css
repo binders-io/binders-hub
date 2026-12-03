@@ -23,7 +23,6 @@
 .work-part-who { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--font-13); color: var(--text-2); }
 .work-part-now { grid-column: 1 / -1; margin: 0; display: grid; gap: var(--space-4); font-size: var(--font-13); color: var(--text-2); }
 .work-part-now.asks { color: var(--amber); }
-.work-part-term { grid-column: 1 / -1; font-size: var(--font-13); }
 
 /* Meant for an MCP client by name, in the agent picker: a name to type, and give. */
 .agent-menu-name { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-4) var(--space-8); }

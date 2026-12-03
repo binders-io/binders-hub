@@ -57,9 +57,7 @@
 @import './styles/55-github-personal.css';
 @import './styles/56-github.css';
 @import './styles/57-notes-save-all.css';
-@import './styles/58-agents-terminal.css';
 @import './styles/59-update-failed.css';
-@import './styles/60-agents-terminal-rename.css';
 @import './styles/61-side-agents.css';
 @import './styles/62-card-reasoning.css';
 @import './styles/63-shell-pills.css';
@@ -82,7 +80,6 @@
 @import './styles/80-brain-drafts.css';
 @import './styles/81-agents-model.css';
 @import './styles/82-card-parts.css';
-@import './styles/83-terminals.css';
 @import './styles/90-kit.css';
 @import './styles/91-agents-last.css';
 @import './styles/92-github-last.css';
@@ -92,3 +89,11 @@
 @import './styles/96-timeline.css';
 @import './styles/97-cloud.css';
 @import './styles/98-inference.css';
+@import './styles/99-shell-v2.css';
+@import './styles/99-network.css';
+@import './styles/99-fixes.css';
+@import './styles/99-design.css';
+@import './styles/99-board.css';
+@import './styles/99-delivery.css';
+@import './styles/99-mission.css';
+@import './styles/99-session.css';

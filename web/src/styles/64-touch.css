@@ -2,8 +2,8 @@
 @media (hover: none) {
   button, select, summary, textarea, input:not([type='checkbox'], [type='radio'], [type='range']),
   a.button, .text-button, .nav a, .settings-nav a, .settings-back, .tree-row, .side-agent-items a, .side-agents .side-agent, .agent-doing a, .check, .switch { min-height: 44px; }
-  button, .presence a.me, .side-terminal { min-width: 44px; }
-  .presence a.me, .side-terminal { min-height: 44px; }
+  button, .presence a.me { min-width: 44px; }
+  .presence a.me { min-height: 44px; }
   .note-delete { justify-content: center; }
   .text-button { display: inline-flex; align-items: center; }
   .agent-doing a { align-content: center; }

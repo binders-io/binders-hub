@@ -68,7 +68,7 @@ export function KitPage() {
           </div>
         </Section>
 
-        <Section title="Type" lead="Nunito for titles, Nunito Sans for text. 12, 13, 14 for text; 16, 20, 26 for titles.">
+        <Section title="Type" lead="The platform’s own interface type: SF Pro on a Mac, Segoe UI on Windows, Inter where it’s installed. 12, 13, 14 for text; 16, 20, 26 for titles.">
           <div className="kit-type">
             <p className="page-title">Page title, 26</p>
             <p style={{ font: '800 var(--font-20)/var(--leading-20) var(--display)', margin: 0 }}>Dialog title, 20</p>

@@ -1,0 +1,303 @@
+/* ---------- The look, refined ----------
+   The page as a panel inset in a grey frame, as an app window's content is; one icon weight; type set for the system
+   face; and colour kept for state, so what's coloured means something. */
+
+/* The frame and the panel. The sidebar sits on the frame; the screen is a rounded panel in it, held by a hairline. */
+.app { background: var(--bg-raised); }
+.sidebar { background: var(--bg-raised); border-right: 0; }
+.main { margin: 8px 8px 8px 0; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); overflow: hidden; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 16px -8px rgba(0, 0, 0, 0.06); }
+.app.popout .main, body.focus-mode .main { margin: 0; border-radius: 0; border: 0; box-shadow: none; }
+@media (max-width: 900px) { .main { margin: 0; border-radius: 0; border: 0; box-shadow: none; } }
+.topbar { height: 52px; }
+
+/* Icons: one weight, finer than the default, as the type around them is. Ticks and arrows that have to read at a few
+   pixels keep a heavier stroke. */
+svg.lucide { stroke-width: 1.75; }
+.plan-box svg.lucide, .sdlc-dot svg.lucide, .ask-send svg.lucide, .check svg.lucide, .new-card-button svg.lucide, .card-dot svg.lucide { stroke-width: 2.25; }
+
+/* Type: the system face is set tighter at display sizes, and a touch looser in small labels. */
+h1, h2, h3, .page-title, .topbar-title { letter-spacing: -0.018em; }
+.page-title { font-weight: 700; }
+.nav a { font-weight: 500; }
+.nav a.on { font-weight: 600; }
+.nav-label { font-weight: 600; letter-spacing: 0.04em; font-size: 11px; }
+.kbd { font-family: var(--body); font-weight: 500; }
+
+/* The sidebar's screens: the one you're on is a white chip in light, as a selected segment is, not a grey wash. */
+.nav a.on { background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.04); }
+.nav a:hover:not(.on) { background: var(--fill-2); }
+.search-button { background: var(--surface); border-color: var(--line); box-shadow: var(--control-shadow); }
+
+/* Home's counts: quiet tiles with the number in its state's colour, not a wash and a coloured rule. */
+.stat { background: var(--tile); }
+.stat::before { display: none; }
+.stat-icon { background: color-mix(in srgb, var(--tone) 10%, transparent); }
+.stat:not(:disabled):hover { border-color: var(--line-strong); }
+.stat b { font-weight: 700; letter-spacing: -0.03em; }
+
+
+/* Settings' own list of sections: the same weights as the sidebar's. */
+.settings-nav a { font-weight: 500; }
+.settings-nav a.on { font-weight: 600; }
+
+/* What waits on you: white rows held by a hairline, as cards are, not grey fills. */
+ul.waiting li > button { background: var(--surface); border-color: var(--line); box-shadow: 0 1px 1px rgba(0, 0, 0, 0.02); }
+ul.waiting li > button:hover { border-color: var(--line-strong); }
+
+/* New spec: a quiet row in the sidebar, as its screens are, with its + in a small outlined square. Always there, never
+   shouting over the rest. */
+.new-card-button { height: 32px; padding: 0 6px 0 7px; background: transparent; color: var(--text-2); font-weight: 500; box-shadow: none; }
+.new-card-button:hover { background: var(--fill-2); color: var(--text); }
+.new-card-button > svg.lucide { box-sizing: content-box; width: 12px; height: 12px; padding: 2px; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); stroke-width: 2.25; }
+.new-card-button .kbd { background: var(--fill-1); border-color: var(--line); color: var(--faint); opacity: 1; }
+.sidebar.rail .new-card-button { background: transparent; }
+
+/* Fewer colours. The sidebar's counts are quiet numbers: what waits on you is said once, on Home and in the tab's
+   title, not in amber down the whole sidebar. */
+.count-flow, .count-notes, .count-changes, .count-delivery { background: var(--fill-2); color: var(--text-2); }
+
+/* In light, agents are drawn in ink on white, their tool's mark and no brand colour, so a page of agents isn't a page of
+   orange. Dark keeps their colours, where they sit quietly on black. */
+:root[data-theme="light"] .avatar.agent { background: var(--surface) !important; color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+:root[data-theme="light"] .avatar.agent i { background: var(--text); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .avatar.agent { background: var(--surface) !important; color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  :root:not([data-theme="dark"]) .avatar.agent i { background: var(--text); }
+}
+:root[data-theme="light"] .avatar.agent .avatar-mark { color: var(--text); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .avatar.agent .avatar-mark { color: var(--text); } }
+
+/* A note's words take the room they're given: a comfortable column with the list and the side open, wider with either
+   closed, and the whole pane, less a margin, with both closed or full screen. */
+@media (min-width: 901px) {
+  .note > * { max-width: 860px; }
+  .notes.tree-hidden .note > *, .notes.side-hidden .note > * { max-width: 1040px; }
+  .notes.tree-hidden.side-hidden .note > :not(.note-meta, .note-path), .notes.focus-note .note > :not(.note-meta, .note-path), .app.popout .note > :not(.note-meta, .note-path) { max-width: none; width: calc(100% - 2 * clamp(var(--space-24), 5%, var(--space-48))); }
+  .note > .note-meta, .note > .note-path { max-width: none; }
+}
+
+/* Notes selected together: each row marked in the accent, and a bar over the tree with what can be done to them all. */
+.tree-row.note-row.selected { background: var(--accent-wash); box-shadow: inset 2px 0 0 var(--accent); }
+.tree-row.note-row.selected.on { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.tree-selection { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: 0 var(--space-8) var(--space-8); padding: 6px 6px 8px 10px; border-radius: var(--r); background: var(--surface); box-shadow: 0 0 0 1px var(--accent-line), 0 4px 14px -8px var(--shadow-color); }
+.tree-selection-count { flex: 1; min-width: 0; font-size: var(--font-12); color: var(--muted); white-space: nowrap; }
+.tree-selection-count b { color: var(--text); font-weight: 600; }
+.tree-selection-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tree-selection .button { height: 28px; padding: 0 8px; gap: 4px; justify-content: center; }
+.tree-selection .icon-button { width: 26px; height: 26px; }
+.tree-selection { position: sticky; top: var(--space-8); z-index: 3; }
+
+/* An agent's settings, edited: tabs along the top, each panel the same height so the dialog doesn't jump between them. */
+.agent-tabs { position: sticky; top: calc(-1 * var(--space-16)); z-index: 2; display: flex; gap: 2px; margin: calc(-1 * var(--space-8)) 0 var(--space-16); border-bottom: 1px solid var(--line); background: var(--pop-solid); }
+.agent-tabs button { position: relative; height: 38px; padding: 0 12px; color: var(--muted); font: 500 var(--font-13)/1 var(--body); transition: color var(--dur-fast); }
+.agent-tabs button:hover { color: var(--text); }
+.agent-tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; }
+.agent-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--text); }
+.agent-form .agent-panel { display: grid; gap: var(--space-16); align-content: start; }
+.agent-form .agent-panel[role="tabpanel"] { min-height: 420px; }
+.agent-form .tool-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.agent-form .agent-panel[role="tabpanel"] > .runner-fields:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* ---------- Sign in: the way in beside what Binders is ---------- */
+.sign-in { padding: 0; grid-template-rows: none; grid-template-columns: minmax(0, 1fr); justify-items: stretch; background: var(--bg); }
+.sign-in-side { display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; min-height: 100%; padding: var(--space-24) var(--space-24) calc(var(--space-16) + env(safe-area-inset-bottom, 0px)); }
+.sign-in-card { width: min(380px, 100%); padding: var(--space-32) var(--space-32) var(--space-24); border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 24px 60px -30px var(--shadow-color); gap: var(--space-16); }
+.sign-in-card h1 { font-size: var(--font-20); line-height: var(--leading-20); }
+.sign-in-hero { display: none; }
+@media (min-width: 960px) {
+  .sign-in { grid-template-columns: minmax(0, 1.1fr) minmax(440px, 1fr); }
+  .sign-in-hero { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-24); min-height: 100%; padding: var(--space-32) var(--space-48) var(--space-48); overflow: hidden; color: #f4f5f8;
+    background: radial-gradient(ellipse at 70% 40%, rgba(94, 106, 210, 0.38), transparent 58%), radial-gradient(ellipse at 10% 100%, rgba(94, 106, 210, 0.18), transparent 50%), #0d0e13; }
+  .sign-in-hero::after { content: ""; position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px); background-size: 22px 22px; }
+}
+.sign-in-hero-brand { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; font: 600 var(--font-14)/1 var(--body); }
+.sign-in-hero-brand .logo { filter: none; }
+.sign-in-orbit { position: relative; z-index: 1; align-self: center; justify-self: center; width: min(340px, 60%, 46vh); height: auto; }
+.sign-in-orbit .ring { fill: none; stroke: rgba(255, 255, 255, 0.14); stroke-dasharray: 2 6; }
+.sign-in-orbit circle:not(.ring) { fill: #c7cbff; }
+.sign-in-orbit .spin.slow circle { fill: rgba(255, 255, 255, 0.55); }
+.sign-in-orbit .core { fill: #f4f5f8; filter: drop-shadow(0 0 24px rgba(139, 140, 248, 0.8)); }
+.sign-in-orbit .spin { transform-origin: 160px 160px; animation: orbit 24s linear infinite; }
+.sign-in-orbit .spin.slow { animation-duration: 60s; animation-direction: reverse; }
+@keyframes orbit { to { transform: rotate(360deg); } }
+.sign-in-hero-words { position: relative; z-index: 1; display: grid; gap: var(--space-16); max-width: 460px; }
+.sign-in-hero-title { margin: 0; font: 700 34px/1.12 var(--display); letter-spacing: -0.03em; text-wrap: balance; }
+.sign-in-hero-words ol { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.sign-in-hero-words li { counter-increment: step; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: start; font-size: var(--font-14); line-height: 1.45; color: rgba(244, 245, 248, 0.72); }
+.sign-in-hero-words li::before { content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); font: 600 11px/1 var(--body); color: #f4f5f8; }
+.sign-in-hero-words li b { color: #f4f5f8; font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .sign-in-orbit .spin { animation: none; } }
+
+/* The inbox in the top bar: a count when something waits on you, the list under it when pressed. */
+.inbox { position: relative; }
+.inbox-button { position: relative; color: var(--muted); }
+.inbox-button:hover, .inbox-button.on { color: var(--text); background: var(--fill-2); }
+.inbox-button em { position: absolute; top: 1px; right: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--amber); color: #fff; font: 700 10px/16px var(--body); font-style: normal; text-align: center; box-shadow: 0 0 0 2px var(--bg); }
+.inbox-pop { position: absolute; top: calc(100% + 8px); right: 0; z-index: var(--z-popover); width: min(400px, calc(100vw - 24px)); max-height: min(70vh, 620px); overflow-y: auto; padding: var(--space-16); border-radius: 14px; background: var(--pop-solid); box-shadow: var(--shadow-pop); animation: inbox-in var(--dur) var(--ease-out); }
+.inbox-pop .home-waiting { gap: var(--space-12); }
+@keyframes inbox-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+
+/* Going from one screen to another: the screen crossfades and settles, the frame and the sidebar hold still. */
+.screen { view-transition-name: screen; }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+::view-transition-old(screen) { animation: 110ms ease-out both screen-out; }
+::view-transition-new(screen) { animation: 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both screen-in; }
+@keyframes screen-out { to { opacity: 0; } }
+@keyframes screen-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* Over a spec: its sections, ticked as they're written, and Distill once it's ready. */
+.spec-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 4px auto 6px; padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.03); font-size: var(--font-12); }
+.spec-strip.ready { box-shadow: 0 0 0 1px var(--accent-line), 0 6px 18px -12px var(--accent); }
+.spec-kind { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+.spec-kind svg { color: var(--accent); }
+.spec-sections { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; color: var(--faint); }
+.spec-sections li { display: inline-flex; align-items: center; gap: 5px; }
+.spec-sections li i { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line-strong); color: #fff; }
+.spec-sections li.written { color: var(--text-2); }
+.spec-sections li.written i { background: var(--accent); box-shadow: none; }
+.spec-count { margin-left: auto; color: var(--faint); }
+.spec-hint { color: var(--faint); }
+.spec-strip .spec-distill { height: 26px; }
+@media (max-width: 900px) { .spec-hint { display: none; } }
+
+/* A change set's pull requests in the order they merge: chips joined by a line, each in the tone of how it stands. */
+.merge-path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; margin: var(--space-12) 0 0; padding: 0; list-style: none; }
+.merge-step { --tone: var(--faint); display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 6px; border-radius: var(--r-pill); background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.03); }
+.merge-step + .merge-step { margin-left: 22px; position: relative; }
+.merge-step + .merge-step::before { content: ""; position: absolute; left: -22px; top: 50%; width: 22px; height: 1.5px; background: linear-gradient(90deg, var(--line-strong), var(--line-strong) 60%, transparent 60%); background-size: 6px 1.5px; }
+.merge-num { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, var(--tone) 14%, transparent); color: var(--tone); font: 700 11px/1 var(--body); }
+.merge-name { display: grid; gap: 1px; line-height: 1.15; }
+.merge-name b { font-size: var(--font-12); font-weight: 600; color: var(--text); }
+.merge-name em { font: 500 11px/1.2 var(--body); font-style: normal; color: var(--tone); }
+.merge-step.merged { --tone: var(--green); }
+.merge-step.merged .merge-num { background: var(--green); color: #fff; }
+.merge-step.failed { --tone: var(--red); box-shadow: 0 0 0 1px color-mix(in srgb, var(--red) 35%, transparent); }
+.merge-step.conflict { --tone: var(--amber); }
+.merge-step.running { --tone: var(--accent); }
+.merge-step.ready { --tone: var(--muted); }
+.merge-step.closed { --tone: var(--faint); opacity: 0.7; }
+
+/* ⌘K, as a launcher: each row's icon in a small tile, the chosen row raised, and the keys it answers to along its foot. */
+.palette { border-radius: 16px; overflow: hidden; }
+.palette-input { height: 58px; }
+.palette-input input { font-size: 17px; }
+.palette-list button { height: 42px; gap: 10px; }
+.palette-list button > svg:first-child { box-sizing: content-box; width: 15px; height: 15px; padding: 6px; border-radius: 8px; background: var(--fill-2); }
+.palette-list button.on { background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 2px 8px -4px var(--shadow-color); }
+.palette-list button.on > svg:first-child { background: var(--accent-wash); color: var(--accent); }
+.palette-list h4 { text-transform: uppercase; letter-spacing: 0.06em; font-size: 10.5px; }
+.palette-foot { display: flex; align-items: center; gap: 16px; padding: 9px 16px; border-top: 1px solid var(--line); background: var(--fill-1); font-size: 11.5px; color: var(--faint); }
+.palette-foot kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-right: 3px; padding: 0 4px; border-radius: 5px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); font: 600 10.5px/1 var(--body); color: var(--muted); }
+.palette-foot-ask { margin-left: auto; }
+@media (max-width: 600px) { .palette-foot { display: none; } }
+
+/* An agent's last twelve hours, at the right of its card's head; the agents' four numbers over the cards. */
+.agent-card header .agent-pulse { flex: none; margin-left: auto; align-self: center; }
+.agent-pulse rect.off { fill: var(--line-strong); }
+.agent-pulse rect.on { fill: color-mix(in srgb, var(--accent) 55%, var(--line-strong)); }
+.agent-pulse rect.now { fill: var(--accent); }
+.fleet-stats { margin-bottom: var(--space-4); }
+
+/* The timeline's bars: each in its phase's colour, a firm left edge where it began, one still going drifting with
+   slow stripes, and the agent's steps under it as a rug of short ticks. */
+.tl-seg { --seg: var(--muted); top: 9px; height: 22px; line-height: 22px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
+  background: color-mix(in srgb, var(--seg) 11%, var(--surface)); color: color-mix(in srgb, var(--seg) 62%, var(--text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seg) 24%, transparent), inset 2px 0 0 var(--seg); }
+.tl-seg.open { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seg) 30%, transparent), inset 2px 0 0 var(--seg);
+  background-image: repeating-linear-gradient(-45deg, transparent 0 7px, color-mix(in srgb, var(--seg) 9%, transparent) 7px 14px);
+  background-size: 20px 20px; animation: tl-drift 1.6s linear infinite; }
+.tl-seg.forecast { box-shadow: none; animation: none; }
+@keyframes tl-drift { to { background-position: 20px 0; } }
+@media (prefers-reduced-motion: reduce) { .tl-seg.open { animation: none; } }
+.tl-seg.tl-working { --seg: var(--accent); }
+.tl-seg.tl-checks { --seg: var(--muted); }
+.tl-seg.tl-asking, .tl-seg.tl-approval { --seg: var(--amber); }
+.tl-seg.tl-failed { --seg: var(--red); }
+.tl-seg.tl-merging { --seg: var(--violet); }
+.tl-seg.tl-deploying { --seg: var(--blue); }
+.tl-seg.tl-live { --seg: var(--green); }
+.tl-mark { top: 16px; background: var(--surface); }
+.tl-steps { top: 34px; height: 4px; }
+.tl-steps i { width: 1.5px; height: 4px; border-radius: 1px; background: var(--accent); opacity: 0.4; }
+.tl-row { height: 46px; }
+.tl-seg span { padding: 0 8px 0 10px; }
+
+/* The sign-in hub: the Binders mark on its tile, a slow pulse out from it, and the inner agents' lines turning with them. */
+.sign-in-orbit .core-mark rect, .sign-in-orbit .core-mark circle { fill: #15161b; }
+.sign-in-orbit .core-mark .line { fill: #f4f5f8; }
+.sign-in-orbit .core-mark circle { stroke: #f4f5f8; stroke-width: 2.6; }
+.sign-in-orbit .spoke { stroke: rgba(199, 203, 255, 0.28); stroke-width: 1; }
+.sign-in-orbit circle.pulse { fill: none; stroke: rgba(199, 203, 255, 0.5); stroke-width: 1.2; transform-origin: 160px 160px; animation: sign-in-pulse 3.2s ease-out infinite; }
+@keyframes sign-in-pulse { from { transform: scale(0.75); opacity: 0.9; } to { transform: scale(2.3); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .sign-in-orbit .pulse { animation: none; opacity: 0; } }
+/* Beside the hero, which already says what Binders is with its mark: the form alone, open on the page, no box. */
+@media (min-width: 960px) {
+  .sign-in-card { background: none; box-shadow: none; justify-items: start; text-align: left; padding: 0; width: min(360px, 100%); }
+  .sign-in-card > .logo { display: none; }
+  .sign-in-card h1 { font-size: var(--font-26); line-height: var(--leading-26); }
+  .sign-in-card .sign-in-actions, .sign-in-card .sign-in-dev, .sign-in-card .sign-in-actions > .button { width: 100%; }
+  .sign-in-card .sign-in-note { text-align: left; }
+}
+
+/* The Brain's rail: what came in reads as a title, the line under it only on pointing; Undo as quiet as its time. */
+.brain-came-title a { text-decoration: none; }
+.brain-came-title a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.brain-came-row .text-button { font-weight: 500; color: var(--muted); }
+.brain-came-row .text-button:hover { color: var(--text); }
+
+/* A dialog is solid: nothing on the page shows through it. The frame round the screens clips and never scrolls, so
+   nothing focused inside it can push the top bar out of view. */
+.dialog { background: var(--pop-solid); }
+.main { overflow: clip; }
+
+/* A spec in the tree: its ring of Why, What and Done when, an arc lit for each written, a filled tick once ready. */
+.spec-ring { flex: none; }
+.spec-ring path.off { fill: none; stroke: var(--line-strong); stroke-width: 1.75; stroke-linecap: round; }
+.spec-ring path.on { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; }
+.spec-ring .spec-ring-fill { fill: var(--accent); }
+.spec-ring .spec-ring-tick { fill: none; stroke: var(--bg); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The change sets list: a title takes two lines before it's cut, as a narrow column has the height for. */
+.set-list .rows-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 1.3; }
+
+/* Who reviewed a Challenge: short pieces on one line, a dot between, and that it was blind to the author's log last. */
+.challenge-by { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; margin: 0 0 var(--space-8); font-size: var(--font-12); color: var(--faint); }
+.challenge-by > span + span::before { content: "·"; margin: 0 7px; color: var(--line-strong); }
+.challenge-by b { font-weight: 600; color: var(--muted); }
+.challenge-blind { display: inline-flex; align-items: center; gap: 4px; cursor: help; }
+.challenge-blind svg { margin-left: 1px; }
+
+/* A toast: a soft pill with its mark first, the green tick for done, and a ring of light round it in either theme. */
+.toast { gap: 10px; padding: 9px 12px 9px 12px; border-radius: 12px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.12); font-size: var(--font-13); }
+.toast-mark { flex: none; color: #4ade80; }
+.toast.bad .toast-mark { color: #fff; }
+
+/* Work that stopped where it got to: its bar in grey, and Blocked said in red beside it. */
+.progress.stalled i { background: var(--faint); }
+.tile-card-doing.blocked { color: var(--red); }
+.progress.stalled i::after { display: none; }
+/* Not now is optional: it reads lighter in the spec's strip, and its empty circle is dashed. */
+.spec-sections li.optional { color: var(--faint); }
+.spec-sections li.optional:not(.written) i { border-style: dashed; }
+
+/* A suggested change to a note, as a review: who suggested it with their picture and when, why, the change, then what
+   was said under it, each with a picture of its own. */
+.note-proposal-head { display: flex; align-items: center; gap: 10px; }
+.note-proposal-head p { flex: 1; margin: 0; }
+.note-proposal-head time { font-size: var(--font-12); }
+.note-proposal-why { margin: 8px 0 10px; }
+.note-proposal-thread { display: grid; gap: 10px; margin: 12px 0 4px; padding: 0 0 0 12px; list-style: none; box-shadow: inset 2px 0 0 var(--line); }
+.note-proposal-thread li { display: flex; gap: 10px; align-items: flex-start; }
+.note-proposal-thread p { margin: 0; font-size: var(--font-13); line-height: 1.45; }
+.note-proposal-thread time { font-size: var(--font-12); margin-left: 4px; }
+.note-review-tabs .count { margin-left: 6px; }
+
+/* Revoked agents: a quiet list under the rest, folded. A schedule whose agent was revoked says so in amber. */
+.agents-revoked { margin-top: var(--space-16); padding: 12px 16px; border-radius: var(--r-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
+.agents-revoked summary { cursor: pointer; font: 600 var(--font-13)/1.4 var(--body); color: var(--muted); }
+.agents-revoked summary .count { margin-left: 6px; }
+.agents-revoked p { margin: 10px 0 8px; font-size: var(--font-12); }
+.agents-revoked ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.agents-revoked li { display: flex; align-items: center; gap: 10px; font-size: var(--font-13); opacity: 0.75; }
+.agents-revoked li b { font-weight: 500; }
+.schedule-gone { display: block; font-size: var(--font-12); color: var(--amber); }

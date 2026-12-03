@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { agent, card, hubState, mount, standInHub } from './harness'
 import { ContextMenuHost } from '../src/components/ContextMenu'
@@ -19,7 +19,7 @@ beforeEach(() => {
   standInHub(board)
   openItem.mockClear()
   scrolled.mockClear()
-  Element.prototype.scrollIntoView = scrolled
+  Element.prototype.scrollTo = scrolled as unknown as Element['scrollTo']
 })
 afterEach(() => {
   cleanup()
@@ -80,19 +80,35 @@ describe('the stages on a phone', () => {
 
   it('says what’s in each stage, so an empty first column isn’t all you see', async () => {
     await opened()
-    expect(within(stages()).getAllByRole('button').map((b) => b.textContent)).toEqual(['Proposed0', 'Ready1', 'Working0', 'Blocked2', 'Review1', 'Done0'])
+    expect(within(stages()).getAllByRole('button').map((b) => b.textContent)).toEqual(['New0', 'Ready1', 'Working0', 'Blocked2', 'Review1', 'Done0'])
   })
 
-  it('goes to a stage’s column when pressed', async () => {
+  it('opens on the first column with something waiting on you, not an empty first one', async () => {
+    // Columns side by side, each 300 wide, as a phone lays them out.
+    const names = ['Proposed', 'Ready', 'Agents working', 'Blocked', 'In review', 'Done']
+    const at = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetLeft')
+    Object.defineProperty(HTMLElement.prototype, 'offsetLeft', { configurable: true, get() { return Math.max(0, names.indexOf(this.getAttribute('aria-label') ?? '')) * 300 } })
+    try {
+      await opened()
+      await waitFor(() => expect(scrolled).toHaveBeenCalled())
+      expect(scrolled.mock.calls[0][0]).toMatchObject({ left: 900, behavior: 'auto' })
+    } finally {
+      if (at) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', at)
+    }
+  })
+
+  it('goes to a stage’s column when pressed, moving the columns and nothing round them', async () => {
     await opened()
+    scrolled.mockClear()
     fireEvent.click(stage(/Blocked/))
     expect(scrolled).toHaveBeenCalledTimes(1)
-    expect(scrolled.mock.contexts[0]).toBe(screen.getByRole('region', { name: 'Blocked' }))
+    expect(scrolled.mock.contexts[0]).toBe(screen.getByRole('region', { name: 'Blocked' }).parentElement)
   })
 
   it('doesn’t animate that for someone who’s asked for less motion', async () => {
     await opened()
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener() {}, removeEventListener() {} }))
+    scrolled.mockClear()
     fireEvent.click(stage(/Blocked/))
     expect(scrolled.mock.calls[0][0]).toMatchObject({ behavior: 'auto' })
   })

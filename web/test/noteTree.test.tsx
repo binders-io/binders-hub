@@ -107,6 +107,32 @@ describe('moving without dragging', () => {
     expect(posted.flatMap((p) => p.changes)[0].change).toMatchObject({ type: 'note.move', id: 'n1', binderId: 'b1', folderId: 'f2' })
   })
 
+  it('says where a note went, with an Undo that puts it back', async () => {
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n1" /><ContextMenuHost /><Toast /></UIContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for n1' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Binder / Plans' }))
+    await settle()
+    expect(await screen.findByText(/Moved “n1” to Plans/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await settle()
+    const moves = posted.flatMap((p) => p.changes).map((c) => c.change).filter((c) => c.type === 'note.move')
+    expect(moves.at(-1)).toMatchObject({ type: 'note.move', id: 'n1', binderId: 'b1' })
+    expect((moves.at(-1) as { folderId?: string }).folderId).toBeUndefined()
+  })
+
+  it('moves a note dropped on another note into that note’s folder', async () => {
+    ;({ posted } = standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], folders: [{ id: 'f1', name: 'Plans', binderId: 'b1' }], notes: [note('n1', 'words'), { ...note('n2', 'more'), folderId: 'f1' }], cards: [] })))
+    await opened()
+    const data = new Map<string, string>([['text/note', 'n1']])
+    const dataTransfer = { types: ['text/note'], getData: (k: string) => data.get(k) ?? '', setData: () => {}, dropEffect: 'move', effectAllowed: 'move' }
+    const target = screen.getByRole('link', { name: /^n2/ })
+    fireEvent.dragOver(target, { dataTransfer })
+    fireEvent.drop(target, { dataTransfer })
+    await settle()
+    expect(posted.flatMap((p) => p.changes).map((c) => c.change).find((c) => c.type === 'note.move')).toMatchObject({ id: 'n1', binderId: 'b1', folderId: 'f1' })
+  })
+
   it('doesn’t offer the place a note already is', async () => {
     await opened()
     fireEvent.click(screen.getByRole('button', { name: 'Actions for n1' }))
@@ -207,5 +233,71 @@ describe('what saving says', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Actions for n1' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy link' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Couldn’t copy the link.'))
+  })
+})
+
+describe('several notes at once', () => {
+  const world = () => hubState({
+    binders: [{ id: 'b1', name: 'Binder' }],
+    folders: [{ id: 'f1', name: 'Plans', binderId: 'b1' }],
+    notes: [note('n1', 'one'), note('n2', 'two'), note('n3', 'three'), note('n4', 'four')],
+    cards: [],
+  })
+  const row = (title: string) => screen.getByRole('link', { name: new RegExp(`^${title}`) })
+  const changes = () => posted.flatMap((p) => p.changes).map((c) => c.change)
+
+  it('selects with ⌘-click and Shift-click, and says how many', async () => {
+    ;({ posted } = standInHub(world))
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n1" /><ContextMenuHost /><Toast /></UIContext.Provider>)
+    fireEvent.click(row('n2'), { metaKey: true })
+    // The open note comes with the first one chosen, as in the Finder.
+    expect(screen.getByRole('toolbar', { name: 'Selected notes' }).textContent).toContain('2 selected')
+    fireEvent.click(row('n4'), { shiftKey: true })
+    expect(screen.getByRole('toolbar', { name: 'Selected notes' }).textContent).toContain('4 selected')
+    fireEvent.click(row('n3'), { metaKey: true })
+    expect(screen.getByRole('toolbar', { name: 'Selected notes' }).textContent).toContain('3 selected')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('toolbar', { name: 'Selected notes' })).toBeNull()
+  })
+
+  it('moves them all to one place, with one Undo', async () => {
+    ;({ posted } = standInHub(world))
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n1" /><ContextMenuHost /><Toast /></UIContext.Provider>)
+    fireEvent.click(row('n2'), { metaKey: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Move to…' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Binder / Plans' }))
+    await waitFor(() => expect(changes().filter((c) => c.type === 'note.move')).toHaveLength(2))
+    expect(changes().filter((c) => c.type === 'note.move').map((c) => (c as { id: string; folderId?: string })).every((c) => c.folderId === 'f1')).toBe(true)
+    expect((await screen.findAllByText('Moved 2 notes to Plans.')).length).toBeGreaterThan(0)
+  })
+
+  it('deletes them all, on a second press', async () => {
+    ;({ posted } = standInHub(world))
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n1" /><ContextMenuHost /><Toast /></UIContext.Provider>)
+    fireEvent.click(row('n3'), { metaKey: true })
+    fireEvent.click(row('n4'), { metaKey: true })
+    const remove = screen.getByRole('button', { name: 'Delete' })
+    fireEvent.click(remove)
+    expect(changes().filter((c) => c.type === 'note.delete')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete 3?' }))
+    await waitFor(() => expect(changes().filter((c) => c.type === 'note.delete').map((c) => (c as { id: string }).id).sort()).toEqual(['n1', 'n3', 'n4']))
+  })
+
+  it('a plain click opens a note and lets the selection go', async () => {
+    ;({ posted } = standInHub(world))
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n1" /><ContextMenuHost /><Toast /></UIContext.Provider>)
+    fireEvent.click(row('n2'), { metaKey: true })
+    fireEvent.click(row('n3'))
+    expect(screen.queryByRole('toolbar', { name: 'Selected notes' })).toBeNull()
+  })
+})
+
+describe('the open note', () => {
+  it('is always in sight: the folder it’s in opens, though it was closed', async () => {
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], folders: [{ id: 'f1', name: 'Specs', binderId: 'b1' }], notes: [{ ...note('n9', 'deep'), folderId: 'f1' }], cards: [] }))
+    window.localStorage.setItem('binders-hub-collapsed', JSON.stringify(['f1']))
+    await mount(<UIContext.Provider value={ui}><NoteTree currentId="n9" /><ContextMenuHost /></UIContext.Provider>)
+    await settle(20)
+    expect(screen.getByRole('link', { name: /^n9/ })).toBeTruthy()
   })
 })

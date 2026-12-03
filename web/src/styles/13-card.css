@@ -14,7 +14,7 @@
 .work-tags a:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .work-tags .repo-tag { padding: 0; background: none; font-size: var(--font-12); color: var(--muted); }
 .work-tags .mono { font-size: var(--font-12); }
-.work-title h1 { margin: 0; font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
+.work-title h1 { margin: 0; font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
 .work-head-end { display: flex; align-items: center; gap: var(--space-8); }
 .work-agent { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 6px; border-radius: var(--r); border: 1px solid var(--line); }
 .work-agent b { display: block; font-size: var(--font-13); line-height: var(--leading-13); }
@@ -55,7 +55,7 @@
 
 /* A part of the page: a heading with its count and what can be done at its right, and what it holds. */
 .work-section { display: grid; gap: var(--space-12); min-width: 0; }
-.work-section h2 { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) 10px; min-height: var(--control-sm); font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.work-section h2 { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) 10px; min-height: var(--control-sm); font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .work-section h2 .num { font: 600 var(--font-13)/var(--leading-13) var(--body); color: var(--muted); }
 .section-line { margin: 0; max-width: 62ch; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
 .section-toggle { display: inline-flex; align-items: center; gap: var(--space-8); font: inherit; color: inherit; border-radius: var(--r-sm); }

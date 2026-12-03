@@ -8,7 +8,7 @@
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16) var(--space-24); min-width: 0; }
 .page-header-text { display: grid; gap: var(--space-4); min-width: 0; }
 .page-header .eyebrow { margin-bottom: 2px; }
-.page-title { margin: 0; font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
+.page-title { margin: 0; font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
 .page-lead { margin: 0; max-width: 62ch; font-size: var(--font-14); line-height: var(--leading-14); color: var(--muted); text-wrap: pretty; }
 .page-action { flex: none; display: flex; gap: var(--space-8); }
 
@@ -16,7 +16,7 @@
 .section { display: grid; gap: var(--space-12); align-content: start; min-width: 0; }
 .section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-8) var(--space-16); min-width: 0; }
 .section-text { display: grid; gap: 2px; min-width: 0; }
-.section-title { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); letter-spacing: -0.005em; overflow-wrap: anywhere; }
+.section-title { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); letter-spacing: -0.005em; overflow-wrap: anywhere; }
 .section-lead { margin: 0; max-width: 62ch; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
 .section-action { flex: none; display: flex; gap: var(--space-8); }
 .section > .disclosure { margin-top: calc(-1 * var(--space-4)); }
@@ -82,7 +82,7 @@
 /* The guided dialog: the choice, then the chosen way's steps. */
 .guided { display: grid; gap: var(--space-16); min-width: 0; }
 .guided-head { display: grid; gap: var(--space-4); }
-.guided-title { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.guided-title { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .guided-lead { margin: 0; font-size: var(--font-14); line-height: var(--leading-14); color: var(--muted); }
 .guided-options { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-8); }
 .guided-option { display: flex; align-items: center; gap: var(--space-12); width: 100%; min-height: 64px; padding: var(--space-12) var(--space-12) var(--space-12) var(--space-16); border-radius: var(--r); border: 1px solid var(--line-strong); background: var(--control-bg); text-align: left; transition: border-color var(--dur-fast), background var(--dur-fast); }

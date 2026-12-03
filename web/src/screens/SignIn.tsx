@@ -21,16 +21,65 @@ export function SignIn() {
 export function SignInFrame({ title, line, children, foot }: { title: ReactNode; line?: ReactNode; children: ReactNode; foot?: ReactNode }) {
   return (
     <div className="sign-in">
-      <main className="sign-in-card">
-        <Logo size={56} />
-        <div className="sign-in-words">
-          <h1>{title}</h1>
-          {line && <p className="sign-in-line">{line}</p>}
-        </div>
-        <div className="sign-in-actions">{children}</div>
-      </main>
-      <footer className="sign-in-foot">{foot ?? window.location.host}</footer>
+      <SignInHero />
+      <div className="sign-in-side">
+        <main className="sign-in-card">
+          <Logo size={48} />
+          <div className="sign-in-words">
+            <h1>{title}</h1>
+            {line && <p className="sign-in-line">{line}</p>}
+          </div>
+          <div className="sign-in-actions">{children}</div>
+        </main>
+        <footer className="sign-in-foot">{foot ?? window.location.host}</footer>
+      </div>
     </div>
+  )
+}
+
+/**
+ * Beside the way in on a wide window: what Binders is, in one line and three steps, over a small drawing of agents in
+ * orbit around a hub, as the Network shows them. Only for the eye: the form beside it says all a screen reader needs.
+ */
+function SignInHero() {
+  const orbit = (r: number, n: number, offset: number) => Array.from({ length: n }, (_, i) => {
+    const a = offset + (i * Math.PI * 2) / n
+    return <circle key={`${r}-${i}`} cx={160 + r * Math.cos(a)} cy={160 + r * Math.sin(a)} r={r > 100 ? 4 : 7} />
+  })
+  // The inner agents' lines to the hub, turning with them.
+  const spokes = Array.from({ length: 4 }, (_, i) => {
+    const a = (i * Math.PI * 2) / 4
+    return <line key={`spoke-${i}`} className="spoke" x1="160" y1="160" x2={160 + 70 * Math.cos(a)} y2={160 + 70 * Math.sin(a)} />
+  })
+  return (
+    <aside className="sign-in-hero" aria-hidden="true">
+      <div className="sign-in-hero-brand"><Logo size={28} /><b>Binders Hub</b></div>
+      <svg className="sign-in-orbit" viewBox="0 0 320 320">
+        <circle className="ring" cx="160" cy="160" r="70" />
+        <circle className="ring" cx="160" cy="160" r="128" />
+        <g className="spin slow">{orbit(128, 7, 0.4)}</g>
+        <g className="spin">{spokes}{orbit(70, 4, 0)}</g>
+        <circle className="pulse" cx="160" cy="160" r="30" />
+        <rect className="core" x="138" y="138" width="44" height="44" rx="12" />
+        {/* The Binders mark on the hub, its page and lines drawn dark on the light tile. */}
+        <g className="core-mark" transform="translate(138 138) scale(0.6875)">
+          <rect x="20" y="12" width="29" height="40" rx="4.5" />
+          <rect className="line" x="27" y="21" width="15" height="3.2" rx="1.6" />
+          <rect className="line" x="27" y="28.5" width="13" height="3.2" rx="1.6" />
+          <rect className="line" x="27" y="36" width="9" height="3.2" rx="1.6" />
+          <circle cx="20" cy="23" r="4.6" />
+          <circle cx="20" cy="41" r="4.6" />
+        </g>
+      </svg>
+      <div className="sign-in-hero-words">
+        <p className="sign-in-hero-title">Your agents, building from your specs.</p>
+        <ol>
+          <li><span><b>Write the spec.</b> Distill proposes the work in it.</span></li>
+          <li><span><b>Agents build it</b> in your repos, on your machines.</span></li>
+          <li><span><b>You review and ship</b> it, one change set at a time.</span></li>
+        </ol>
+      </div>
+    </aside>
   )
 }
 
@@ -65,7 +114,7 @@ function Options() {
   }
 
   return (
-    <SignInFrame title="Binders" line="Notes become work, agents do it, and you ship it.">
+    <SignInFrame title="Sign in to Binders Hub" line="Specs become work, agents do it, and you ship it.">
       {!options && (
         <div className="sign-in-waiting" aria-busy="true">
           <Skeleton height={44} />

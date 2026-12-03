@@ -61,7 +61,7 @@ describe('Home: what waits on you', () => {
     await mount(<UIContext.Provider value={ui()}><Home /></UIContext.Provider>)
     const tile = screen.getByRole('button', { name: /Waiting on you/ })
     expect(within(tile).getByText('8')).toBeTruthy()
-    expect(within(tile).getByText('6 questions · 1 to approve · 1 note with 9 proposed')).toBeTruthy()
+    expect(within(tile).getByText('6 questions · 1 to approve · 1 spec with 9 proposed')).toBeTruthy()
   })
 
   it('says how many a card’s findings are, as one card', async () => {
@@ -271,7 +271,7 @@ describe('the sidebar and the tab', () => {
     await mount(<App />)
     await settle(50)
     expect(badge('Board')?.textContent).toBe('1')
-    expect(badge('Notes')?.textContent).toBe('1')
+    expect(badge('Specs')?.textContent).toBe('1')
     expect(badge('Change sets')?.textContent).toBe('1')
     expect(badge('Delivery')?.textContent).toBe('1')
   })

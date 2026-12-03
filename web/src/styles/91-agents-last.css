@@ -8,7 +8,7 @@
 
 /* .schedules-section (54-schedules.css): a kit section on the Agents page, spaced as every other. */
 .agents-screen .schedules-section { margin-top: 0; gap: var(--space-12); }
-.agents-screen .schedules-section .section-title { font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.agents-screen .schedules-section .section-title { font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .agents-screen .schedules-section .section-lead { margin: 0; font-size: var(--font-13); }
 
 /* .agent-warning and .agent-note (52-change-sets-tabs.css): a line of state on a card, on the type scale. */

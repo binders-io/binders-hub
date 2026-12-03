@@ -41,6 +41,22 @@ npm run hub                      # on port 4480, or: npm run hub -- 4500
 Open the address it prints and sign in as `maya`. `startDemoHub(port)` in `hub.ts` does the same from a script, and gives
 back the running `hub` for changes to land while a page is open.
 
+## Film the tour
+
+```sh
+cd demo
+npm run tour -- tour          # writes tour/tour-light.mp4 (ffmpeg on the path)
+npm run tour -- tour dark     # tour/tour-dark.mp4
+```
+
+Two minutes of the hub at work, with captions, in one take: Home; what to build typed in Spec mode, which opens it as a
+spec, and its Why written; Distill proposing the spec's work, and one of them accepted; the Network as Cursor takes that
+card from the queue and reports its steps; the board; the card, where the agent asks a question and
+is answered; change set #12's debrief and Challenge; Delivery; the Brain answering; ⌘K; and the sidebar folding to a
+rail. The agents are driven through the demo hub's own actions, as their runners would. It records the browser's own
+screencast, so it needs no video add-on: Playwright's Chromium if it's installed, else the Chrome on this machine. It
+refuses to finish, as the pictures do, if the page holds anything real or asks for anything elsewhere.
+
 ## Take the pictures
 
 ```sh

@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { motion } from 'motion/react'
-import { ArrowUp, ArrowUpRight, Bot, Brain, CircleCheck, Hand, History, Inbox, Play, type LucideIcon } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bot, Brain, CircleCheck, Hand, History, Inbox, Play, ScrollText, type LucideIcon } from 'lucide-react'
 import type { Activity, Agent, Card } from '../data/model'
 import { isListening, isOnline, nameFor, sameList, useHub, usePresence } from '../data/store'
+import { useMayChangeBinder } from './settings/access'
 import { heard } from '../data/sync'
 import { useWaiting } from '../data/notify'
-import { AgentAvatar, Progress, Who, ago, usePhone } from '../components/bits'
+import { AgentAvatar, Progress, Who, afterName, ago, clip, usePhone } from '../components/bits'
 import { WaitingList } from '../components/Waiting'
 import { whatWaits } from '../components/waitingWords'
 import { AgentActivity } from '../components/AgentActivity'
@@ -17,6 +18,7 @@ import { runnerState } from '../components/runnerState'
 import { go, href } from '../route'
 import { isPersonal, PersonalRepo } from '../components/PersonalRepo'
 import { EmptyState, PageHeader, Row, Rows, Section, Skeleton, Status, type Tone } from '../kit'
+import { NetworkMap } from './Network'
 
 const dayOf = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
 /** Whether a time was today, by the clock where you are: not by UTC's, which turns over at seven in the evening in New York. */
@@ -53,6 +55,7 @@ export function Home() {
   const chats = useHub((state) => (state.chats ?? []).filter((c) => here(state.notes.find((n) => n.id === c.noteId)?.binderId ?? '')), sameList)
   const cards = useMemo(() => allCards.filter((c) => binder === 'all' || c.binderId === binder), [allCards, binder])
   const agents = useMemo(() => allAgents.filter((a) => !a.revoked), [allAgents])
+  const revokedHere = allAgents.length - agents.length
   const working = cards.filter((c) => c.stage === 'working')
   const calls = rows.filter((r) => r.for !== 'others')
   const ready = cards.filter((c) => c.stage === 'ready')
@@ -86,6 +89,7 @@ export function Home() {
         <PageHeader title={greeting(name, opened)} lead={today} action={askQuestion && <AskLine ask={askQuestion} />} />
         {isPersonal && <PersonalRepo />}
         {phone && waiting}
+        {agents.length > 0 && <Mission cards={cards} onOpen={openItem} />}
         <section className="home-stats" aria-label="Now">
           <Stat icon={Play} label="Working now" value={working.length} detail={`${busyAgents} agent${busyAgents === 1 ? '' : 's'}`} tone="blue" onClick={() => go({ screen: 'flow' })} />
           <Stat icon={Hand} label="Waiting on you" value={calls.length} detail={whatWaits(calls) || 'Nothing'} tone="amber" onClick={showList} />
@@ -96,32 +100,32 @@ export function Home() {
         <AgentActivity agents={agents} cards={cards} chats={chats} />
 
         <div className="home-body">
-          <Section title="Agents" card={false} className="home-agents" action={agents.length > 0 && <a className="button small quiet" href={href({ screen: 'agents' })}>All agents</a>}>
-            {!agents.length && !loaded && (
-              <div className="home-panels" role="status" aria-label="Loading the agents">
-                {[0, 1].map((i) => <div key={i} className="agent-tile loading"><Skeleton width={160} height={14} /><Skeleton lines={3} /></div>)}
-              </div>
-            )}
-            {!agents.length && loaded && (
-              <div className="home-empty">
-                <EmptyState icon={<Bot size={20} />} title="No agents yet" line="Add a machine: one line, run in the folder with the code, and an agent there takes cards from the board as they come."
-                  action={<a className="button primary" href={href({ screen: 'agents' })}>Add an agent</a>} />
-              </div>
-            )}
-            {atWork.length > 0 && (
-              <div className="home-panels">
-                {atWork.map((agent) => <AgentPanel key={agent.id} agent={agent} cards={cards} onOpen={openItem} />)}
-              </div>
-            )}
-            {free.length > 0 && (
-              <Rows label={atWork.length ? 'Not on a card' : 'Agents'} className="home-free">
-                {free.map((agent) => <FreeAgent key={agent.id} agent={agent} cards={cards} />)}
-              </Rows>
-            )}
-          </Section>
-
-          <div className="home-side">
-            {!phone && waiting}
+          {/* The agents and what they've been doing on the left; what waits on you beside them. */}
+          <div className="home-main">
+            <Section title="Agents" card={false} className="home-agents" action={agents.length > 0 && <a className="button small quiet" href={href({ screen: 'agents' })}>All agents</a>}>
+              {!agents.length && !loaded && (
+                <div className="home-panels" role="status" aria-label="Loading the agents">
+                  {[0, 1].map((i) => <div key={i} className="agent-tile loading"><Skeleton width={160} height={14} /><Skeleton lines={3} /></div>)}
+                </div>
+              )}
+              {!agents.length && loaded && (
+                <div className="home-empty">
+                  <EmptyState icon={<Bot size={20} />} title={revokedHere ? 'No agents working here now' : 'No agents yet'}
+                    line={revokedHere ? `${revokedHere === 1 ? 'The one here was' : `All ${revokedHere} here were`} revoked, so nothing takes cards from the board. Add one to start again.` : 'Add a machine: one line, run in the folder with the code, and an agent there takes cards from the board as they come.'}
+                    action={<a className="button primary" href={href({ screen: 'agents' })}>Add an agent</a>} />
+                </div>
+              )}
+              {atWork.length > 0 && (
+                <div className="home-panels">
+                  {atWork.map((agent) => <AgentPanel key={agent.id} agent={agent} cards={cards} onOpen={openItem} />)}
+                </div>
+              )}
+              {free.length > 0 && (
+                <Rows label={atWork.length ? 'Not on a card' : 'Agents'} className="home-free">
+                  {free.map((agent) => <FreeAgent key={agent.id} agent={agent} cards={cards} />)}
+                </Rows>
+              )}
+            </Section>
             <Section title="What’s been happening" className="home-happening">
               {feed.length ? (
                 <>
@@ -129,7 +133,7 @@ export function Home() {
                     {feed.slice(0, allFeed ? feed.length : feedFirst).map((event) => (
                       <li key={`${event.card.id}-${event.at}-${event.text}`}>
                         <Who id={event.by} size={22} />
-                        <p><b>{nameFor({ agents: allAgents }, event.by)}</b> {event.text.length > 90 ? `${event.text.slice(0, 90)}…` : event.text} <button type="button" className="feed-card" onClick={() => openItem(event.card.id)}>{event.card.title}</button></p>
+                        <p><b>{nameFor({ agents: allAgents }, event.by)}</b> {clip(afterName(nameFor({ agents: allAgents }, event.by), event.text), 90)} <button type="button" className="feed-card" onClick={() => openItem(event.card.id)}>{event.card.title}</button></p>
                         <time className="num" dateTime={event.at}>{ago(event.at)}</time>
                       </li>
                     ))}
@@ -143,6 +147,10 @@ export function Home() {
               )}
             </Section>
           </div>
+
+          <div className="home-side">
+            {!phone && waiting}
+          </div>
         </div>
       </div>
     </div>
@@ -152,22 +160,38 @@ export function Home() {
 /** The cards an agent holds: those it's working on, and those it asked about, which wait in Blocked until someone answers. */
 const holds = (agent: Agent, cards: Card[]) => cards.filter((c) => c.agentId === agent.id && (c.stage === 'working' || c.stage === 'blocked'))
 
-/** One line to ask the binders something: the question goes to the Brain, which answers it. */
+/**
+ * One line to start from, in two modes as an agent's prompt has: Ask takes the words to the Brain, which answers from the
+ * binders; Spec starts a spec from them, the note the work comes from, and opens it to finish and Distill. Tab switches.
+ */
 function AskLine({ ask }: { ask: (question: string) => void }) {
   const [question, setQuestion] = useState('')
+  const [mode, setMode] = useState<'ask' | 'spec'>('ask')
+  const { newSpec } = useUI()
+  const may = useMayChangeBinder() && !!newSpec
+  const speccing = mode === 'spec' && may
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const q = question.trim()
     if (!q) return
     setQuestion('')
-    ask(q)
+    if (speccing) newSpec!(q)
+    else ask(q)
   }
   return (
-    <form className="home-ask" onSubmit={submit}>
+    <form className={`home-ask${speccing ? ' speccing' : ''}`} onSubmit={submit}>
       <div className="ask-box">
-        <Brain size={16} className="faint" aria-hidden="true" />
-        <input id="home-ask" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask your binders…" aria-label="Ask your binders" autoComplete="off" enterKeyHint="send" maxLength={2000} />
-        <button type="submit" className="ask-send" disabled={!question.trim()} aria-label="Ask"><ArrowUp size={16} strokeWidth={2.6} /></button>
+        {may && (
+          <div className="ask-mode" role="group" aria-label="What it does">
+            <button type="button" aria-pressed={mode === 'ask'} aria-label="Ask mode" onClick={() => setMode('ask')} title="Ask the Brain: an answer from your specs, notes and work"><Brain size={14} aria-hidden="true" />Ask</button>
+            <button type="button" aria-pressed={mode === 'spec'} aria-label="Spec mode" onClick={() => setMode('spec')} title="Spec: start a spec from these words, for agents to propose the work from"><ScrollText size={14} aria-hidden="true" />Spec</button>
+          </div>
+        )}
+        {!may && <Brain size={16} className="faint" aria-hidden="true" />}
+        <input id="home-ask" value={question} onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => { if (may && e.key === 'Tab' && !e.shiftKey && !question) { e.preventDefault(); setMode(mode === 'ask' ? 'spec' : 'ask') } }}
+          placeholder={speccing ? 'Describe what to build, and it starts a spec…' : 'Ask your binders…'} aria-label={speccing ? 'What to build' : 'Ask your binders'} autoComplete="off" enterKeyHint="send" maxLength={2000} />
+        <button type="submit" className="ask-send" disabled={!question.trim()} aria-label={speccing ? 'Start the spec' : 'Ask'}><ArrowUp size={16} strokeWidth={2.6} /></button>
       </div>
     </form>
   )
@@ -253,8 +277,8 @@ function AgentPanel({ agent, cards, onOpen }: { agent: Agent; cards: Card[]; onO
           <li key={c.id}>
             <button type="button" onClick={() => onOpen(c.id)}>
               <span className="tile-card-title"><b>{c.title}</b><ArrowUpRight size={13} aria-hidden="true" /></span>
-              <span className="tile-card-doing">{asksOf(c) ? `Asks: ${asksOf(c)}` : c.doing ?? (c.stage === 'blocked' ? 'Blocked' : 'Working')}</span>
-              {c.progress !== undefined && <Progress value={c.progress} />}
+              <span className={`tile-card-doing${c.stage === 'blocked' && !asksOf(c) ? ' blocked' : ''}`}>{asksOf(c) ? `Asks: ${asksOf(c)}` : c.doing ?? (c.stage === 'blocked' ? 'Blocked' : 'Working')}</span>
+              {c.progress !== undefined && <Progress value={c.progress} stalled={c.stage === 'blocked'} />}
             </button>
           </li>
         ))}
@@ -292,5 +316,35 @@ function FreeAgent({ agent, cards }: { agent: Agent; cards: Card[] }) {
     <Row icon={<AgentAvatar agent={agent} size={32} />} title={agent.name} href={href({ screen: 'agents' })}
       meta={<>{whereItRuns(agent)} · <span>{line}</span>{online && !hosted && runner.old && <> <span className="runner-old">{runner.text}</span></>}</>}
       status={<Status tone={tone}>{words}</Status>} />
+  )
+}
+
+/**
+ * Mission control, at the top of Home: the agent network small and live, the same in either theme, with what's building,
+ * what asks you and what waits in one line over it. A card on it opens; anything else opens the Network.
+ */
+function Mission({ cards, onOpen }: { cards: Card[]; onOpen: (id: string) => void }) {
+  const building = cards.filter((c) => c.stage === 'working').length
+  const asking = cards.filter((c) => c.needsYou || (c.permission && !c.permission.answer)).length
+  const queued = cards.filter((c) => c.stage === 'ready' && !c.agentId).length
+  return (
+    <section className="mission" aria-label="Your agent network, live">
+      <header className="mission-head">
+        <span className="mission-live"><i aria-hidden="true" /> Live</span>
+        <b>Agent network</b>
+        <span className="mission-facts">
+          <span className="tone-blue">{building} building</span>
+          <span className={asking ? 'tone-amber' : undefined}>{asking} asking you</span>
+          <span>{queued} queued</span>
+        </span>
+        <a className="mission-open" href={href({ screen: 'network' })}>Open the Network <ArrowUpRight size={13} aria-hidden="true" /></a>
+      </header>
+      <NetworkMap compact onPick={(node) => {
+        if (!node) return
+        if (node.kind === 'card') onOpen(node.card.id)
+        else if (node.kind === 'set') go({ screen: 'changes', id: node.set.id })
+        else go({ screen: 'network' })
+      }} />
+    </section>
   )
 }

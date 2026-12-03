@@ -4,7 +4,7 @@
 .sign-in-card { align-self: center; width: min(360px, 100%); display: grid; justify-items: center; gap: var(--space-24); padding: var(--space-48) 0; text-align: center; }
 .sign-in-card .logo { filter: drop-shadow(0 8px 24px var(--shadow-color)); }
 .sign-in-words { display: grid; gap: var(--space-8); }
-.sign-in-card h1 { margin: 0; font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
+.sign-in-card h1 { margin: 0; font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
 .sign-in-line { margin: 0; font-size: var(--font-14); line-height: var(--leading-14); color: var(--muted); text-wrap: balance; }
 .sign-in-problem { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
 .sign-in-problem svg { color: var(--red); }
@@ -30,7 +30,7 @@
 .sign-in-binders a:hover { background: var(--row-hover); }
 .sign-in-binders a:focus-visible { outline-offset: -2px; }
 .sign-in-binders a > svg { flex: none; color: var(--faint); }
-.sign-in-binder-mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--fill-3); font: 800 var(--font-14)/1 var(--display); }
+.sign-in-binder-mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--fill-3); font: 700 var(--font-14)/1 var(--display); }
 .sign-in-binder-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .sign-in-binder-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--font-14)/var(--leading-14) var(--body); }
 .sign-in-binder-text .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-12); color: var(--faint); }

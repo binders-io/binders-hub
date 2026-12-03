@@ -156,9 +156,10 @@ export function foldRepeats<T extends { by: string; kind: string; text: string }
   return out
 }
 
-export function Progress({ value }: { value: number }) {
+export function Progress({ value, stalled = false }: { value: number; stalled?: boolean }) {
+  // Stalled: the work stopped where it got to (a blocked card), in grey rather than the colour of work going on.
   return (
-    <span className="progress" role="progressbar" aria-label="Progress" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+    <span className={`progress${stalled ? ' stalled' : ''}`} role="progressbar" aria-label={stalled ? 'Progress, stopped' : 'Progress'} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
       <i style={{ width: `${Math.round(value * 100)}%` }} />
     </span>
   )
@@ -226,6 +227,12 @@ export function leaveCard() {
   if ((window.history.state?.appDepth ?? 0) > 0) window.history.back()
   else go({ screen: 'flow' })
 }
+
+/** A line of activity after its actor's name: the hub writes some with the name in front ("Codex took it"), so it's said once. */
+export const afterName = (name: string, text: string) => (text.startsWith(`${name} `) ? text.slice(name.length + 1) : text)
+
+/** Words cut to a length, with an ellipsis when they were longer. */
+export const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n).trimEnd()}…` : text)
 
 export function Kbd({ children }: { children: string }) {
   return <kbd className="kbd">{children}</kbd>

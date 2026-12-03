@@ -3,7 +3,7 @@
 .delivery .delivery-column { width: min(1120px, 100%); }
 .delivery-empty { border-radius: var(--r-lg); border: 1px dashed var(--line-strong); }
 .delivery-repo { display: grid; gap: var(--space-12); min-width: 0; }
-.delivery-repo-name { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.delivery-repo-name { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .delivery-repo-name a { color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
 .delivery-repo-name a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
@@ -14,9 +14,9 @@
 .env.waiting { border-color: var(--amber-line); }
 .env.failed { border-color: color-mix(in srgb, var(--red) 55%, transparent); }
 .env header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
-.env h3 { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); text-transform: capitalize; overflow-wrap: anywhere; }
+.env h3 { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); text-transform: capitalize; overflow-wrap: anywhere; }
 .env-version { min-height: 40px; display: flex; align-items: center; overflow: hidden; position: relative; }
-.env-version b { display: block; font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.env-version b { display: block; font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.03em; overflow-wrap: anywhere; }
 .env-none { font-size: var(--font-14); color: var(--muted); }
 .env-url { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--font-12); color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
 .env-url:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

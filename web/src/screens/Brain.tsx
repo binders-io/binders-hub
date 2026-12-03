@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { ArrowUp, ArrowUpRight, Bot, Brain, Check, ChevronDown, Eye, FileText, Hand, LoaderCircle, MessageSquarePlus, Network, SquareKanban, Zap, type LucideIcon } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bot, Brain, Check, ChevronDown, Eye, FileText, Hand, LoaderCircle, MessageSquarePlus, Network, ScrollText, SquareKanban, Zap, type LucideIcon } from 'lucide-react'
 import { call } from '../data/api'
 import { useActions, useHub } from '../data/store'
 import { useMayChangeBinder } from './settings/access'
@@ -8,7 +8,7 @@ import { attempt } from '../components/Toast'
 import { ConfirmButton } from '../components/ConfirmButton'
 import { citeMark, Rendered } from '../components/Rendered'
 import { onTouch, usePhone } from '../components/bits'
-import { NewCardDialog } from '../components/NewCardDialog'
+import { newSpec } from '../data/specs'
 import { SettingsLink } from '../components/SettingsLink'
 import { useKeyboardRoom } from '../components/useKeyboardRoom'
 import { Rail } from '../brain/rail/Rail'
@@ -213,7 +213,7 @@ function Proposed({ proposal }: { proposal: Proposal }) {
 }
 
 /** One question and what came of it: its answer with the citations in place, what to do with it, and the sources. */
-function Answer({ turn, onNote, onCard, onAsk, mayKeep }: { turn: Turn; onNote: (turn: Turn) => void; onCard: (turn: Turn) => void; onAsk: (question: string) => void; mayKeep: boolean }) {
+function Answer({ turn, onNote, onSpec, onAsk, mayKeep }: { turn: Turn; onNote: (turn: Turn) => void; onSpec: (turn: Turn) => void; onAsk: (question: string) => void; mayKeep: boolean }) {
   // Keeping an answer as a note or a card writes to the Binder: a reader reads it, and asks again.
   const may = useMayChangeBinder()
   const { result } = turn
@@ -324,7 +324,7 @@ function Answer({ turn, onNote, onCard, onAsk, mayKeep }: { turn: Turn; onNote: 
         {!offerAlone && result.answer && may && (
           <div className="ask-keep">
             <button type="button" className="button small quiet" disabled={!mayKeep} onClick={() => onNote(turn)}><FileText size={14} /> Save as a note</button>
-            <button type="button" className="button small quiet" disabled={!mayKeep} onClick={() => onCard(turn)}><SquareKanban size={14} /> Make a card</button>
+            <button type="button" className="button small quiet" disabled={!mayKeep} onClick={() => onSpec(turn)}><ScrollText size={14} /> Start a spec</button>
           </div>
         )}
         <p className="ask-how"><Brain size={12} aria-hidden="true" /> Found by {result.searchedBy}{result.model ? `, answered by ${result.model}` : ''}.</p>
@@ -351,7 +351,6 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   // The question on its way, shown where its answer will be.
   const [pending, setPending] = useState<string>()
   const [turns, setTurns] = useState(history)
-  const [making, setMaking] = useState<Turn>()
   // On a narrow screen, which of the two is showing; the conversation stays where it was while the other does.
   const [tab, setTab] = useState<'talk' | 'now'>('talk')
   const [typing, setTyping] = useState(false)
@@ -511,7 +510,7 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
               <header className="ask-intro">
                 <span className="ask-intro-icon" aria-hidden="true"><Brain size={22} /></span>
                 <h2>Brain</h2>
-                <p>It answers from your notes, your cards and how the work stands, and it can act on them too: it asks you first.</p>
+                <p>It answers from your specs and notes, the work they became and how it stands, and it can act on them too: it asks you first.</p>
                 <div className="brain-starters">
                   {starters.map(({ text, icon: Icon }) => (
                     <button key={text} type="button" className="brain-starter" onClick={() => askNext(text)}>
@@ -525,7 +524,7 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
 
             <div className="brain-log" role="log" aria-live="polite" aria-label="Conversation with the Brain">
               {turns.map((turn) => (
-                <Answer key={turn.id} turn={turn} mayKeep={!!target} onAsk={askNext} onNote={(t) => { if (target) go({ screen: 'notes', id: store.addNote(target, undefined, noteText(t, target)) }) }} onCard={setMaking} />
+                <Answer key={turn.id} turn={turn} mayKeep={!!target} onAsk={askNext} onNote={(t) => { if (target) go({ screen: 'notes', id: store.addNote(target, undefined, noteText(t, target)) }) }} onSpec={(t) => { if (target) go({ screen: 'notes', id: newSpec(store, target, t.question, answerText(t.result.answer?.parts ?? [])) }) }} />
               ))}
 
               {pending && (
@@ -589,7 +588,6 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
       </aside>
 
       <AnimatePresence>
-        {making?.result.answer && <NewCardDialog key="card" binderId={target} title={making.question} brief={answerText(making.result.answer.parts)} onClose={() => setMaking(undefined)} />}
       </AnimatePresence>
     </div>
   )

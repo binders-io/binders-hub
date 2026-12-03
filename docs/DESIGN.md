@@ -177,7 +177,75 @@ deployed, and its activity.
   post that fails is tried again after a minute, then five, then every thirty, with the rows still waiting.
 - A card's words (title, brief, done-when, size) can be changed while it's proposed or ready, or blocked with nobody on
   it. What Distill proposed opens in place on the board, and Edit first puts it in Proposed as a card to change.
-- Keyboard first: ⌘K for everything, number keys for the screens.
+- Work starts from a spec. A spec is a note that says what to build (its Why, What, Done when and Not now), read by
+  Distill, which proposes the work in it; nothing reaches the board until someone accepts it. New spec (S, from
+  anywhere, and beside search in the sidebar) makes one in the binder's Specs folder, made the first time it's needed
+  and listed first in the tree, and opens it with its title chosen to type over (`web/src/data/specs.ts`). There's no
+  New card: the board's cards come from specs. Notes is called Specs in the sidebar; its address is still `#/notes`.
+- Keyboard first: ⌘K for everything, number keys for the screens, S for a new spec, N for a plain note, and ⌘\\ to fold
+  the sidebar to a rail of icons (remembered in the browser). The sidebar's screens are in three groups under Home and
+  the Brain: Build (Specs, Board, Change sets), Ship (Timeline, Delivery) and Agents (Network, Agents), with
+  Settings at its foot.
+- The Network (`web/src/screens/Network.tsx`) draws the binder as it moves: the hub at the middle, its agents around it
+  with the cards they hold in orbit, the cards ready for the next agent queued close in, the people the work waits on
+  down the side, and a change set's cards joined where they ship together. Lines carry sparks the way the work flows
+  (an agent building, a question going to you), and a card an agent takes travels from the queue to it. Pressing a node
+  shows what it holds; beside it, the latest of what happened across the network.
+- Home opens on mission control: the agent network small and live (`NetworkMap compact`, the Network screen's own
+  canvas), on a panel that stays dark in either theme, with what's building, what asks you and what's queued over it.
+  Going from one screen to another crossfades the screen alone (the View Transitions API, where the browser has it and
+  motion is welcome); the frame and the sidebar hold still.
+- A card's page tells its session as one stream, read as a chat: the agent's words on the left beside its picture, a
+  person's on the right in a bubble, the agent's work between as "Worked for 11m · 6 steps · 5 edits" groups that fold
+  (the latest open), and what it's doing now at the foot while it works, then the box to write to it. The raw session
+  is under Log.
+- Revoking an agent is for good, and the page says so: with every agent revoked, Agents and Home say "No agents working
+  here now" and how many were revoked rather than "No agents yet"; the revoked are listed apart, folded, with whose
+  they were; and a schedule left with a revoked agent says in amber that it runs for no one.
+- A spec's strip counts Why, What and Done when and says Ready once they're written; Not now reads lighter, as
+  optional. A suggested change to a note reads as a review: who suggested it with their picture and when, why, the
+  change, and what was said under it, each with a picture; its tab counts the open ones.
+- A phone's board opens on the first column with something in it, what waits on you first (Proposed, which it calls
+  New, then Blocked, In review, Working), and its stage switch moves the columns alone, never the page round them. A
+  blocked card's bar stops in grey, with Blocked said in red.
+- A toast is a soft dark pill with its mark first (a green tick when done, a warning when not), springing in. Who
+  reviewed a Challenge is one line of short pieces, ending "Didn't see the author's log", the whole of that on a hover.
+- A change set's merge order says when the hub tried a pull request and couldn't ("Didn't merge", or Conflicts), its
+  reason on a hover; the change sets list gives a title two lines before cutting it. A card an agent is on shows what
+  it's doing now in its session even before it has said anything.
+- In the tree a spec carries a small ring where a note's page icon goes: an arc lit for each of Why, What and Done when
+  that's written, and a filled tick once all three are, ready to distill. A long spec whose first words stop inside a
+  section that might go on shows the plain page instead of a guess.
+- The Network's pipeline is in one ink: labels muted, numbers plain, red only for what's blocked and the accent for what's
+  being built. A picked agent shows its last twelve hours as bars and what it said lately. Across the Network a question
+  is amber only while it still waits; one answered reads as any other line.
+- A dialog is drawn at the end of the page, outside the screen that opened it, and solid: a field focused in it no
+  longer scrolls the screen and the frame behind (which pushed the top bar out of view), and nothing shows through it.
+  The frame round the screens clips and never scrolls.
+- Sign-in, on a wide window: the hero's hub carries the Binders mark, a slow pulse goes out from it and the inner agents'
+  lines turn with them; beside it the form stands open on the page, "Sign in to Binders Hub", with no box and no second
+  logo. A narrow window keeps the card.
+- New spec (or S) with nothing typed opens the blank spec you started and never wrote in, rather than leave another
+  "New spec" in the folder. On a phone, Home's network is a glance: the agents alone round the hub, out at the corners,
+  and the timeline keeps to three times along its axis.
+- The timeline's bars each take their phase's colour with a firm left edge (the accent while an agent works, amber while
+  it waits on you, slate while it merges, green once live); a bar still going drifts with slow stripes, and the steps
+  an agent took under it show as a rug of short ticks.
+- Agents opens on four numbers for the day (agents and how many are online, building now, handed back today, tokens
+  and their cost), and each agent card carries a small bar chart of its last twelve hours, one bar a half hour, the
+  last hour in the accent: who has been busy reads before who is online.
+- A change set shows its pull requests in the order they merge, across repos, as chips joined by a line, each saying
+  how it stands (ready, checks running, checks failed, conflicts, merged). ⌘K is laid out as a launcher, each row's icon
+  in a tile and the keys it answers to along its foot.
+- A spec carries a strip over its words: its sections ticked as each gets words of its own, and Distill it once its
+  Why, What and Done when are written (`specProgress` in `web/src/data/specs.ts`). The tree always shows the open note,
+  opening the folders it's in.
+- An inbox in the top bar counts what waits on you and opens the same list Home has, from any screen; the sidebar's own
+  counts stay quiet, so the call for attention is in one place. Signing in is a split screen on a wide window: what
+  Binders is beside the way in.
+- Home's line has two modes, as an agent's prompt does: Ask takes the words to the Brain; Spec starts a spec from them and
+  opens it, with its Why chosen to write. Tab switches while it's empty. Under the Brain's answer, Start a spec does the
+  same with the question as its title and the answer as its What.
 - It works on a phone. A tab bar for the main screens, the sidebar as a menu, the board a column a screen with a
   row of stages over it, a note with Note, Chat and Distill each filling the screen, one at a time, and 44px to press
   wherever there's a touchscreen (a mouse keeps the denser sizes). What's on a right-click is on a ⋯ too, and what's
@@ -188,12 +256,20 @@ deployed, and its activity.
 - Motion that shows what happened: a card travels when an agent takes it, a check fills in as it runs.
 - The board can set aside what Distill proposed and nobody has accepted or dismissed yet, and each browser remembers
   that. It only leaves the board: Home, the nav and the notes list still count it, and its note still shows it.
-- White on black, or ink on a cool paper, following the system unless you pick one. Colour for state: green done, blue
-  running, amber waiting on you, violet in review, red failed. Light mode is layered (a tinted canvas, a deeper sidebar,
-  white cards and tiles with a soft shadow) and adds an indigo accent for primary buttons and progress. In both, every
-  text tone keeps 4.5:1 on each of its surfaces. Nunito for headings, Nunito Sans for text.
+- White on black, or ink on white, following the system unless you pick one. The screen is a rounded panel inset in a
+  grey frame that the sidebar sits on, as an app window's content is. Light mode is neutral greys with no tint: a grey
+  frame, a near-white page, white cards held by a hairline, near-black for what you press. One indigo accent, in both
+  themes, for what's moving (progress) and where focus is; otherwise colour is for state: green done, blue running,
+  amber waiting on you, violet in review, red failed. In both, every text tone keeps 4.5:1 on each of its surfaces.
+  Type is the platform's own (SF Pro on a Mac, Segoe UI Variable on Windows, Inter where it's installed), so nothing is
+  downloaded; icons are Lucide at one stroke weight (1.75), heavier only for ticks and arrows that must read small.
 - Notes: binders and folders as a tree (each folder a folder in the notes repo), a block editor that saves as Markdown,
-  one commit when the typing pauses, and a note's path in the repo shown under its title.
+  one commit when the typing pauses, and a note's path in the repo shown under its title. Several notes can be selected
+  in the tree, as in the Finder (⌘-click, Shift-click for a run; Select in a row's ⋯ on a phone), then moved together
+  or deleted together, each with one Undo; dragging one of them takes them all. A note dropped on another note goes
+  into that note's folder, and a closed folder held under a drag opens. The words take the room they're given: a
+  column of 860px with the list and the side open, wider with either closed, and the whole pane, less a margin, with
+  both closed or full screen.
 
 Stack: TypeScript end to end. React and Vite for the web app; Node (23.6 or newer) for the hub, with MCP's TypeScript SDK.
 Hosting: self-hosted, with Docker Compose (hub and Redis), plain Docker, Kubernetes with Helm, AWS ECS or Node with
@@ -523,11 +599,11 @@ Three settings that build on each other, all off by default.
 
 **Hearing while it works.** What people write on a card reaches a running agent without stopping it: through Claude Code's hooks after each tool call and at the end of its turn, or from `binders inbox`. One that doesn't take it within 90 seconds is stopped and told, as before.
 
-**One socket for many terminals.** The web app's multiplexer opens every pane on one socket (`/api/me/terminals/mux`, across all the binders a person is in): each message names its pane, and each `open` is checked as one terminal's route is (the agent's owner, in a binder they don't only read, from the hub's own pages). `GET /api/me/terminals` lists every terminal on every machine a person owns, and the socket sends it again when one opens, ends or is renamed. A pane whose socket has more than 8 MB waiting is let go and told to open again, which brings what its terminal wrote so far. The runner's side doesn't change: each pane is a viewer of its own. The hub takes a runner's messages in order, so the list of terminals it sends straight after its hello isn't lost while its token is checked.
-
-**Terminals, the multiplexer.** The web app's Terminals screen (`#/terminals`, `web/src/screens/Terminals.tsx`) lays out terminals the way tmux does: workspaces as tabs, each a tiling layout of panes split right or down, resized by their dividers, zoomed, closed. A pane is a terminal on any machine of the person's, in any binder (picked from the list the socket keeps, new or one already open), a card (its parts, their stages and agents), or a compact board. Every pane goes through the one socket (`web/src/data/mux.ts`), which comes back after the hub restarts or the network drops and opens each pane again by its terminal. Keys go to the focused terminal; Ctrl-Space, then `|` or `-` splits, arrows move, `x` closes (the terminal goes on), `z` zooms, `c` adds a workspace, a digit picks one, and `?` lists them all. The layout is the person's, kept by the hub (`/api/me/layouts`) and in the browser, so it comes back on another device; on a phone it's one pane at a time. A card with parts opens as a cockpit (Open in Terminals on its page): a workspace with the card beside a pane for each part's live run.
-
-**Live terminals.** Claude Code runs in its own interface in a held terminal its owner can open from the card, watch, type to and take over. Its hooks tell the card what it does. A run whose turn ends with the card unfinished is reminded once, then ended, unless a person has typed to it: then it's theirs until they're done. Before it starts in a folder the runner made (a card's worktree or shared tree), the runner marks that folder trusted in Claude Code's own settings (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR`'s), since no one is at the screen to answer its "Do you trust this folder?" question and the run would sit there until stopped as stuck. A person's own folders, and the workspace itself, still ask.
+**No terminals in the web app.** The web app used to open an agent's terminal, and lay several out side by side as a
+multiplexer; both are gone, as they never became what they were meant to be. The runner still runs each card in a
+terminal of its own on its machine (held runs, and its hooks that tell the card what it does), and the hub's terminal
+routes are still there for it, unused by the web app. What an agent did shows on its card, in its steps and its
+session; a permission it asks for is answered on the card.
 
 **Permissions on the card.** A live run's `PermissionRequest` hook puts what Claude Code wants to do on the card, with Allow and Deny for the agent's owner, as only they open a terminal on its machine. An answer goes back through the hook that asked, tied to that request, so nothing an agent writes to the card can approve anything. No answer in nine minutes, a person typing in its terminal, or a runner that goes away, and the hook returns nothing: Claude Code asks in its own terminal, as it would have.
 

@@ -9,9 +9,10 @@ work: cards are issues in each binder's repo, and notes are Markdown in a Git re
 - `hub/`: the server. A change log on Redis Streams; sign-in with GitHub; cards saved as GitHub Issues; GitHub's
   webhooks for issues, pull requests, checks, workflow runs and deployments; approving and merging change sets on
   GitHub; notes committed to Git; a live feed over WebSocket; and the MCP server agents connect to.
-- `web/`: the web app. Home (what the agents are doing, and what waits on you), the Board, Notes (a Markdown editor
-  with live preview, [[links]], tables and Mermaid, and Distill), each card full screen, Change sets, Delivery, Agents,
-  the Brain and Settings. It works on a phone too.
+- `web/`: the web app. Home (what the agents are doing, what waits on you, and one line to ask the Brain or start a
+  spec), Specs (the notes work starts from: a Markdown editor with live preview, [[links]], tables and Mermaid, and
+  Distill), the Board, each card full screen, Change sets, Timeline, Delivery (each repo's environments, what promoting would bring, and the runs), the Network (the agents and the work moving between
+  them, live), Agents, the Brain and Settings. It works on a phone too.
 - `runner/`: keeps an agent taking cards on the machine where the code is (see below).
 - `shared/`: what they all use: the model, the changes, and the code that applies them.
 - `demo/`: a throwaway hub of invented data, and the site's screenshots taken from it (see its README).

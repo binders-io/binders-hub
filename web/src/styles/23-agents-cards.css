@@ -2,7 +2,7 @@
 .agent-card { display: flex; flex-direction: column; gap: var(--space-12); min-width: 0; padding: var(--space-16); border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); }
 .agent-card > header { display: flex; align-items: center; gap: var(--space-12); min-width: 0; }
 .agent-name { min-width: 0; display: grid; gap: 2px; }
-.agent-card h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.agent-card h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .agent-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
 .agent-piece { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .agent-piece:not(:last-child)::after { content: "·"; margin: 0 6px; color: var(--faint); }

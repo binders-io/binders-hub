@@ -33,7 +33,9 @@ afterEach(() => {
 describe('the sidebar', () => {
   it('follows the work: the board is called Board, and the Brain has its place', async () => {
     await open('#/home')
-    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Timeline', 'Delivery', 'Agents', 'Terminals', 'Settings'])
+    expect(sidebar().getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Specs', 'Board', 'Change sets', 'Timeline', 'Delivery', 'Network', 'Agents', 'Settings'])
+    expect([...document.querySelectorAll('.nav-label')].map((p) => p.textContent)).toEqual(['Build', 'Ship', 'Agents'])
+    expect(sidebar().getByRole('link', { name: /^Network/ }).getAttribute('href')).toBe('#/network')
     expect(sidebar().getByRole('link', { name: /^Board/ }).getAttribute('href')).toBe('#/flow')
     expect(sidebar().getByRole('link', { name: /^Brain/ }).getAttribute('href')).toBe('#/brain')
     expect(sidebar().queryByRole('link', { name: /^Work/ })).toBeNull()
@@ -46,7 +48,40 @@ describe('the sidebar', () => {
       fireEvent.keyDown(window, { key })
       hashes.push(window.location.hash)
     }
-    expect(hashes).toEqual(['#/home', '#/brain', '#/notes', '#/flow', '#/changes', '#/delivery', '#/agents', '#/terminals', '#/settings'])
+    expect(hashes).toEqual(['#/home', '#/brain', '#/notes', '#/flow', '#/changes', '#/delivery', '#/agents', '#/network', '#/settings'])
+  })
+
+  it('folds to a rail of icons and back, with ⌘\\ or its button, and remembers it', async () => {
+    await open('#/home')
+    expect(document.querySelector('.sidebar')!.classList.contains('rail')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Make the sidebar a rail' }))
+    expect(document.querySelector('.sidebar')!.classList.contains('rail')).toBe(true)
+    expect(sidebar().getByRole('link', { name: /^Board/ }).getAttribute('title')).toBe('Board')
+    expect(window.localStorage.getItem('binders-hub-rail')).toBe('1')
+    fireEvent.keyDown(window, { key: '\\', metaKey: true })
+    expect(document.querySelector('.sidebar')!.classList.contains('rail')).toBe(false)
+    window.localStorage.removeItem('binders-hub-rail')
+  })
+
+  it('starts a new spec from anywhere, its button beside search or S, in the binder’s Specs folder', async () => {
+    const { posted } = standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], cards: [] }), spaces)
+    await open('#/home')
+    expect(within(document.querySelector('.side-actions') as HTMLElement).queryByRole('button', { name: 'New card' })).toBeNull()
+    fireEvent.click(within(document.querySelector('.side-actions') as HTMLElement).getByRole('button', { name: 'New spec' }))
+    const changes = () => posted.flatMap((p) => p.changes).map((c) => c.change)
+    await waitFor(() => expect(changes().find((c) => c.type === 'folder.put' && c.folder.name === 'Specs')).toBeTruthy())
+    await waitFor(() => expect(changes().find((c) => c.type === 'note.put')).toBeTruthy())
+    const spec = changes().find((c) => c.type === 'note.put')
+    expect(spec).toMatchObject({ note: { binderId: 'b1', title: 'New spec' } })
+    expect(window.location.hash).toBe(`#/notes/${(spec as { note: { id: string } }).note.id}`)
+    // Asked again before a word is written in it, it opens the same one: no second "New spec", and no second folder.
+    const first = window.location.hash
+    await open('#/home')
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS' })
+    await waitFor(() => expect(window.location.hash).toBe(first))
+    expect(changes().filter((c) => c.type === 'note.put')).toHaveLength(1)
+    expect(changes().filter((c) => c.type === 'folder.put' && c.folder.name === 'Specs')).toHaveLength(1)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('shows each screen’s key beside its name, and marks the one you’re on', async () => {
@@ -76,10 +111,10 @@ describe('the board’s name', () => {
 describe('on a phone', () => {
   beforeEach(asPhone)
 
-  it('has Home, the Brain, Board, Notes and Agents in the tab bar, Change sets and the rest in the menu', async () => {
+  it('has Home, the Brain, Board, Specs and Agents in the tab bar, Change sets and the rest in the menu', async () => {
     await open('#/flow')
     const bar = within(screen.getByRole('navigation', { name: 'Main screens' }))
-    expect(bar.getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Board', 'Notes', 'Agents'])
+    expect(bar.getAllByRole('link').map(nameOf)).toEqual(['Home', 'Brain', 'Board', 'Specs', 'Agents'])
     expect(bar.getByRole('link', { name: /^Board/ }).getAttribute('aria-current')).toBe('page')
     expect(bar.getByRole('link', { name: /^Brain/ }).getAttribute('href')).toBe('#/brain')
     expect(bar.queryByRole('link', { name: /^Change/ })).toBeNull()
@@ -115,7 +150,7 @@ describe('on a phone', () => {
     const topbar = within(document.querySelector('.topbar') as HTMLElement)
     const where = topbar.getByRole('button', { name: 'Acme: open the menu' })
     expect(where.textContent).toBe('Acme')
-    expect(topbar.getByRole('heading', { level: 1 }).textContent).toBe('Notes')
+    expect(topbar.getByRole('heading', { level: 1 }).textContent).toBe('Specs')
     expect(screen.queryByRole('dialog', { name: 'Menu' })).toBeNull()
     fireEvent.click(where)
     expect(await screen.findByRole('dialog', { name: 'Menu' })).toBeTruthy()
@@ -173,7 +208,7 @@ describe('⌘K', () => {
   it('goes to the screens in the sidebar’s order, Board and the Brain among them', async () => {
     await mount(<UIContext.Provider value={ui('b1')}><Palette onClose={() => {}} /></UIContext.Provider>)
     const go = within(screen.getByRole('group', { name: 'Go to' }))
-    expect(go.getAllByRole('option').map((o) => o.querySelector('span')!.textContent)).toEqual(['Home', 'Brain', 'Notes', 'Board', 'Change sets', 'Delivery', 'Agents', 'Terminals', 'Settings', 'Your account'])
+    expect(go.getAllByRole('option').map((o) => o.querySelector('span')!.textContent)).toEqual(['Home', 'Brain', 'Specs', 'Board', 'Change sets', 'Timeline', 'Delivery', 'Network', 'Agents', 'Settings', 'Your account'])
     fireEvent.click(go.getByRole('option', { name: /^Board/ }))
     expect(window.location.hash).toBe('#/flow')
   })

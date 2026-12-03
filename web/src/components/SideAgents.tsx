@@ -1,9 +1,7 @@
 import { useState } from 'react'
-import { ChevronRight, CircleAlert, SquareTerminal } from 'lucide-react'
+import { ChevronRight, CircleAlert } from 'lucide-react'
 import type { Agent, Card } from '../data/model'
 import { isListening, isOnline, sameList, useActions, useHub, usePresence, type State } from '../data/store'
-import { toolInfo } from '../../../shared/agents.ts'
-import type { TerminalInfo } from '../../../shared/terminal.ts'
 import { href } from '../route'
 import { useMayChangeBinder } from '../screens/settings/access'
 import { AgentAvatar, stageTone } from './bits'
@@ -22,20 +20,14 @@ function readClosed(): Set<string> {
 /** What agents hold: cards being worked, and cards they asked about, which wait in Blocked until someone answers. */
 const heldCards = (state: State) => state.cards.filter((c) => c.agentId && (c.stage === 'working' || (c.stage === 'blocked' && c.needsYou)))
 
-/** A terminal's name in a list: its own, else its tool's. */
-export const terminalLabel = (session: TerminalInfo) => session.name || session.tool
-
 /**
- * Who's working on what: each agent, how it stands, and under it the cards it holds (a question for you first) and,
- * on the agents you own, the terminals open on its machine, with a button to open one. Drop a card on an agent to give
- * it the card.
+ * Who's working on what: each agent, how it stands, and under it the cards it holds (a question for you first). Drop a
+ * card on an agent to give it the card.
  */
 export function SideAgents({ agents }: { agents: Agent[] }) {
   const { giveCard } = useActions()
   const holding = useHub(heldCards, sameList)
-  const terminals = useHub((state) => state.terminals)
-  const me = useHub((state) => state.me?.user.login.toLowerCase())
-  // A reader sees who's working on what; giving a card away, a terminal and setting up a machine are for those who may change it.
+  // A reader sees who's working on what; giving a card away and setting up a machine are for those who may change it.
   const may = useMayChangeBinder()
   usePresence()
   const [closed, setClosed] = useState(readClosed)
@@ -59,14 +51,11 @@ export function SideAgents({ agents }: { agents: Agent[] }) {
 
   return (
     <div className="side-section side-agents">
-      <h2>Agents</h2>
+      <h2>At work</h2>
       {sorted.map((agent) => {
         const cards = held(agent)
-        const mine = may && agent.owner.toLowerCase() === me
-        const terminalTool = !isModelAgent(agent) && (agent.runner?.tool ?? 'claude') !== 'custom' && !toolInfo(agent.runner?.tool ?? 'claude').noTerminal && agent.runnerSeen?.platform !== 'win32'
-        const open = mine ? terminals[agent.id]?.sessions ?? [] : []
         const asks = cards.filter((c) => c.needsYou).length
-        const has = cards.length + open.length > 0
+        const has = cards.length > 0
         const shown = has && !closed.has(agent.id)
         const busy = cards.filter((c) => c.stage === 'working')
         const status = asks ? `${asks === 1 ? 'A question' : `${asks} questions`} for you`
@@ -89,23 +78,10 @@ export function SideAgents({ agents }: { agents: Agent[] }) {
                 </span>
                 {(isModelAgent(agent) ? modelReady(agent) : isOnline(agent)) && <i className="online" title={isModelAgent(agent) ? 'Ready' : 'Online'} />}
               </a>
-              {mine && terminalTool && (
-                <a className="side-terminal" href={href({ screen: 'terminal', id: agent.id })} title={`${toolInfo(agent.runner?.tool ?? 'claude').name} in a terminal on its machine`} aria-label={`Open ${agent.name} in a terminal`}>
-                  <SquareTerminal size={14} />
-                </a>
-              )}
             </div>
             {shown && (
               <ul className="side-agent-items">
                 {cards.map((card) => <CardItem key={card.id} card={card} />)}
-                {open.map((session) => (
-                  <li key={session.sid}>
-                    <a href={href({ screen: 'terminal', id: agent.id, sid: session.sid })} title={session.dir}>
-                      <SquareTerminal size={12} className="side-item-icon" />
-                      <span>{terminalLabel(session)}</span>
-                    </a>
-                  </li>
-                ))}
               </ul>
             )}
           </div>

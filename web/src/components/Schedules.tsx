@@ -185,6 +185,8 @@ function nextOf(s: Schedule) {
  */
 export function ScheduleRows({ schedules }: { schedules: Schedule[] }) {
   const { state } = useStore()
+  // An agent revoked since the schedule was set: it runs for no one.
+  const gone = (id: string) => state.agents.some((a) => a.id === id && a.revoked)
   const may = useMayChangeBinder()
   const [open, setOpen] = useState<string>()
   return (
@@ -196,7 +198,7 @@ export function ScheduleRows({ schedules }: { schedules: Schedule[] }) {
           const name = note ? note.title : 'A deleted note'
           return (
             <Row key={s.id} icon={<CalendarClock size={16} />} title={name}
-              meta={`${describeCron(s.cron)} · ${s.agentId ? nameFor(state, s.agentId) : 'any agent'} · ${s.failing ?? (s.enabled ? (next ? `next ${when(next, s.tz)}` : 'never comes round') : 'off')}`}
+              meta={`${describeCron(s.cron)} · ${s.agentId ? `${nameFor(state, s.agentId)}${gone(s.agentId) ? ' (revoked)' : ''}` : 'any agent'} · ${s.failing ?? (s.enabled ? (next ? `next ${when(next, s.tz)}` : 'never comes round') : 'off')}`}
               status={s.failing ? <Status tone="bad">Failing</Status> : s.enabled ? undefined : <Status tone="off">Off</Status>}
               onPress={note ? () => setOpen(s.noteId) : undefined}
               trailing={may ? <MenuButton label={`More for ${name}`} items={[
@@ -217,6 +219,8 @@ export function ScheduleRows({ schedules }: { schedules: Schedule[] }) {
 /** Schedules as rows: when, for whom, what came of the last run, and what can be done to each. */
 export function ScheduleList({ schedules, onEdit, showNote = true }: { schedules: Schedule[]; onEdit?: (schedule: Schedule) => void; showNote?: boolean }) {
   const { state } = useStore()
+  // An agent revoked since the schedule was set: it runs for no one.
+  const gone = (id: string) => state.agents.some((a) => a.id === id && a.revoked)
   // Running, pausing, editing and deleting a schedule change the Binder: a reader reads when each one runs.
   const may = useMayChangeBinder()
   return (
@@ -231,6 +235,7 @@ export function ScheduleList({ schedules, onEdit, showNote = true }: { schedules
             <div className="schedule-text">
               {showNote && <a href={href({ screen: 'notes', id: s.noteId })}>{note ? note.title : 'A deleted note'}</a>}
               <b>{describeCron(s.cron)} <span className="faint">({s.tz})</span> · {s.agentId ? nameFor(state, s.agentId) : 'any agent'}</b>
+              {s.agentId && gone(s.agentId) && <span className="schedule-gone">{nameFor(state, s.agentId)} was revoked: this runs for no one until it’s given another agent.</span>}
               <span className="faint">
                 {s.enabled ? (next ? `Next ${when(next, s.tz)}` : 'Never comes round') : 'Off'}
                 {s.lastSkipped && !s.failing ? ` · ${s.lastSkipped}` : last ? <> · last run <a href={href({ screen: 'work', id: last.id })}>{ago(s.lastRun)}</a></> : ''}

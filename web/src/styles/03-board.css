@@ -32,7 +32,7 @@
 .columns { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(172px, 1fr); gap: var(--space-12); padding: var(--space-16) var(--space-24) var(--space-24); overflow-x: auto; }
 .column { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--r-lg); background: var(--column); border: 1px solid var(--line); transition: border-color var(--dur-fast), background var(--dur-fast); }
 .column header { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-12) var(--space-12) 10px 14px; cursor: default; }
-.column h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 800 var(--font-14)/var(--leading-14) var(--display); letter-spacing: -0.005em; }
+.column h2 { margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 var(--font-14)/var(--leading-14) var(--display); letter-spacing: -0.005em; }
 .column header .num { flex: none; min-width: 22px; height: 20px; padding: 0 7px; border-radius: var(--r-pill); background: var(--fill-2); text-align: center; font: 700 var(--font-12)/20px var(--body); color: var(--muted); }
 .column-cards { display: flex; flex-direction: column; gap: var(--space-8); padding: 0 var(--space-8) var(--space-8); overflow-y: auto; min-height: 0; }
 .column-empty { padding: var(--space-24) var(--space-8); text-align: center; font-size: var(--font-12); line-height: var(--leading-12); color: var(--faint); border: 1px dashed var(--line); border-radius: var(--r); }
@@ -105,7 +105,7 @@
 /* What's been happening, beside the board or over it. */
 .feed { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
 .feed header { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-16) var(--space-12) var(--space-8) var(--space-16); }
-.feed h2 { margin: 0; font: 800 var(--font-14)/var(--leading-14) var(--display); }
+.feed h2 { margin: 0; font: 700 var(--font-14)/var(--leading-14) var(--display); }
 .feed-close { margin-left: auto; }
 .feed ol { list-style: none; margin: 0; padding: 0 var(--space-8) var(--space-16); overflow-y: auto; }
 .feed-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: var(--space-8); border-radius: var(--r-sm); }

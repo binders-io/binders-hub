@@ -1,0 +1,40 @@
+/* ---------- Delivery, refined ----------
+   The day in four numbers over the environments; each environment says what Promote would bring it and keeps its recent
+   deploys a press away; the runs narrow to one kind at a time. */
+
+.delivery-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-8); }
+.delivery-stat { display: grid; gap: 4px; min-width: 0; padding: 12px 14px; border-radius: var(--r); background: var(--tile); box-shadow: var(--tile-shadow); }
+.delivery-stat span { display: flex; align-items: center; gap: 6px; font: 500 var(--font-12)/1.2 var(--body); color: var(--muted); }
+.delivery-stat span svg { color: var(--faint); }
+.delivery-stat b { font: 700 var(--font-20)/1.15 var(--display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.delivery-stat em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--font-12)/1.3 var(--body); font-style: normal; color: var(--faint); }
+.delivery-stat.waiting b, .delivery-stat.waiting span svg { color: var(--amber); }
+.delivery-stat.running b, .delivery-stat.running span svg { color: var(--accent); }
+
+/* The environments: the card and what's on it. */
+.env { gap: 8px; border-radius: 12px; box-shadow: none; }
+.env h3 { font-weight: 600; font-size: var(--font-14); text-transform: none; }
+.env-version b { letter-spacing: -0.03em; }
+.env-coming { display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--amber-wash); box-shadow: inset 0 0 0 1px var(--amber-line); }
+.env-coming p { margin: 0; font: 600 var(--font-12)/1.2 var(--body); color: var(--amber); }
+.env-coming ul { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.env-coming a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-13); color: var(--text-2); text-decoration: none; }
+.env-coming a:hover { color: var(--text); }
+.env-coming .mono { margin-right: 6px; font-size: var(--font-12); color: var(--text); }
+.env-history summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: var(--font-12); color: var(--muted); list-style: none; }
+.env-history summary::-webkit-details-marker { display: none; }
+.env-history summary:hover { color: var(--text); }
+.env-history ol { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.env-history li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; font-size: var(--font-12); color: var(--muted); }
+.env-history li b { color: var(--text); font-weight: 600; }
+.promote .button.primary { box-shadow: 0 6px 16px -10px var(--shadow-color); }
+
+/* The runs, narrowed. */
+.run-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--space-12); }
+.run-filters button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--r-pill); border: 1px solid var(--line); font: 500 var(--font-12)/1 var(--body); color: var(--muted); transition: border-color var(--dur-fast), color var(--dur-fast); }
+.run-filters button:hover { border-color: var(--line-strong); color: var(--text); }
+.run-filters button[aria-pressed="true"] { border-color: var(--line-strong); background: var(--selected); color: var(--text); font-weight: 600; box-shadow: var(--selected-shadow); }
+.run-filters .num { color: var(--faint); font-weight: 500; }
+.run-filters button.has-failed .num { color: var(--red); }
+
+@media (max-width: 900px) { .delivery-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

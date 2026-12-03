@@ -13,7 +13,7 @@
 /* Before anything is asked: what it is, in a line, and four things to ask, each a kind of answer it gives. */
 .ask-intro { display: grid; justify-items: center; gap: var(--space-8); text-align: center; }
 .ask-intro-icon { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: var(--space-8); border-radius: var(--r-lg); background: var(--fill-2); color: var(--text); }
-.ask-intro h2 { margin: 0; font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; }
+.ask-intro h2 { margin: 0; font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; }
 .ask-intro p { margin: 0 auto; max-width: 50ch; color: var(--muted); font-size: var(--font-14); line-height: var(--leading-14); text-wrap: balance; }
 .brain-starters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-8); width: 100%; max-width: 580px; margin-top: var(--space-16); }
 .brain-starter { display: flex; align-items: center; gap: var(--space-12); min-height: 56px; padding: var(--space-12) var(--space-16); border-radius: var(--r); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); color: var(--text-2); font: 600 var(--font-13)/var(--leading-13) var(--body); text-align: left; transition: border-color var(--dur-fast), background-color var(--dur-fast), color var(--dur-fast); }

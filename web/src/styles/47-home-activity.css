@@ -1,7 +1,7 @@
 /* Home: the day's agent activity, in one card, with a legend of one pill an agent */
 .activity-panel { display: grid; gap: var(--space-12); padding: var(--space-16); border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); min-width: 0; }
 .activity-panel header { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
-.activity-panel h2 { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); }
+.activity-panel h2 { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); }
 .activity-total { font-size: var(--font-13); font-weight: 700; color: var(--text); }
 .activity-change { font-size: var(--font-12); color: var(--faint); }
 .activity-change.up { color: var(--green); }

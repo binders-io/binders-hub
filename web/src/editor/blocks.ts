@@ -113,7 +113,7 @@ export async function draw(source: string) {
     startOnLoad: false,
     securityLevel: 'strict',
     theme: 'base',
-    fontFamily: 'Nunito Sans, -apple-system, system-ui, sans-serif',
+    fontFamily: 'var(--body)',
     themeVariables: {
       background: colors.bg,
       primaryColor: colors.fill,

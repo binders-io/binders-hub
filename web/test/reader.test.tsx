@@ -44,7 +44,7 @@ function hubAs(role: 'reader' | 'member' | 'owner', world: () => ReturnType<type
   return stood
 }
 
-const ui = (over: object = {}) => ({ openItem: () => {}, openPalette: () => {}, binder: 'all', setBinder: () => {}, splitCard: () => {}, ...over })
+const ui = (over: object = {}) => ({ openItem: () => {}, openPalette: () => {}, binder: 'all', setBinder: () => {}, splitCard: () => {}, newSpec: () => {}, ...over })
 const withUI = (children: React.ReactNode) => <UIContext.Provider value={ui()}>{children}<Toast /><ContextMenuHost /></UIContext.Provider>
 const has = (name: string | RegExp) => screen.queryByRole('button', { name }) !== null
 
@@ -129,9 +129,10 @@ describe('the board', () => {
   const proposal = { id: 'p1', binderId: 'b1', noteId: 'n1', title: 'Add dark mode', quote: 'dark', brief: '', doneWhen: '', size: 'M' as const, by: 'a1', state: 'new' as const }
   const world = () => hubState({ cards: [card('c1', 'ready'), card('c2', 'blocked', { agentId: 'a1' })], proposals: [proposal] })
 
-  it('has no New card, no Accept, Edit first or Dismiss, and nothing to drag, for a reader', async () => {
+  it('has no New spec, no Accept, Edit first or Dismiss, and nothing to drag, for a reader', async () => {
     hubAs('reader', world)
     await mount(withUI(<Flow />))
+    expect(has(/New spec/)).toBe(false)
     expect(has(/New card/)).toBe(false)
     expect(has('Accept')).toBe(false)
     expect(has(/Edit first/)).toBe(false)
@@ -145,7 +146,8 @@ describe('the board', () => {
   it('has them all for a member', async () => {
     hubAs('member', world)
     await mount(withUI(<Flow />))
-    expect(has(/New card/)).toBe(true)
+    expect(has(/New spec/)).toBe(true)
+    expect(has(/New card/)).toBe(false)
     expect(has('Accept')).toBe(true)
     expect(has('Dismiss')).toBe(true)
     expect(document.querySelectorAll('.card-drag[draggable="true"]').length).toBe(2)
@@ -269,7 +271,7 @@ describe('a note', () => {
     expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Open', 'Copy link'])
     expect(has(/New note in/)).toBe(false)
     expect(has(/New folder in/)).toBe(false)
-    expect(screen.getByPlaceholderText('Filter notes')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Filter')).toBeTruthy()
   })
 })
 

@@ -32,7 +32,7 @@
 .view-row > * { flex: 1 1 150px; min-width: 0; }
 .view-section { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; }
 /* A part's title is a kit section's, a size down: a view sits inside a conversation. */
-.view-section-title { margin: var(--space-4) 0 0; font: 800 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
+.view-section-title { margin: var(--space-4) 0 0; font: 700 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .view-row { flex-direction: column; flex-wrap: nowrap; }
   .view-row > * { flex: none; }
@@ -43,7 +43,7 @@
 /* Words */
 .view-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; color: var(--view-ink); }
 .brain-view code { padding: 1px 5px; border-radius: var(--r-xs); background: var(--fill-2); font: 0.9em/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; }
-.brain-view strong { font-weight: 800; color: var(--text); }
+.brain-view strong { font-weight: 700; color: var(--text); }
 
 .view-list { display: grid; gap: 4px; margin: 0; padding-left: 22px; overflow-wrap: anywhere; }
 .view-list li::marker { color: var(--faint); }
@@ -69,7 +69,7 @@
 .view-stat.good { --tone: var(--green); } .view-stat.warn { --tone: var(--amber); } .view-stat.bad { --tone: var(--red); }
 .view-stat-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--font-12); line-height: var(--leading-12); font-weight: 600; overflow-wrap: anywhere; }
 .view-stat .view-tone-icon { color: var(--tone); }
-.view-stat-value { font: 800 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+.view-stat-value { font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
 .view-stat.good .view-stat-value, .view-stat.warn .view-stat-value, .view-stat.bad .view-stat-value { color: var(--tone); }
 .view-stat-detail { color: var(--muted); font-size: var(--font-12); line-height: var(--leading-12); overflow-wrap: anywhere; }
 
@@ -95,7 +95,7 @@
 
 /* Chart */
 .view-chart { margin: 0; display: grid; gap: var(--space-12); padding: var(--space-16); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--tile); box-shadow: var(--tile-shadow); min-width: 0; }
-.view-chart figcaption { font: 800 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
+.view-chart figcaption { font: 700 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
 .view-chart-plot { min-width: 0; }
 .view-svg { display: block; max-width: 100%; overflow: visible; }
 .view-svg text { font: 500 var(--font-12) var(--body); fill: var(--muted); }
@@ -122,7 +122,7 @@
 
 /* Diagram */
 .view-diagram { margin: 0; display: grid; gap: var(--space-12); padding: var(--space-16); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--tile); box-shadow: var(--tile-shadow); min-width: 0; }
-.view-diagram figcaption { font: 800 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
+.view-diagram figcaption { font: 700 var(--font-14)/var(--leading-14) var(--display); color: var(--text); overflow-wrap: anywhere; }
 .view-diagram-body { position: relative; min-width: 0; }
 .view-diagram-box { min-height: 160px; min-width: 0; max-width: 100%; overflow-x: auto; }
 .view-diagram-box.drawn { min-height: 0; }

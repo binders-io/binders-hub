@@ -180,6 +180,7 @@ export function ChangeSets({ id }: { id: string }) {
                 {firstNote && <span>From <a href={href({ screen: 'notes', id: firstNote.id })}>{firstNote.title}</a>{set.forNote && ' only'}</span>}
                 {set.debrief?.testPlan?.length ? <TestsLine set={set} /> : null}
               </div>
+              {pulls.length > 1 && <MergePath pulls={pulls} waiting={set.waiting} />}
             </div>
             {approvable ? (
               <div className="approve">
@@ -472,4 +473,39 @@ function reviewNote(set: ChangeSet) {
   const still = c.blast?.stillUsed ?? 0
   const parts = [findings.length ? `${findings.length} finding${findings.length === 1 ? '' : 's'}` : 'nothing found', high ? `${high} high` : '', still ? `${still} still used` : '']
   return parts.filter(Boolean).join(', ')
+}
+
+/** How a pull request stands on its way in, in a word and a tone. */
+function mergeStanding(pull: PullRequest, held?: string): { tone: string; word: string } {
+  if (pull.state === 'merged') return { tone: 'merged', word: 'Merged' }
+  if (pull.state === 'closed') return { tone: 'closed', word: 'Closed' }
+  // What the hub tried and couldn't: it says why on the set, the chip in a word.
+  if (held) return /conflict/i.test(held) ? { tone: 'conflict', word: 'Conflicts' } : { tone: 'conflict', word: 'Didn’t merge' }
+  const checks = checksSummary(pull.checks)
+  if (checks.state === 'failed') return { tone: 'failed', word: 'Checks failed' }
+  if (pull.mergeable === 'conflicts') return { tone: 'conflict', word: 'Conflicts' }
+  if (pull.state === 'queued') return { tone: 'running', word: 'Queued to merge' }
+  if (checks.state === 'running' || checks.state === 'queued') return { tone: 'running', word: 'Checks running' }
+  return { tone: 'ready', word: pull.state === 'approved' ? 'Approved' : 'Ready' }
+}
+
+/**
+ * The set's pull requests in the order they merge, across repos, as one line: one decision, merged in this order, each
+ * saying how it stands.
+ */
+function MergePath({ pulls, waiting }: { pulls: PullRequest[]; waiting?: ChangeSet['waiting'] }) {
+  return (
+    <ol className="merge-path" aria-label="The order they merge in">
+      {pulls.map((pull, index) => {
+        const held = waiting?.find((w) => w.prId === pull.id)?.why
+        const { tone, word } = mergeStanding(pull, held)
+        return (
+          <li key={pull.id} className={`merge-step ${tone}`} title={held ?? pull.title}>
+            <span className="merge-num" aria-hidden="true">{tone === 'merged' ? <Check size={11} strokeWidth={3} /> : index + 1}</span>
+            <span className="merge-name"><b className="mono">{pull.repo.split('/').pop()}#{pull.number}</b><em>{word}</em></span>
+          </li>
+        )
+      })}
+    </ol>
+  )
 }

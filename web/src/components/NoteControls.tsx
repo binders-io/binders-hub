@@ -12,6 +12,7 @@ import { MenuButton } from '../kit'
 import { href } from '../route'
 import { attempt, failure, toast } from './Toast'
 import { useMayChangeBinder } from '../screens/settings/access'
+import { Who, ago } from './bits'
 
 // What's kept around a note: its lock, its versions, what's proposed for it while it's locked, and whether it's the
 // guide every agent in its binder reads first.
@@ -143,10 +144,23 @@ function ProposalRow({ proposal, now, mayChange, agents }: { proposal: NotePropo
   const comment = () => void attempt(() => call('POST', `/api/note-proposals/${proposal.id}/comments`, { text: said })).then((done) => { if (done) setSaid('') })
   return (
     <section className="note-proposal">
-      <p><b>{whoIs(proposal.by, agents)}</b> <span className="faint">suggests{open ? '' : `, ${proposal.state} by ${whoIs(proposal.decidedBy ?? '', agents)}`}</span></p>
-      <p>{proposal.why}</p>
+      <header className="note-proposal-head">
+        <Who id={proposal.by} size={24} />
+        <p><b>{whoIs(proposal.by, agents)}</b> <span className="faint">suggests{open ? '' : `, ${proposal.state} by ${whoIs(proposal.decidedBy ?? '', agents)}`}</span></p>
+        <time className="faint" dateTime={proposal.at}>{ago(proposal.at)}</time>
+      </header>
+      <p className="note-proposal-why">{proposal.why}</p>
       <Diff before={proposal.base} after={proposal.text} />
-      {proposal.comments.map((c, index) => <p key={index} className="note-proposal-said"><b>{whoIs(c.by, agents)}</b> {c.text}</p>)}
+      {proposal.comments.length > 0 && (
+        <ol className="note-proposal-thread">
+          {proposal.comments.map((c, index) => (
+            <li key={index}>
+              <Who id={c.by} size={20} />
+              <div><p><b>{whoIs(c.by, agents)}</b> <time className="faint" dateTime={c.at}>{ago(c.at)}</time></p><p>{c.text}</p></div>
+            </li>
+          ))}
+        </ol>
+      )}
       {open && !reads && (
         <>
           <label className="field"><span className="field-label">Talk it over</span>
@@ -248,7 +262,7 @@ function NoteReview({ note, mayChange, onClose, opening }: { note: Note; mayChan
           <>
             <div className="note-review-head">
               <div className="tabs note-review-tabs" role="tablist">
-                <button type="button" role="tab" aria-selected={tab === 'proposals'} onClick={() => setTab('proposals')}>Suggested changes</button>
+                <button type="button" role="tab" aria-selected={tab === 'proposals'} onClick={() => setTab('proposals')}>Suggested changes{mine.some((p) => p.state === 'open') && <span className="count">{mine.filter((p) => p.state === 'open').length}</span>}</button>
                 <button type="button" role="tab" aria-selected={tab === 'versions'} onClick={() => setTab('versions')}>Versions</button>
               </div>
               {note.locked && !mayChange && !reads && <button type="button" className="button small" disabled={now === undefined} onClick={() => now !== undefined && setProposing(now)}>Suggest a change</button>}

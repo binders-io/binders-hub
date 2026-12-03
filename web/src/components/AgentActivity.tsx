@@ -10,8 +10,8 @@ import { AgentAvatar } from './bits'
 const bucket = 5 * 60_000
 const step = 15 * 60_000
 const shown = 6
-const lineColours: Record<string, string> = { claude: '#e0835e', codex: '#a3a3a3', opencode: '#6cb6ff', copilot: '#c084fc', pi: '#4ade80', gemini: '#60a5fa', cursor: '#e5e5e5' }
-const spare = ['#fbbf24', '#f472b6', '#2dd4bf', '#a78bfa', '#fb923c']
+/** The lines' colours, busiest agent first: the theme's own few (index.css), so the chart sits in its palette. */
+const seriesColours = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)']
 
 interface Series {
   agent: Agent
@@ -80,15 +80,8 @@ export function AgentActivity({ agents, cards, chats }: { agents: Agent[]; cards
     for (let t = begin; t < now; t += step) points.push(t)
     points.push(now)
 
-    const colourFor = (() => {
-      const taken = new Set<string>()
-      let next = 0
-      return (agent: Agent) => {
-        const own = lineColours[agent.runner?.tool ?? agent.provider]
-        if (own && !taken.has(own)) { taken.add(own); return own }
-        return spare[next++ % spare.length]
-      }
-    })()
+    let next = 0
+    const colourFor = () => seriesColours[next++ % seriesColours.length]
     const series: Series[] = [...buckets.entries()]
       .sort((a, b) => b[1].size - a[1].size)
       .slice(0, shown)
@@ -102,7 +95,7 @@ export function AgentActivity({ agents, cards, chats }: { agents: Agent[]; cards
           for (let b = from; b <= to; b++) if (set.has(b)) n++
           return Math.min(1, n / 12)
         })
-        return { agent, colour: colourFor(agent), values, worked: set.size * bucket, tokens: used.get(id)?.tokens ?? 0, cost: used.get(id)?.cost ?? 0 }
+        return { agent, colour: colourFor(), values, worked: set.size * bucket, tokens: used.get(id)?.tokens ?? 0, cost: used.get(id)?.cost ?? 0 }
       })
     const worked = [...buckets.values()].reduce((sum, b) => sum + b.size, 0) * bucket
     return { points, series, worked, yesterday: yesterdayBuckets.size * bucket, tokens: [...used.values()].reduce((s, u) => s + u.tokens, 0), cost: [...used.values()].reduce((s, u) => s + u.cost, 0) }
@@ -152,9 +145,9 @@ export function AgentActivity({ agents, cards, chats }: { agents: Agent[]; cards
               const last = pts[pts.length - 1]
               return (
                 <g key={s.agent.id}>
-                  <path d={`${line} L ${last[0]} ${y(0)} L ${pts[0][0]} ${y(0)} Z`} fill={s.colour} opacity={0.07} />
-                  <path d={line} fill="none" stroke={s.colour} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-                  <circle cx={last[0]} cy={last[1]} r={3.5} fill={s.colour} />
+                  <path d={`${line} L ${last[0]} ${y(0)} L ${pts[0][0]} ${y(0)} Z`} style={{ fill: s.colour }} opacity={0.07} />
+                  <path d={line} fill="none" style={{ stroke: s.colour }} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                  <circle cx={last[0]} cy={last[1]} r={3.5} style={{ fill: s.colour }} />
                 </g>
               )
             })}

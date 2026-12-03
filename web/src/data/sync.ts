@@ -1,4 +1,3 @@
-import type { TerminalInfo } from '../../../shared/terminal.ts'
 import { applyChange as apply, type Change, type Entry, type HubState, type Outgoing } from '../../../shared/state.ts'
 import { forWire, isOld, leftCard, type Activity, type Card, type Presence } from '../../../shared/work.ts'
 import { lightNote, type Note } from '../../../shared/notes.ts'
@@ -318,7 +317,6 @@ export class HubConnection {
   private onEntries: (entries: Entry[]) => void
   private onPresence: (presence: Record<string, Presence>) => void
   private onStatus: (connection: Connection) => void
-  private onTerminals?: (agentId: string, open: AgentTerminals) => void
   private version: () => number
 
   constructor(handlers: {
@@ -327,9 +325,7 @@ export class HubConnection {
     status: (connection: Connection) => void
     version: () => number
     presence: (presence: Record<string, Presence>) => void
-    terminals?: (agentId: string, open: AgentTerminals) => void
   }) {
-    this.onTerminals = handlers.terminals
     this.onSnapshot = handlers.snapshot
     this.onEntries = handlers.entries
     this.onPresence = handlers.presence
@@ -369,7 +365,7 @@ export class HubConnection {
       this.onStatus('live')
     }
     socket.onmessage = (event) => {
-      const message = JSON.parse(String(event.data)) as { type: string; entries?: Entry[]; presence?: Record<string, Presence>; agentId?: string; online?: boolean; sessions?: TerminalInfo[] }
+      const message = JSON.parse(String(event.data)) as { type: string; entries?: Entry[]; presence?: Record<string, Presence>; agentId?: string; online?: boolean }
       // The hub's log doesn't go back to where this page is: the state is asked for whole, and the feed opened again from it.
       if (message.type === 'behind') {
         if (this.socket === socket) {
@@ -380,7 +376,6 @@ export class HubConnection {
         }
         return
       }
-      if (message.type === 'terminals' && message.agentId) this.onTerminals?.(message.agentId, { online: !!message.online, sessions: message.sessions ?? [] })
       if (message.type === 'entries' && message.entries) this.onEntries(message.entries)
       if (message.type === 'presence' && message.presence) this.onPresence(message.presence)
       // Something came in through a listener, or was taken back: whatever shows it asks again.
@@ -421,8 +416,3 @@ export class HubConnection {
   }
 }
 
-/** An agent's terminals, for its owner: whether its runner is linked, and those open on its machine. */
-export interface AgentTerminals {
-  online: boolean
-  sessions: TerminalInfo[]
-}

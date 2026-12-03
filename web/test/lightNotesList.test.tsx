@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe('filtering the notes list when most notes have no text here', () => {
   const rows = () => [...document.querySelectorAll('.tree-results .tree-row')].map((row) => row.querySelector('.tree-label b')?.textContent)
-  const typeIn = (words: string) => fireEvent.change(screen.getByPlaceholderText('Filter notes'), { target: { value: words } })
+  const typeIn = (words: string) => fireEvent.change(screen.getByPlaceholderText('Filter'), { target: { value: words } })
 
   beforeEach(() => {
     standInHub(() => hubState({

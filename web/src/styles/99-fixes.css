@@ -1,0 +1,49 @@
+/* ---------- Fixes for text that ran over or was cut off ---------- */
+
+/* A proposed card's two buttons on a narrow board column: each takes the room its words need, and they wrap to two
+   rows before either is squeezed, so "Accept as one card" never spills out of its button. */
+.card.proposal .proposal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.card.proposal .proposal-actions .button { flex: 1 1 auto; min-width: max-content; white-space: nowrap; justify-content: center; }
+.card.proposal .card-facts { min-width: 0; overflow: hidden; }
+.card.proposal .proposal-from { white-space: nowrap; }
+
+/* What comes next for a row on the timeline: cut short with an ellipsis before the board's edge, never cut off by it. */
+.tl-next { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+
+/* The Brain's answer to a question on Home: joined to the question it answers, the same width, not floating off it. */
+.home-waiting ul.waiting li:has(> .first) > button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.home-waiting ul.waiting li > .first { margin: 0; border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+
+/* What an agent did, on a card's page: part of the page, not a box that scrolls inside it and catches the wheel. */
+.tasks { max-height: none; overflow: visible; }
+.steps-earlier { justify-self: start; display: inline-flex; align-items: center; gap: 6px; height: var(--control-sm); margin: 0 0 var(--space-8); padding: 0 10px; border-radius: var(--r-pill); background: var(--fill-1); border: 1px solid var(--line); color: var(--muted); font: 600 var(--font-12)/1 var(--body); }
+.steps-earlier:hover { color: var(--text); border-color: var(--line-strong); }
+
+/* A ready card no one holds yet: an empty, dashed place where its agent's picture will go, leaving the room beside it
+   for the note it came from. */
+.unclaimed.any { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; border: 1px dashed var(--line-strong); color: var(--faint); }
+.card-foot .card-links { min-width: 0; display: flex; justify-content: flex-end; }
+/* The board's own New card on a wide window: the sidebar has one for every screen. */
+@media (min-width: 901px) { .board-tools-end .board-new { display: none; } }
+
+/* A note dragged over another note goes beside it, into its folder. */
+.tree-row.drop-beside { background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--line-strong); }
+
+/* Lines skipped between two hunks of a diff: a slim gap, not a blank band. */
+.d-line.hunk.gap { margin: 2px 0; line-height: 1.1; }
+.d-line.hunk.gap .d-text { color: var(--faint); letter-spacing: 0.2em; }
+
+/* The timeline's chips and its zoom, side by side: the chips a list, the zoom its own group of controls. */
+.tl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tl-bar .tl-chips { flex: 1 1 auto; min-width: 0; }
+
+/* Distill's head over what it proposed: its count, then the buttons, which wrap under it rather than squeezing their
+   own words onto two lines. */
+.proposals-head { flex-wrap: wrap; gap: var(--space-8) var(--space-12); }
+.proposals-all { align-items: center; margin-left: auto; }
+.proposals-all .button, .proposals-all .text-button { white-space: nowrap; }
+
+/* The card a line of activity is about: quiet until pointed at, not bold and underlined in every row. */
+.feed-card { font-weight: 500; color: var(--muted); text-decoration: none; }
+.feed-card:hover { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); }
+.home-feed .feed-card { font-weight: 500; color: var(--text-2); }

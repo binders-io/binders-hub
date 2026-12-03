@@ -228,34 +228,16 @@ describe('under an answer', () => {
     await waitFor(() => expect(noteSent()?.binderId).toBe('b1'))
   })
 
-  it('Make a card opens the new-card dialog with the question as its title and the answer as its brief, to fix first', async () => {
-    const { mountAsk, standInRoute } = await load()
+  it('Start a spec makes a spec from the question and the answer, in the binder’s Specs folder, and opens it', async () => {
+    const { mountAsk } = await load()
     await mountAsk(ui({ binder: 'b2' }))
-    const made = standInRoute('POST', '/api/cards', () => ({ id: 'c9', stage: 'ready' })) as Record<string, unknown>[]
     await ask('What is the plan?')
-    expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Make a card' }))
-    const dialog = within(await screen.findByRole('dialog', { name: 'New card' }))
-    expect((dialog.getByLabelText('Title') as HTMLInputElement).value).toBe('What is the plan?')
-    expect((dialog.getByLabelText(/^Brief/) as HTMLTextAreaElement).value).toBe('The answer to What is the plan?')
-    expect((dialog.getByLabelText('Part') as HTMLSelectElement).value).toBe('b2')
-    fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Write the plan' } })
-    fireEvent.click(dialog.getByRole('button', { name: 'Put on the board' }))
-    await waitFor(() => expect(made).toHaveLength(1))
-    expect(made[0]).toMatchObject({ binderId: 'b2', title: 'Write the plan', brief: 'The answer to What is the plan?' })
-    // Nothing was made until the person said so.
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  })
-
-  it('Make a card can be given up on, and makes nothing', async () => {
-    const { mountAsk, standInRoute } = await load()
-    await mountAsk()
-    const made = standInRoute('POST', '/api/cards', () => ({ id: 'c9', stage: 'ready' })) as unknown[]
-    await ask('What is the plan?')
-    fireEvent.click(screen.getByRole('button', { name: 'Make a card' }))
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'New card' })).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(made).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Start a spec' }))
+    await waitFor(() => expect(noteSent()?.binderId).toBe('b2'))
+    const spec = noteSent()!
+    expect(spec.text).toMatch(/^# What is the plan\?\n/)
+    expect(spec.text).toContain('## What\nThe answer to What is the plan?')
+    expect(window.location.hash).toBe(`#/notes/${spec.id}`)
   })
 
   it('has neither button where there’s no answer to keep', async () => {
@@ -263,7 +245,7 @@ describe('under an answer', () => {
     await mountAsk()
     await ask('What is the plan?')
     expect(screen.queryByRole('button', { name: 'Save as a note' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Make a card' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start a spec' })).toBeNull()
   })
 
   it('says an offer’s words once, in its card, when they’re the answer’s too', async () => {
@@ -303,6 +285,36 @@ describe('Home’s question line', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(askQuestion).toHaveBeenCalledWith('Why Redis?')
     expect(line.value).toBe('')
+  })
+
+  it('in Spec mode, starts a spec from the words instead of asking', async () => {
+    const harness = await import('./harness')
+    const { Home } = await import('../src/screens/Home')
+    const { UIContext } = await import('../src/ui')
+    harness.standInHub()
+    const askQuestion = vi.fn()
+    const newSpec = vi.fn()
+    await harness.mount(<UIContext.Provider value={ui({ askQuestion, newSpec })}><Home /></UIContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Spec mode' }))
+    const line = screen.getByRole('textbox', { name: 'What to build' }) as HTMLInputElement
+    expect(line.placeholder).toBe('Describe what to build, and it starts a spec…')
+    fireEvent.change(line, { target: { value: '  Add a dark mode to the pricing page  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start the spec' }))
+    expect(newSpec).toHaveBeenCalledWith('Add a dark mode to the pricing page')
+    expect(askQuestion).not.toHaveBeenCalled()
+    expect(line.value).toBe('')
+  })
+
+  it('switches between Ask and Spec with Tab while the line is empty', async () => {
+    const harness = await import('./harness')
+    const { Home } = await import('../src/screens/Home')
+    const { UIContext } = await import('../src/ui')
+    harness.standInHub()
+    await harness.mount(<UIContext.Provider value={ui({ askQuestion: () => {}, newSpec: () => {} })}><Home /></UIContext.Provider>)
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Ask your binders' }), { key: 'Tab' })
+    expect(screen.getByRole('button', { name: 'Spec mode' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'What to build' }), { key: 'Tab' })
+    expect(screen.getByRole('button', { name: 'Ask mode' }).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('is at the top, and on a phone above the waiting list', async () => {

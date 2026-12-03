@@ -66,7 +66,7 @@
 .me-row div { flex: 1; display: grid; gap: 2px; justify-items: start; }
 .me-row b { font-size: var(--font-14); }
 .app-tokens { display: grid; gap: var(--space-12); }
-.app-tokens h3 { margin: 0; font: 800 var(--font-16)/var(--leading-16) var(--display); letter-spacing: -0.005em; }
+.app-tokens h3 { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); letter-spacing: -0.005em; }
 .app-tokens p { margin: 0; font-size: var(--font-13); line-height: var(--leading-13); }
 .app-tokens > p.faint { margin-top: calc(-1 * var(--space-8)); color: var(--muted); }
 .app-tokens .status-list li { align-items: center; }
@@ -74,7 +74,7 @@
 .row-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-8); min-width: 0; }
 .rows-title > .row-title { flex-wrap: nowrap; max-width: 100%; }
 .binder-tag { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 8px 1px 2px; border-radius: var(--r-pill); background: var(--fill-3); color: var(--text-2); font: 600 var(--font-12)/1.5 var(--body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.binder-tag i { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: var(--r-pill); background: var(--surface); font: 800 10px/1 var(--display); font-style: normal; }
+.binder-tag i { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: var(--r-pill); background: var(--surface); font: 700 10px/1 var(--display); font-style: normal; }
 .status-list li .row-title { color: inherit; }
 .status-list li .binder-tag { color: var(--text-2); }
 .binder-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-8); }

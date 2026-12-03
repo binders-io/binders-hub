@@ -1,0 +1,38 @@
+/* ---------- A card's session ----------
+   What happened on the card as one stream, read top to bottom as a chat: the agent's words on the left beside its
+   picture, a person's on the right in a bubble of their own, the agent's work between as groups that fold, and what
+   it's doing now at the foot while it works. The box to write to it closes the stream. */
+
+.session-section > h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.session-live { display: inline-flex; align-items: center; gap: 6px; align-self: center; height: 20px; padding: 0 8px 0 7px; border-radius: var(--r-pill); background: var(--accent-wash); color: var(--accent); font: 600 11px/1 var(--body); }
+.session-live i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 2s ease-in-out infinite; }
+
+.session-stream { gap: 14px; margin-bottom: var(--space-16); }
+/* The agent's words: no box, the way an assistant's are in a chat; a question it asked keeps a quiet rule, and the one
+   still waiting on you an amber one. */
+.session-stream li.from-agent > div { padding: 2px 0 0; border: 0; background: none; }
+.session-stream li.from-agent p { margin-top: 2px; color: var(--text); }
+.session-stream li.from-agent.question > div { padding: 6px 12px; border-radius: var(--r); box-shadow: inset 2px 0 0 var(--line-strong); }
+.session-stream li.from-agent.open > div { padding: 8px 12px; border-radius: var(--r); background: var(--amber-wash); box-shadow: inset 2px 0 0 var(--amber); }
+/* A person's: a bubble on the right, their picture beside it. */
+.session-stream li.from-person { grid-template-columns: minmax(0, 1fr) 24px; justify-items: end; }
+.session-stream li.from-person > :first-child { grid-column: 2; grid-row: 1; }
+.session-stream li.from-person > div { grid-column: 1; grid-row: 1; max-width: min(560px, 88%); padding: 8px 14px 10px; border: 0; border-radius: 16px 16px 4px 16px; background: var(--fill-2); }
+.session-stream li.from-person .conversation-head { justify-content: flex-end; }
+
+/* The agent's work between its words: one line that opens to the steps. */
+.session-stream li.stream-steps { display: block; }
+.stream-steps summary { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 4px 10px 4px 6px; border-radius: var(--r-pill); cursor: pointer; list-style: none; font: 500 var(--font-12)/1.3 var(--body); color: var(--muted); transition: background var(--dur-fast), color var(--dur-fast); }
+.stream-steps summary::-webkit-details-marker { display: none; }
+.stream-steps summary:hover { background: var(--fill-2); color: var(--text); }
+.stream-steps summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stream-steps summary time { flex: none; color: var(--faint); }
+.stream-chevron { flex: none; transition: transform var(--dur-fast); }
+.stream-steps details[open] .stream-chevron { transform: rotate(90deg); }
+.stream-steps .tasks { margin: 6px 0 0 18px; border-radius: 10px; box-shadow: none; }
+.session-stream .tasks { max-height: none; overflow: visible; }
+
+/* What it's doing now, while it works. */
+.session-stream li.stream-now { display: flex; align-items: center; gap: 10px; padding: 2px 0 2px 6px; font-size: var(--font-13); color: var(--accent); }
+.stream-now-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-wash); animation: pulse 1.6s ease-in-out infinite; }
+.session-section .reply { margin-top: var(--space-4); }

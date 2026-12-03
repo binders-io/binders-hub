@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { LayoutGroup, motion, AnimatePresence } from 'motion/react'
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, ListFilter, MessageCircleQuestion, OctagonAlert, Plug, Plus, Sparkles, X } from 'lucide-react'
+import { ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, ListFilter, MessageCircleQuestion, OctagonAlert, Plug, Plus, Sparkles, X } from 'lucide-react'
 import { stages, type Agent, type Card, type Proposal, type Stage } from '../data/model'
 import { asksOf, cardNumber, mayTake, meantForNow, shownStage, workModeOf } from '../../../shared/work.ts'
 import { nameFor, sameList, sameValues, useActions, useClock, useHub, type State } from '../data/store'
@@ -8,8 +8,7 @@ import { forAttention, type Waiting } from '../../../shared/waiting.ts'
 import { useWaiting } from '../data/notify'
 import { useFirst } from '../data/first'
 import { heard } from '../data/sync'
-import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, ago, checksSummary, codeRepo, stageTone, stoppedBlock, stoppedWords } from '../components/bits'
-import { NewCardDialog } from '../components/NewCardDialog'
+import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, afterName, ago, clip, checksSummary, codeRepo, stageTone, stoppedBlock, stoppedWords } from '../components/bits'
 import { useMayChangeBinder } from './settings/access'
 import { DebriefButton } from '../components/Debrief'
 import { CardMenu, cardMenuItems } from '../components/CardMenu'
@@ -39,13 +38,12 @@ export function Flow() {
   const allProposals = useHub((state) => state.proposals)
   const agents = useHub((state) => state.agents)
   const noBinders = useHub((state) => !state.binders.length)
-  // A reader sees the whole board and changes none of it: no New card, no dragging, no Accept or Dismiss.
+  // A reader sees the whole board and changes none of it: no New spec, no dragging, no Accept or Dismiss.
   const may = useMayChangeBinder()
   // Until the hub has answered once, an empty column means nothing has arrived yet.
   const loaded = useHub((state) => heard(state.sync))
   const me = useHub((state) => state.me?.user.login)
-  const { binder } = useUI()
-  const [adding, setAdding] = useState(false)
+  const { binder, newSpec } = useUI()
   const [feedOpen, setFeedOpen] = useState(false)
   const [waitingOpen, setWaitingOpen] = useState(false)
   const [viewOpen, setViewOpen] = useState(false)
@@ -177,7 +175,8 @@ export function Flow() {
               <button type="button" className="button quiet small feed-toggle" onClick={() => setFeedOpen(!feedOpen)} aria-expanded={feedOpen} aria-controls="board-feed">
                 <span className="live-dot" aria-hidden="true" />{feedOpen ? 'Hide activity' : 'Activity'}
               </button>
-              {may && <button type="button" className="button primary board-new" onClick={() => setAdding(true)} disabled={noBinders}><Plus size={16} aria-hidden="true" /><span>New card</span></button>}
+              {/* Work comes onto the board from specs: the board's own way in is a new one. */}
+              {may && newSpec && <button type="button" className="button primary board-new" onClick={() => newSpec()} disabled={noBinders}><Plus size={16} aria-hidden="true" /><span>New spec</span></button>}
             </div>
           </div>
         </div>
@@ -196,7 +195,6 @@ export function Flow() {
       <Feed cards={cards} agents={agents} close={() => setFeedOpen(false)} />
 
       <AnimatePresence>
-        {adding && may && <NewCardDialog key="new" binderId={binder === 'all' ? undefined : binder} onClose={() => setAdding(false)} />}
         {waitingOpen && <WaitingDialog key="waiting" rows={attention} onClose={() => setWaitingOpen(false)} />}
       </AnimatePresence>
     </div>
@@ -234,7 +232,10 @@ function WaitingDialog({ rows, onClose }: { rows: Waiting[]; onClose: () => void
   )
 }
 
-const shortTitles: Partial<Record<Stage, string>> = { working: 'Working', review: 'Review' }
+const shortTitles: Partial<Record<Stage, string>> = { proposed: 'New', working: 'Working', review: 'Review' }
+
+/** Where a phone's board opens: the first of these with anything in it, what waits on you first. */
+const openFirst: Stage[] = ['proposed', 'blocked', 'review', 'working', 'ready', 'live']
 
 /**
  * A phone's board is a column a screen: this switch says what's in each stage and goes to it, and follows the board as
@@ -254,10 +255,31 @@ function StageSwitch({ counts, board }: { counts: number[]; board: RefObject<HTM
     return () => columns.removeEventListener('scroll', moved)
   }, [board])
 
-  const go = (index: number) => {
-    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    board.current?.children[index]?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' })
+  // The board's columns scroll, and nothing round them: scrollIntoView would move the page too, off its edge.
+  const go = (index: number, now = false) => {
+    const columns = board.current
+    const column = columns?.children[index] as HTMLElement | undefined
+    const first = columns?.children[0] as HTMLElement | undefined
+    if (!columns || !column || !first) return
+    const calm = now || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const left = column.offsetLeft - first.offsetLeft
+    if (typeof columns.scrollTo === 'function') columns.scrollTo({ left, behavior: calm ? 'auto' : 'smooth' })
+    else columns.scrollLeft = left
   }
+
+  // Once, when the cards are in: open on a column with something in it, rather than an empty first one. Only where this
+  // switch shows, a phone's, where a column is a screen.
+  const opened = useRef(false)
+  const total = counts.reduce((n, c) => n + c, 0)
+  useEffect(() => {
+    if (opened.current || !total || !board.current) return
+    const nav = document.querySelector('.stage-chips')
+    if (!nav || getComputedStyle(nav).display === 'none') return
+    opened.current = true
+    if (counts[0]) return
+    const first = openFirst.map((id) => stages.findIndex((s) => s.id === id)).find((index) => index >= 0 && counts[index] > 0)
+    if (first !== undefined && first > 0) go(first, true)
+  }, [total]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <nav className="stage-chips" aria-label="Stages">
@@ -514,7 +536,7 @@ const Feed = memo(function Feed({ cards, agents, close }: { cards: Card[]; agent
             <motion.li key={`${event.card.id}-${event.at}-${event.text}`} layout initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={spring} className={`feed-row ${event.kind === 'question' ? 'ship' : ''}`}>
               <Who id={event.by} size={22} />
               <p>
-                <b>{nameFor({ agents }, event.by)}</b> {event.text.length > 120 ? `${event.text.slice(0, 120)}…` : event.text}
+                <b>{nameFor({ agents }, event.by)}</b> {clip(afterName(nameFor({ agents }, event.by), event.text), 120)}
                 <button type="button" className="feed-card" onClick={() => go({ screen: 'work', id: event.card.id })}>{event.card.title}</button>
               </p>
               <time className="num">{ago(event.at)}</time>
@@ -592,7 +614,10 @@ const CardView = memo(function CardView({ card, stage }: { card: Card; stage: St
             ? <span className="unclaimed client" title={card.heldBy ? `@${card.heldBy.login}’s MCP client has it` : 'Meant for an MCP client, by the name it goes by'}><Plug size={12} aria-hidden="true" /> {card.heldBy?.as ?? card.meantForName}</span>
             : agent
             ? <AgentAvatar agent={agent} size={20} live={stage === 'working'} />
-            : <span className={untakeable ? 'unclaimed none' : 'unclaimed'} title={untakeable ? 'No agent works in this binder and its repo: set an agent’s binders and repos on the Agents page, or mean this card for one.' : undefined}>{stage === 'ready' ? (untakeable ? 'No agent can take it' : 'Any agent') : ''}</span>}
+            : stage === 'ready' && !untakeable
+            // Where an agent's picture goes once one takes it: an empty place for one, the words on a hover.
+            ? <span className="unclaimed any" title="Any agent free can take it"><Bot size={12} aria-hidden="true" /><span className="sr-only">Any agent</span></span>
+            : <span className={untakeable ? 'unclaimed none' : 'unclaimed'} title={untakeable ? 'No agent works in this binder and its repo: set an agent’s binders and repos on the Agents page, or mean this card for one.' : undefined}>{stage === 'ready' ? 'No agent can take it' : ''}</span>}
         </span>
         <span className="card-links">
           {(pull || stage === 'working' || stage === 'review') && <DebriefButton card={card} inline />}
