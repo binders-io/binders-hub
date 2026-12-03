@@ -802,7 +802,10 @@ export abstract class ChangeSetService extends EnvironmentService {
       for (const { change } of entries) {
         const pullId = change.type === 'pr.update' ? change.id : change.type === 'pr.put' ? change.pull.id : undefined
         if (!pullId) continue
-        const set = this.hub.state.changeSets.find((s) => s.state === 'merging' && s.prIds.includes(pullId))
+        // One of the set's own, or an integration pull request of it: its checks passing or its approval is what the
+        // train of an integrated set waits for.
+        const integrates = change.type === 'pr.put' ? change.pull.integrates : this.hub.state.pulls.find((p) => p.id === pullId)?.integrates
+        const set = this.hub.state.changeSets.find((s) => s.state === 'merging' && (s.prIds.includes(pullId) || (!!integrates && integrates === s.id)))
         if (!set) continue
         clearTimeout(this.trainTimers.get(set.id))
         this.trainTimers.set(set.id, setTimeout(() => { this.trainTimers.delete(set.id); void this.runTrain(set.id).catch(() => undefined) }, this.trainDelayMs))
@@ -819,6 +822,16 @@ export abstract class ChangeSetService extends EnvironmentService {
     const actor: Actor = login === 'hub' ? { kind: 'hub' } : { kind: 'user', login }
     const by = set.approvedBy ?? login
     if (isIntegrated(set)) return this.trainIntegrated(set, actor, by, login, token)
+    // Integrated before, not cleanly now (a pull request in it changed and conflicts, say): it waits to be integrated
+    // again, not merged a pull request at a time, which would undo what was resolved on its integration branches.
+    const integration = set.integration
+    if (integration && integration.repos.some((r) => r.pull)) {
+      const first = integration.repos.find((r) => r.pull)!.pull!.id
+      const why = integration.state === 'running' ? 'being integrated again' : integration.state === 'conflicts' ? 'some of its pull requests conflict in its integration; they’re on the integration card' : `its integration failed (${integration.error ?? 'see the set'}); integrating again`
+      if (integration.state === 'failed') this.integrateLater(set.id)
+      await this.hub.record(actor, { type: 'set.update', id: set.id, fields: { waiting: [{ prId: first, why: `Change set #${set.number}: ${why}` }] } })
+      return
+    }
     const waiting: { prId: string; why: string }[] = []
     for (const id of set.prIds) {
       const pull = this.hub.state.pulls.find((p) => p.id === id)

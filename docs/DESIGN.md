@@ -397,7 +397,10 @@ with the Mac.
   requests in it, which are recorded merged at its merge commit (their cards live) and closed on GitHub with where they
   went. A pull request changed after it was integrated, or an integration pull request that conflicts with what its
   base gained since, holds the train and integrates the set again. A set not integrated, or with something left out,
-  merges its own pull requests as before.
+  merges its own pull requests as before; but an approved set that was integrated and isn't cleanly now waits to be
+  integrated again rather than merge its pull requests one at a time, which would undo what was resolved on its
+  integration branches. Its train runs again when one of its integration pull requests changes (checks, an approval),
+  as for one of its own.
 - A binder's members are owners, admins, members and readers, set at `PUT /api/spaces/:id/members/:login` with a `role`
   by its owners and admins (only an owner makes or unmakes owners, and the last owner can't become a reader). A reader
   (`hub/src/reader.ts`) sees everything in a binder

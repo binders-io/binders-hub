@@ -338,3 +338,31 @@ describe('the checks on a whole set failing, where each part’s own passed', ()
     assert.equal(hub.state.cards.find((c) => c.id === id)!.stage, 'ready', 'its checks still fail at the same commit')
   })
 })
+
+describe('an approved set integrated before', () => {
+  const integration = (state: NonNullable<ChangeSet['integration']>['state']): ChangeSet['integration'] => ({
+    state, at, by: 'ana', branch: 'binders/integrate/set-1',
+    repos: [
+      { repo: 'org/lib', base: 'main', head: 'lib-integrated', pull: { id: 'org/lib#50', number: 50, url: '' }, merged: ['org/lib#5'], settled: [], conflicts: [] },
+      { repo: 'org/app', base: 'main', head: 'app-integrated', pull: { id: 'org/app#60', number: 60, url: '' }, merged: ['org/app#6'], settled: [], conflicts: state === 'conflicts' ? [{ prId: 'org/app#7', files: ['seed.go'] }] : [] },
+    ],
+  })
+
+  it('waits for its integration when it isn’t clean, merging none of its pull requests one at a time', async () => {
+    const { hub, actions, asked } = await setUp('merging', integration('conflicts'))
+    await actions.runTrain('set-1')
+    assert.deepEqual(asked.merged, [], 'nothing merged a pull request at a time')
+    const set = hub.state.changeSets.find((s) => s.id === 'set-1')!
+    assert.equal(set.state, 'merging')
+    assert.match(set.waiting![0].why, /conflict in its integration; they’re on the integration card/)
+  })
+
+  it('runs its train when an integration pull request changes, not only one of its own', async () => {
+    const { hub, actions, asked } = await setUp('merging', integration('clean'))
+    actions.trainDelayMs = 5
+    actions.watchTrains()
+    await hub.record({ kind: 'hub' }, { type: 'pr.update', id: 'org/lib#50', fields: { checks: [{ name: 'ci', state: 'passed' }] } })
+    await new Promise((done) => setTimeout(done, 80))
+    assert.deepEqual(asked.merged, ['org/lib#50', 'org/app#60'])
+  })
+})
