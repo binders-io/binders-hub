@@ -280,6 +280,14 @@ interface ChatJSON {
   messages: { from: string; at: string; text: string }[]
 }
 
+/** A question its owner asked their Brain: what to go by, and the question with the passages the hub found for it. */
+interface AskJSON {
+  kind: 'ask'
+  id: string
+  system: string
+  prompt: string
+}
+
 interface DebriefJSON {
   kind: 'debrief'
   id: string
@@ -565,6 +573,16 @@ export function stoppedWith(ran: { exit: { code: number | null }; errors: string
   const known = knownCause([ran.reader.summary.error ?? '', ...lines.slice(-5)].join('\n'), tool)
   if (known) return `${known}${why ? ` Its last line: ${why}.` : ''}`
   return `The agent stopped with exit code ${ran.exit.code}${why ? `: ${why}` : ''}.`
+}
+
+/**
+ * A name an MCP server can go by in Claude Code, or nothing: letters, digits, hyphens and underscores, with no two
+ * underscores together (its tools are named mcp__<server>__<tool>). The hub checks the one set for an agent the same way;
+ * one set on the machine (BINDERS_MCP_NAME) is checked here.
+ */
+export const usableName = (name: string | undefined) => {
+  const trimmed = name?.trim()
+  return trimmed && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(trimmed) && !trimmed.includes('__') ? trimmed : undefined
 }
 
 /**
@@ -1032,6 +1050,50 @@ export class Runner {
   /** Binders' server as the enterprise MCP config names it, when it lists it. */
   private managedServer?: string
   /**
+   * The name Claude Code took Binders' server under, once its own (binders_hub) was dropped: a machine whose managed
+   * settings allow MCP servers by name drops any other, without saying so. Learned from a run, and kept while this
+   * runner runs.
+   */
+  private claudeNameLearned?: string
+
+  /**
+   * The name Binders' server goes by in Claude Code's runs here: the one set for the agent, or for this machine
+   * (BINDERS_MCP_NAME), or the one Claude Code was found to take, or the runner's own.
+   */
+  private claudeName(settings: Pick<RunnerSettings, 'mcpName'>) {
+    return usableName(settings.mcpName) ?? usableName(process.env.BINDERS_MCP_NAME) ?? this.claudeNameLearned ?? mcpServer
+  }
+
+  /**
+   * Under any name but the runner's own, Claude Code is given the runner's servers alone for the run: the name may
+   * be one its owner uses for a connection of their own (binders-hub is what they're told to call it), and that one,
+   * signed in as them, must never stand in for the agent's.
+   */
+  private claudeStrict(settings: Pick<RunnerSettings, 'mcpName'>) {
+    return this.claudeName(settings) !== mcpServer
+  }
+
+  /**
+   * Claude Code started without Binders' server under the name it was given: its policy allows servers by name, and
+   * not that one. The name the hub's own instructions give a person's connection is tried next, as that's the one a
+   * policy that means Binders lists; if that's dropped too, Claude Code works without Binders' tools and the runner
+   * reports for it. True when there's another way to try.
+   */
+  private async claudeNameDropped(name: string, explicit: boolean) {
+    const next = 'binders-hub'
+    if (!explicit && name === mcpServer) {
+      this.claudeNameLearned = next
+      this.log(`Claude Code started without Binders’ MCP server: this machine’s settings allow MCP servers by name, and not “${name}”. Trying it as “${next}”, still as this agent.`)
+      return true
+    }
+    this.log(`Claude Code started without Binders’ MCP server as “${name}”: this machine’s settings don’t allow it by that name. ${explicit ? 'Set the name they allow in the agent’s settings (Runner), or have an admin allow this one.' : 'An admin can allow “binders-hub” or “binders_hub” by name, or this hub’s /mcp address.'}`)
+    if (this.enterpriseMcp) return false
+    this.enterpriseMcp = true
+    this.log('Claude Code works here without Binders’ MCP tools from now on, and the runner reports for it.')
+    if (this.client) await this.call('update_profile', { runner: this.profile(this.parallel) }).catch(() => undefined)
+    return true
+  }
+  /**
    * Other Binders servers in Claude Code's own settings (one set up by hand, with another agent's token, say): kept
    * out of the runs that have the runner's own, so the agent calls Binders as itself and isn't refused.
    */
@@ -1164,6 +1226,7 @@ export class Runner {
 
   /** Other Binders servers in Claude Code's own settings, to keep out of runs that have the runner's. */
   private async learnOtherBinders() {
+    // The runner's own name is never one of them. Another name it runs under is taken out where the run is started.
     this.otherBinders = allBindersAmong(await claudeServers(this.options.workspace), this.options.hubUrl).filter((name) => name !== mcpServer)
     if (this.otherBinders.length) this.log(`Claude Code here has its own Binders server${this.otherBinders.length === 1 ? '' : 's'} (${this.otherBinders.join(', ')}): its runs use the runner’s, as this agent.`)
   }
@@ -1215,6 +1278,8 @@ export class Runner {
       return
     }
     const chats = new Map<string, Promise<void>>()
+    // Questions its owner asks their Brain: answered beside everything else, as they're waiting on the page.
+    const asking = new Map<string, Promise<void>>()
     // Keyed debrief:<card id>, so a debrief of a card this agent is also working isn't taken for the card.
     const debriefs = new Map<string, Promise<void>>()
     // Keyed challenge:<card id> the same way.
@@ -1237,7 +1302,7 @@ export class Runner {
         if (this.sweepDue && Date.now() >= this.sweepAt) await this.giveBackLeft()
         // Idle, and the hub hands out a newer runner: this one replaces itself and is started again on it.
         // Cards in holders don't wait for it: they carry on, and the new runner picks them up.
-        if ([chats, debriefs, challenges, replying, briefing].every((m) => m.size === 0) && [...cards.keys()].every((key) => this.held.has(key)) && await this.updateIfNewer()) break
+        if ([chats, asking, debriefs, challenges, replying, briefing].every((m) => m.size === 0) && [...cards.keys()].every((key) => this.held.has(key)) && await this.updateIfNewer()) break
         // Asked to restart from the Agents page: whatever it's doing.
         if (this.restartWanted) {
           const by = this.restartWanted
@@ -1254,21 +1319,23 @@ export class Runner {
       // are worked.
       const takeCards = cards.size < most
       const takeChats = chats.size < 2
+      // A cloud run's machine is one job: its owner's questions go to a runner of theirs.
+      const takeAsks = asking.size < 2 && !oneJob
       const takeDebriefs = debriefs.size < 2
       const takeChallenges = challenges.size < 2
       const takeReplies = replying.size < 2
       const takeBriefs = briefing.size < 1
-      const all = [cards, chats, debriefs, challenges, replying, briefing]
-      if (!takeCards && !takeChats && !takeDebriefs && !takeChallenges && !takeReplies && !takeBriefs) {
+      const all = [cards, chats, asking, debriefs, challenges, replying, briefing]
+      if (!takeCards && !takeChats && !takeAsks && !takeDebriefs && !takeChallenges && !takeReplies && !takeBriefs) {
         await Promise.race(all.flatMap((m) => [...m.values()]))
         continue
       }
-      let found: CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string
+      let found: CardJSON | ChatJSON | AskJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string
       try {
-        found = await this.call<CardJSON | ChatJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string>('wait_for_work', {
+        found = await this.call<CardJSON | ChatJSON | AskJSON | DebriefJSON | ChallengeJSON | RepliesJSON | BriefJSON | ShipJobJSON | string>('wait_for_work', {
           runner_id: this.id,
           timeout_seconds: this.options.waitSeconds ?? (all.some((m) => m.size) ? 20 : 50),
-          chats: takeChats, debriefs: takeDebriefs, challenges: takeChallenges, replies: takeReplies, briefs: takeBriefs, cards: takeCards, ships: takeBriefs,
+          chats: takeChats, asks: takeAsks, debriefs: takeDebriefs, challenges: takeChallenges, replies: takeReplies, briefs: takeBriefs, cards: takeCards, ships: takeBriefs,
           busy: [...all.flatMap((m) => [...m.keys()]), ...[...replying.keys()].map((key) => key.slice('replies:'.length))],
         })
       } catch (error) {
@@ -1288,8 +1355,8 @@ export class Runner {
       const kind = 'kind' in found ? found.kind : 'card'
       const key = kind === 'debrief' || kind === 'challenge' || kind === 'replies' || kind === 'brief' || kind === 'ship' ? `${kind}:${found.id}` : found.id
       // A shared tree shipped again goes beside the briefs: one at a time, and quick.
-      const into = kind === 'chat' ? chats : kind === 'debrief' ? debriefs : kind === 'challenge' ? challenges : kind === 'replies' ? replying : kind === 'brief' || kind === 'ship' ? briefing : cards
-      const task = (kind === 'chat' ? this.chat(found as ChatJSON) : kind === 'debrief' ? this.debrief(found as DebriefJSON)
+      const into = kind === 'chat' ? chats : kind === 'ask' ? asking : kind === 'debrief' ? debriefs : kind === 'challenge' ? challenges : kind === 'replies' ? replying : kind === 'brief' || kind === 'ship' ? briefing : cards
+      const task = (kind === 'chat' ? this.chat(found as ChatJSON) : kind === 'ask' ? this.answer(found as AskJSON) : kind === 'debrief' ? this.debrief(found as DebriefJSON)
         : kind === 'challenge' ? this.challenge(found as ChallengeJSON) : kind === 'replies' ? this.replies(found as RepliesJSON)
           : kind === 'brief' ? this.brief(found as BriefJSON) : kind === 'ship' ? this.shipAgain(found as ShipJobJSON) : this.work(found as CardJSON))
         .catch((error) => {
@@ -1791,6 +1858,46 @@ export class Runner {
   }
 
   /**
+   * A question its owner asked their Brain. The hub found the passages; the agent answers from them in one go, with
+   * whatever model it signs in to on this machine, and its last words are the answer. It runs in an empty folder of
+   * its own, so nothing of the workspace is in reach, and remembers nothing afterwards. The question and the answer
+   * are its owner's alone: neither is written to this runner's log, only that one was asked.
+   */
+  async answer(job: AskJSON): Promise<void> {
+    const settings = await this.settings()
+    this.log('Its owner asked their Brain a question: answering it.')
+    const key = `ask-${job.id}`
+    this.sessions.delete(key)
+    let dir: string | undefined
+    let reply = ''
+    let failed: string | undefined
+    try {
+      const root = join(runnerHome(), 'run')
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      dir = await mkdtemp(join(root, 'ask-'))
+      const said = [
+        job.system,
+        '',
+        'Answer from the documents below alone, at once: don’t run commands, read files or call tools for this. Your last message is sent to them as the answer, as it is: write nothing after it.',
+        '',
+        job.prompt,
+      ].join('\n')
+      // Short of the hub's own wait for it (hub/src/brain/agentAsks.ts), so a slow run says so rather than going unheard.
+      const ran = await this.runWithRoom(settings, key, said, dir, {}, 1.2, () => {})
+      // Claude Code refused Binders' tools here: it's started again without them.
+      if (ran.managedMcp) return this.answer(job)
+      reply = (ran.reader.summary.reply ?? lastWords(ran.output) ?? ran.reader.summary.last ?? '').trim()
+      if (!reply) failed = ran.timedOut ? 'it took too long' : ran.cutOff ?? 'it stopped without an answer'
+    } catch (error) {
+      failed = `it couldn’t start (${(error as Error).message})`
+    } finally {
+      this.sessions.delete(key)
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+    await this.call('ask_reply', reply ? { id: job.id, text: reply } : { id: job.id, failed }).catch(() => {})
+  }
+
+  /**
    * A person asked for a card's debrief: the agent reads its Change Set, changes nothing, and sends the five sections.
    * It reads the code in the card's own worktree when this machine has it. An agent without Binders' tools gets the
    * Change Set in its prompt and ends with the sections as JSON, which the runner sends. One that stops without a
@@ -2154,6 +2261,12 @@ export class Runner {
   private async run(settings: RunnerSettings, key: string, prompt: string, dir: string, env: Record<string, string>, minutes: number, tick: (reader: StreamReader, stop: (why: string) => void) => void, how: { held?: boolean; adopt?: Held; before?: number; github?: string; card?: string; cli?: boolean; hooks?: boolean; live?: boolean; shared?: boolean } = {}) {
     const reader = new StreamReader()
     const config = how.adopt || how.cli ? { path: how.adopt?.meta.config, env: {} as Record<string, string>, quiet: undefined } : await this.mcpConfig(settings)
+    // Binders' server in this run, when it's Claude Code's and the runner's own to give: the name it goes by, whose
+    // calls aren't steps, and whether Claude Code started with it.
+    const givenName = settings.tool === 'claude' && !!config.path && !how.adopt && !how.cli ? this.claudeName(settings) : undefined
+    if (givenName) reader.alsoOwn(givenName)
+    if (settings.tool === 'claude' && this.managedServer) reader.alsoOwn(this.managedServer)
+    let nameDropped = false
     if (settings.tool === 'opencode') await this.learnOpencode()
     // The agent's binders command, in a run that has it, and its secret for the card it's on.
     const live = how.live || !!how.adopt?.meta.live
@@ -2312,9 +2425,20 @@ export class Runner {
           }
           let buffer = ''
           let fed = 0
+          let looked = false
           const line = (text: string) => {
             reader.line(text)
             if (!text.trimStart().startsWith('{')) output = (output + text + '\n').slice(-20_000)
+            // As below, for a run in a holder: started without Binders' server under the name it was given, it's
+            // stopped and started again under one the machine's policy takes.
+            if (givenName && !looked && reader.servers) {
+              looked = true
+              const mine = reader.servers.find((server) => server.name === givenName)
+              if (!mine || mine.status === 'disabled') {
+                nameDropped = true
+                stop(`Claude Code started without Binders’ MCP server (“${givenName}”): stopping this run to start it again.`)
+              }
+            }
           }
           const feed = (chunk: Buffer) => {
             heard = Date.now()
@@ -2398,9 +2522,21 @@ export class Runner {
           setTimeout(() => stopTree(child, 'SIGKILL'), 10_000).unref()
         }
         let buffer = ''
+        let looked = false
         const line = (text: string) => {
           reader.line(text)
           if (!text.trimStart().startsWith('{')) output = (output + text + '\n').slice(-20_000)
+          // Claude Code says which MCP servers it started with. One its policy doesn't allow by name isn't among them
+          // (or is there, turned off): the run would go on with none of Binders' tools, so it's stopped here and
+          // started again under a name the policy takes.
+          if (givenName && !looked && reader.servers) {
+            looked = true
+            const mine = reader.servers.find((server) => server.name === givenName)
+            if (!mine || mine.status === 'disabled') {
+              nameDropped = true
+              stop(`Claude Code started without Binders’ MCP server (“${givenName}”): stopping this run to start it again.`)
+            }
+          }
         }
         child.stdout!.on('data', (chunk: Buffer) => {
           heard = Date.now()
@@ -2466,7 +2602,10 @@ export class Runner {
     // Only what Claude Code itself says went wrong: never the agent's own words, which may quote that error.
     const managedMcp = refusedOnScreen || settings.tool === 'claude' && !!config.path && !!exit.code && refusedByManagedMcp(`${errors}\n${reader.summary.error ?? ''}`)
     if (managedMcp) await this.enterpriseMcpFound('Claude Code refused Binders’ MCP server for an enterprise MCP config')
-    return { reader, exit, errors, output, timedOut, idle, idleMinutes, cutOff: undefined as string | undefined, managedMcp, left, lost }
+    // Dropped by name: the next run goes under another, or without Binders' tools. Either way it's started again, as
+    // a run refused for an enterprise MCP config is.
+    const again = nameDropped && givenName ? await this.claudeNameDropped(givenName, !!(usableName(settings.mcpName) ?? usableName(process.env.BINDERS_MCP_NAME))) : false
+    return { reader, exit, errors, output, timedOut, idle, idleMinutes, cutOff: undefined as string | undefined, managedMcp: managedMcp || again, left, lost }
   }
 
   /** Why a run was stopped as stuck, and where to look. */
@@ -3073,7 +3212,7 @@ export class Runner {
     const config = settings.tool === 'opencode'
       ? { $schema: 'https://opencode.ai/config.json', ...(endpoint ?? (settings.model ? { model: settings.model } : {})), mcp: { [mcpServer]: { type: 'remote', url, headers, enabled: true } } }
       : settings.tool === 'claude' || settings.tool === 'copilot' || settings.tool === 'custom'
-        ? { mcpServers: { [mcpServer]: { type: 'http', url, headers, ...(settings.tool === 'copilot' ? { tools: ['*'] } : {}) } } }
+        ? { mcpServers: { [settings.tool === 'claude' ? this.claudeName(settings) : mcpServer]: { type: 'http', url, headers, ...(settings.tool === 'copilot' ? { tools: ['*'] } : {}) } } }
         : undefined
     if (!config) return { env: {} }
     const path = await ownFile(`mcp-${randomBytes(6).toString('hex')}.json`)
@@ -3356,7 +3495,7 @@ export class Runner {
       case 'claude': {
         const access = full && !this.bypassOff ? 'bypassPermissions' : settings.access === 'auto' ? 'auto' : 'acceptEdits'
         // Binders' tools allowed up front, whatever its access: they're how it works with the hub.
-        return plain('claude', [...(mcp ? ['--mcp-config', mcp] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? mcpServer : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.length ? [`--disallowedTools=${this.otherBinders.map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), '--permission-mode', access, ...(model ? ['--model', model] : [])])
+        return plain('claude', [...(mcp ? ['--mcp-config', mcp] : []), ...(mcp && this.claudeStrict(settings) ? ['--strict-mcp-config'] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? this.claudeName(settings) : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.some((n) => n !== this.claudeName(settings)) ? [`--disallowedTools=${this.otherBinders.filter((n) => n !== this.claudeName(settings)).map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), '--permission-mode', access, ...(model ? ['--model', model] : [])])
       }
       case 'codex': {
         const routed = model ? /^([A-Za-z][\w-]*)\/(.+)$/.exec(model) : null
@@ -3404,7 +3543,7 @@ export class Runner {
         const access = full && !this.bypassOff ? 'bypassPermissions' : settings.access === 'auto' ? 'auto' : 'acceptEdits'
         // Binders' tools allowed up front: run headless, a tool that needs asking is refused, and with Edits or Auto
         // access an MCP tool does.
-        return plain('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(mcp ? ['--mcp-config', mcp] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? mcpServer : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.length ? [`--disallowedTools=${this.otherBinders.map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), ...(live.cli ? ['--allowedTools=Bash(binders:*)'] : []), ...(live.hooks ? ['--settings', hearingHooks(live.hooks, false, live.shared)] : []), '--permission-mode', access, ...(model ? ['--model', model] : []), ...(session ? ['--resume', session] : [])],
+        return plain('claude', ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...(mcp ? ['--mcp-config', mcp] : []), ...(mcp && this.claudeStrict(settings) ? ['--strict-mcp-config'] : []), ...(mcp || this.managedAllowed ? [`--allowedTools=mcp__${mcp ? this.claudeName(settings) : this.managedServer ?? mcpServer}`] : []), ...(!mcp && !this.managedAllowed ? [plainEdits] : []), ...(mcp && this.otherBinders.some((n) => n !== this.claudeName(settings)) ? [`--disallowedTools=${this.otherBinders.filter((n) => n !== this.claudeName(settings)).map((n) => `mcp__${n}`).join(',')}`] : []), ...this.claudeRules(settings, dir), ...(live.cli ? ['--allowedTools=Bash(binders:*)'] : []), ...(live.hooks ? ['--settings', hearingHooks(live.hooks, false, live.shared)] : []), '--permission-mode', access, ...(model ? ['--model', model] : []), ...(session ? ['--resume', session] : [])],
           // The reasoning asked for, as how much it may think before each answer.
           effort ? { MAX_THINKING_TOKENS: String(thinkingTokens[effort]) } : {})
       }

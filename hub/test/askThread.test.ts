@@ -500,3 +500,91 @@ describe('a follow-up accepted on the iPhone', () => {
     assert.equal(briefOf(`# Chat\n\n## Transcript\n\n${'word '.repeat(300)}`).length <= 401, true)
   })
 })
+
+describe('whose model answers a person’s questions', () => {
+  /** A runner of the agent, waiting for work and saying it answers questions: it takes the next one and answers it. */
+  const answering = async (set: Awaited<ReturnType<typeof setUp>>, words: string) => {
+    let taken: ReturnType<typeof set.team.hub.asks.next>
+    await until(() => !!(taken = set.team.hub.asks.next('a1')))
+    set.team.hub.asks.reply('a1', taken!.id, words)
+    return taken!
+  }
+
+  it('is the hub’s model until an agent of their own can answer, and then that agent’s, on its owner’s machine', async () => {
+    const set = await setUp()
+    try {
+      const you = api(set.url, await signIn(set.url, 'you'))
+      // Their agent's runner isn't running: the hub's model answers, and the page is told why the agent can't.
+      const before = await you('GET', '/api/brain/mine')
+      assert.deepEqual(before.body.agents, [{ id: 'a1', name: 'Sonnet', able: false, why: 'Its runner isn’t running.' }])
+      assert.deepEqual([before.body.choice, before.body.using], ['auto', { kind: 'hub', label: 'stand-in (test)' }])
+      assert.equal((await you('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })).body.model, 'stand-in (test)')
+      // Its runner waits for work, saying it answers questions: left to the hub, their own agent answers.
+      set.team.hub.asks.seen('a1')
+      assert.deepEqual((await you('GET', '/api/brain/mine')).body.using, { kind: 'agent', id: 'a1', name: 'Sonnet', able: true })
+      const asked = set.seen.length
+      const asking = you('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })
+      const taken = await answering(set, 'Sam books it [1].')
+      const answered = await asking
+      assert.deepEqual([answered.status, answered.body.model, answered.body.answer.text], [200, 'Sonnet', 'Sam books it.'])
+      // The agent was given the hub's rules and the passage found, and the hub's own model was asked nothing.
+      assert.match(taken.system, /Cite the documents/)
+      assert.match(taken.prompt, /Sam books the garage for Tuesday morning/)
+      assert.equal(set.seen.length, asked)
+      // Kept in their conversation, as any answer is: theirs alone.
+      assert.equal((await you('GET', '/api/brain/conversation')).body.turns.at(-1).result.model, 'Sonnet')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('never runs someone else’s agent for them, and lets no one pick an agent that isn’t theirs', async () => {
+    const set = await setUp()
+    try {
+      set.team.hub.asks.seen('a1')
+      // bo is in the same Binder, and a1 is you's: bo's questions go to the hub's model, and a1 is never offered.
+      const bo = api(set.url, await signIn(set.url, 'bo'))
+      const mine = await bo('GET', '/api/brain/mine')
+      assert.deepEqual([mine.body.agents, mine.body.using.kind], [[], 'hub'])
+      assert.equal((await bo('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })).body.model, 'stand-in (test)')
+      assert.equal(set.team.hub.asks.next('a1'), undefined)
+      const refused = await bo('PUT', '/api/brain/mine', { choice: 'a1' })
+      assert.notEqual(refused.status, 200)
+      assert.match(String(refused.body.error), /isn’t an agent of yours/)
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('goes by what each person chose: the hub’s model, or an agent of theirs by name, which says so when it can’t answer', async () => {
+    const set = await setUp()
+    try {
+      const you = api(set.url, await signIn(set.url, 'you'))
+      set.team.hub.asks.seen('a1')
+      // The hub's model, chosen: their agent could answer, and isn't asked.
+      assert.deepEqual((await you('PUT', '/api/brain/mine', { choice: 'hub' })).body, { choice: 'hub' })
+      assert.equal((await you('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })).body.model, 'stand-in (test)')
+      assert.equal(set.team.hub.asks.next('a1'), undefined)
+      // Their agent, chosen by name: it answers.
+      await you('PUT', '/api/brain/mine', { choice: 'a1' })
+      const asking = you('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })
+      await answering(set, 'Sam [1].')
+      assert.equal((await asking).body.model, 'Sonnet')
+      // Chosen, and its runner gone: the answer says so in words, at once, rather than fall to another model unasked.
+      const gone = await setUp()
+      try {
+        const there = api(gone.url, await signIn(gone.url, 'you'))
+        await there('PUT', '/api/brain/mine', { choice: 'a1' })
+        const stuck = await there('POST', '/api/brain/ask', { question: 'Who is booking the garage?', turns: [] })
+        assert.equal(stuck.body.answer, undefined)
+        assert.match(stuck.body.problem, /Sonnet can’t answer just now\. Its runner isn’t running\./)
+        // Their choice is theirs: bo, in the same Binder, is still left to the hub.
+        assert.equal((await api(gone.url, await signIn(gone.url, 'bo'))('GET', '/api/brain/mine')).body.choice, 'auto')
+      } finally {
+        await gone.close()
+      }
+    } finally {
+      await set.close()
+    }
+  })
+})

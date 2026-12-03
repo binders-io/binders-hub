@@ -659,6 +659,11 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
                     <button type="button" className="button" onClick={() => setRun({ allow: [...new Set([...(runner.allow ?? []), ...usualRules])] })}>Add the usual for coding</button>
                   </Field>
                 )}
+                {(runner.tool ?? 'claude') === 'claude' && (
+                  <Field label="Name in Claude Code" hint="What Claude Code knows Binders’ server by in this agent’s runs. Leave it empty: the runner uses binders_hub, and tries binders-hub by itself where a machine’s managed settings drop that. Set it only where those settings allow MCP servers by name and want one exactly, such as binders-hub. Either way it’s this agent’s own connection, with its own token, never yours.">
+                    <input id="runner-mcp-name" className="mono" value={runner.mcpName ?? ''} placeholder="binders_hub" onChange={(e) => setRun({ mcpName: e.target.value.trim() || undefined })} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+                  </Field>
+                )}
                 <Field label="Variables" group hint="What its runs get in their environment on its machine. A secret is read there, from a file or the Keychain, so the hub never holds it. Names that change what runs (PATH, NODE_OPTIONS and the like) can’t be set. Only its owner changes these.">
                   <div className="agent-env" id="runner-env">
                     {(runner.env ?? []).map((e, i) => {
@@ -867,6 +872,7 @@ function TokenDialog({ agent, token, onClose }: { agent: Agent; token: string; o
     <Dialog title={`Start ${agent.name}`} onClose={onClose} size="large" closeOnlyFromButton footer={<button type="button" className="button primary" onClick={onClose}>Done</button>}>
       <div className="token">
         <p>Its token, shown once: anyone with it can act as {agent.name}, so keep it where the agent runs. New token replaces it, and Revoke stops it at once.</p>
+        <p className="faint">These add the hub as <code>binders_hub</code>, the agent’s own connection: what it does there is {agent.name}’s. Your own connection, as you, is <code>binders-hub</code> (Your account → Connect a client); a runner keeps the two apart.</p>
         <div className="token-value mono">
           <span>{token}</span>
           <button type="button" className="icon-button" onClick={() => void copy('token', token)} aria-label="Copy the token" title="Copy the token">{copied === 'token' ? <Check size={15} /> : <Copy size={15} />}</button>

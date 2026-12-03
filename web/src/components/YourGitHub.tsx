@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { LoadFailed, failedFrom, type Failed } from './LoadFailed'
 import { Check, Minus, X } from 'lucide-react'
 import { call } from '../data/api'
 import { useStore } from '../data/store'
@@ -27,8 +28,13 @@ export function YourGitHub() {
   const store = useStore()
   const { state } = store
   const [link, setLink] = useState<Link>()
+  const [failed, setFailed] = useState<Failed>()
+  const [tries, setTries] = useState(0)
   const [own, setOwn] = useState(state.me?.ownGitHub)
-  useEffect(() => { void call<Link>('GET', '/api/github/me').then(setLink).catch(() => {}) }, [state.binders])
+  useEffect(() => {
+    setFailed(undefined)
+    void call<Link>('GET', '/api/github/me').then(setLink, (error: Error) => setFailed(failedFrom(error)))
+  }, [state.binders, tries])
   useEffect(() => { setOwn(state.me?.ownGitHub) }, [state.me?.ownGitHub])
   const until = (at?: string) => (at ? new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : undefined)
   const hasApp = !!state.me?.github.app
@@ -72,7 +78,7 @@ export function YourGitHub() {
           ))}
         </Rows>
       )}
-      {hasApp && !link && <div aria-busy="true"><Skeleton lines={2} /></div>}
+      {hasApp && !link && (failed ? <LoadFailed failed={failed} what="your GitHub" onRetry={() => setTries((n) => n + 1)} /> : <div aria-busy="true"><Skeleton lines={2} /></div>)}
       {!hasApp && !(isPersonal && own?.possible) && <p className="faint">This binder has no GitHub App to connect to yet.</p>}
     </Section>
   )

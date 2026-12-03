@@ -159,6 +159,7 @@ export const bodies = {
   brainAsk: z.looseObject({ question: text.max(2000), everywhere: flag, model: z.string().max(300).optional() }),
   brainSearch: z.looseObject({ query: text.max(500), everywhere: flag }),
   brainDo: z.looseObject({ id: text.max(100), go: z.boolean() }),
+  brainMine: z.looseObject({ choice: text.min(1).max(100) }),
   /** Repos to check before adding them together, as owner/name. */
   repoCheck: z.looseObject({ repos: z.array(z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/)).max(200) }),
   capture: z.looseObject({

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { AudioLines, Copy, Download as DownloadIcon, Laptop, LoaderCircle, Plus, Search, Server, ShieldCheck, Sparkles, TriangleAlert, Volume2, Check, X } from 'lucide-react'
 import { call } from '../data/api'
+import { LoadFailed, failedFrom, type Failed } from './LoadFailed'
 import { attempt, failure, toast } from './Toast'
 import { href } from '../route'
 import { ConfirmButton } from './ConfirmButton'
@@ -410,6 +411,8 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
   const [speechKey, setSpeechKey] = useState('')
   const [machines, setMachines] = useState<Machine[]>([])
   const [machinesLoaded, setMachinesLoaded] = useState(false)
+  // Why the machines couldn't be loaded: said, so a failure doesn't read as having none.
+  const [machinesFailed, setMachinesFailed] = useState<Failed>()
   const [offered, setOffered] = useState<Offer[]>([])
   const [latest, setLatest] = useState<string>()
   const [choices, setChoices] = useState<Partial<Record<Job, Candidate[]>>>({})
@@ -453,7 +456,8 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
     })
     setOffered((r.offers ?? []).filter((o) => o.action === 'pull'))
     setMachinesLoaded(true)
-  }).catch(() => setMachinesLoaded(true))
+    setMachinesFailed(undefined)
+  }).catch((error: Error) => { setMachinesFailed(failedFrom(error)); setMachinesLoaded(true) })
   const downloading = machines.some((m) => (m.downloads ?? []).some((d) => !d.done && !d.error))
   useEffect(() => {
     if (!admin) return
@@ -784,8 +788,10 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
       {admin && (
         <Section title="Your machines" lead="Macs and GPU boxes that lend the hub their models."
           action={<button type="button" className="button small" onClick={() => setAdding(true)}><Plus size={14} aria-hidden="true" />Add</button>}>
-          <DataTable label="Your machines" columns={machineColumns} rows={machines} rowKey={(m) => m.id} onRowPress={(m) => setMachineOpen(m.id)} rowLabel={(m) => `Open ${m.name}`} loading={!machinesLoaded}
-            empty={<EmptyState compact icon={<Server size={18} />} title="No machines yet" line="Add a Mac or a GPU box: the hub finds what it serves and uses the best of it for each job." />} />
+          {machinesFailed && !machines.length ? (
+            <LoadFailed failed={machinesFailed} what="the machines" icon={Server} onRetry={() => { setMachinesLoaded(false); loadMachines() }} />
+          ) : <DataTable label="Your machines" columns={machineColumns} rows={machines} rowKey={(m) => m.id} onRowPress={(m) => setMachineOpen(m.id)} rowLabel={(m) => `Open ${m.name}`} loading={!machinesLoaded}
+            empty={<EmptyState compact icon={<Server size={18} />} title="No machines yet" line="Add a Mac or a GPU box: the hub finds what it serves and uses the best of it for each job." />} />}
         </Section>
       )}
 

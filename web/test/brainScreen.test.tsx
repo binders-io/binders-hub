@@ -389,3 +389,52 @@ describe('Home’s waiting list, shared with the rail', () => {
     expect(screen.getByText('Nothing is waiting on you.')).toBeTruthy()
   })
 })
+
+describe('who answers', () => {
+  const mine = (over: Record<string, unknown> = {}) => ({
+    choice: 'auto',
+    agents: [{ id: 'a1', name: 'Claude Code on my Mac', able: true }, { id: 'a9', name: 'Codex on the box', able: false, why: 'Its runner isn’t running.' }],
+    hub: { label: 'hub-model' },
+    using: { kind: 'agent', id: 'a1', name: 'Claude Code on my Mac', able: true },
+    ...over,
+  })
+  const menu = () => screen.getByRole('combobox', { name: 'Who answers' }) as HTMLSelectElement
+
+  it('offers your own agents and the hub’s model, and says which one Automatic comes to', async () => {
+    const { show, standInRoute } = await load()
+    standInRoute('GET', '/api/brain/mine', () => mine())
+    await show()
+    await waitFor(() => expect(menu()).toBeTruthy())
+    expect(menu().value).toBe('auto')
+    expect([...menu().options].map((o) => o.textContent)).toEqual(['Automatic: Claude Code on my Mac', 'Claude Code on my Mac', 'Codex on the box (can’t answer now)', 'The hub’s model'])
+  })
+
+  it('keeps your choice with the hub, and says who a question is on its way to', async () => {
+    const { show, standInRoute, asked } = await load(busy, { hold: true })
+    let kept = 'auto'
+    standInRoute('GET', '/api/brain/mine', () => mine({ choice: kept, using: kept === 'hub' ? { kind: 'hub', label: 'hub-model' } : { kind: 'agent', id: 'a1', name: 'Claude Code on my Mac', able: true } }))
+    const chosen = standInRoute('PUT', '/api/brain/mine', (body) => { kept = (body as { choice: string }).choice; return { choice: kept } }) as { choice: string }[]
+    await show()
+    await waitFor(() => expect(menu()).toBeTruthy())
+    // A question goes to your agent, on its machine: the wait says so.
+    fireEvent.change(box(), { target: { value: 'What needs me?' } })
+    fireEvent.submit(box().closest('form')!)
+    expect(await screen.findByText('Reading your notes and cards, then asking Claude Code on my Mac on its machine…')).toBeTruthy()
+    // What's asked names no model: the hub goes by who answers for you.
+    await waitFor(() => expect(asked).toHaveLength(1))
+    expect((asked[0] as { model?: string }).model).toBeUndefined()
+    // Choosing the hub's model is kept by the hub, under your name.
+    fireEvent.change(menu(), { target: { value: 'hub' } })
+    await waitFor(() => expect(chosen).toEqual([{ choice: 'hub' }]))
+    await waitFor(() => expect(menu().value).toBe('hub'))
+  })
+
+  it('is the menu of models alone on a hub that doesn’t say who answers', async () => {
+    const { show, standInRoute } = await load()
+    standInRoute('GET', '/api/inference', () => ({ providers: [], models: [{ id: 'm1', label: 'Local model', jobs: ['chat'], local: true }] }))
+    await show()
+    const models = await screen.findByRole('combobox', { name: 'Model' }) as HTMLSelectElement
+    expect([...models.options].map((o) => o.textContent)).toEqual(['The hub’s model', 'Local model'])
+    expect(screen.queryByRole('combobox', { name: 'Who answers' })).toBeNull()
+  })
+})

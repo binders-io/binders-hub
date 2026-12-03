@@ -76,8 +76,11 @@ export const cliVerbs: CliVerb[] = [
   { verb: 'agent-new', tool: 'create_agent', usage: 'agent-new NAME --tool claude', help: 'set up a new agent for your owner, when a person asks you to (--model, --access, --repos \'["owner/repo"]\', --binders, --skills, --parallel N)', words: ['...name'], json: ['repos', 'binders', 'skills'], numbers: ['parallel'] },
 ]
 
-/** The tools only a runner calls, which no verb gives an agent: they keep its runs, its shared trees and its tokens. */
-export const runnerOnlyTools = ['wait_for_work', 'claim_task', 'update_profile', 'report_diff', 'repo_token', 'ask_permission', 'end_permission', 'join_shared_tree', 'sync_shared_tree', 'finish_shared_part', 'get_ship_plan', 'ship_shared_tree']
+/**
+ * The tools only a runner calls, which no verb gives an agent: they keep its runs, its shared trees and its tokens, and
+ * send back its answer to a question its owner asked their Brain (the runner takes the question and sends the reply).
+ */
+export const runnerOnlyTools = ['wait_for_work', 'claim_task', 'update_profile', 'report_diff', 'repo_token', 'ask_permission', 'end_permission', 'join_shared_tree', 'sync_shared_tree', 'finish_shared_part', 'get_ship_plan', 'ship_shared_tree', 'ask_reply']
 
 export const cliVerb = (verb: string) => cliVerbs.find((v) => v.verb === verb)
 

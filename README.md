@@ -414,6 +414,23 @@ their uses elsewhere that the change didn't touch (`git grep -w`), and the tests
 with the diff, and the Challenge shows it: a removed symbol still used, or a changed one whose callers weren't
 updated, is where a change breaks. It's found by name, a first look rather than a proof.
 
+### Where managed settings allow MCP servers by name
+
+An organization can instead allow Claude Code's MCP servers by name (`allowedMcpServers` in managed settings, with
+`allowManagedMcpServersOnly`). The allowlist is an exact match, and it filters the servers a launcher passes on the
+command line too, without an error: so one that lists `binders-hub` (the name a person is told to give their own
+connection) drops the runner's `binders_hub`, and the run would have none of Binders' tools.
+
+The runner sees that from what Claude Code says it started with. When its own name isn't among the servers, it stops
+that run at once and starts it again as `binders-hub`. It's still the agent's connection, with the agent's token: under
+any name but its own the runner gives Claude Code its servers alone for the run (`--strict-mcp-config`), so a connection
+its owner made under the same name, signed in as them, can't be the one the run uses. If that name is dropped too, the
+run goes without Binders' MCP tools and the runner reports for it, as under an enterprise MCP config.
+
+To skip the first try, or where the policy wants another name, set it: **Name in Claude Code** in the agent's Runner
+settings, or `BINDERS_MCP_NAME` on the machine. An admin who'd rather not depend on a name can allow this hub's `/mcp`
+address with a `serverUrl` entry, which is the match that holds whatever the server is called.
+
 ### With an enterprise MCP config
 
 Where an organization manages Claude Code's MCP servers (a `managed-mcp.json` in `/Library/Application Support/ClaudeCode/`

@@ -78,3 +78,36 @@ describe('the network', () => {
     expect(screen.getByRole('link', { name: /Add an agent/ }).getAttribute('href')).toBe('#/agents')
   })
 })
+
+describe('work through an MCP client', () => {
+  it('shows the client beside the agents, by the name it goes by, with the card it took', async () => {
+    standInHub(() => hubState({
+      agents: [agent('a1', 'Claude Code · web')],
+      cards: [
+        card('c1', 'working', { title: 'Build the toggle', agentId: 'a1' }),
+        // Taken by maya's own Claude Code, connected to the hub as her: no agent of the hub's holds it.
+        card('c5', 'working', { title: 'Tidy the docs', heldBy: { login: 'maya', as: 'Claude Code' }, doing: 'Reading the docs' }),
+        // One it finished is no longer in flight: it isn't what keeps the client on the map.
+        card('c6', 'live', { title: 'Old work', heldBy: { login: 'maya', as: 'Claude Code' } }),
+      ],
+    }))
+    await mount(<Network />)
+    await settle(50)
+    const client = screen.getByRole('button', { name: 'Claude Code, @maya’s MCP client: Reading the docs' })
+    expect(screen.getByRole('button', { name: 'Tidy the docs: Being built' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Old work/ })).toBeNull()
+    // Pressed, it says whose it is and what it holds, and offers no agent's settings: it isn't one.
+    fireEvent.click(client)
+    const side = within(screen.getByRole('complementary', { name: 'The network' }))
+    expect(side.getByText('@maya’s MCP client')).toBeTruthy()
+    expect(side.getByRole('link', { name: /Tidy the docs/ })).toBeTruthy()
+    expect(side.queryByRole('link', { name: /Agent settings/ })).toBeNull()
+  })
+
+  it('isn’t drawn once it holds nothing in flight', async () => {
+    standInHub(() => hubState({ agents: [agent('a1', 'Claude Code · web')], cards: [card('c6', 'live', { title: 'Old work', heldBy: { login: 'maya', as: 'Claude Code' } })] }))
+    await mount(<Network />)
+    await settle(50)
+    expect(screen.queryByRole('button', { name: /MCP client/ })).toBeNull()
+  })
+})

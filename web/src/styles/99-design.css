@@ -301,3 +301,81 @@ ul.waiting li > button:hover { border-color: var(--line-strong); }
 .agents-revoked li { display: flex; align-items: center; gap: 10px; font-size: var(--font-13); opacity: 0.75; }
 .agents-revoked li b { font-weight: 500; }
 .schedule-gone { display: block; font-size: var(--font-12); color: var(--amber); }
+
+/* Scheduled runs: the clock in a small tile, the note's name as a title (underlined only on pointing), when and for whom
+   in medium weight, its runs behind a turning chevron, and the buttons quiet until the row is pointed at. */
+.schedule-list li { align-items: center; gap: 14px; padding: 14px 16px; transition: background var(--dur-fast); }
+.schedule-list li:hover { background: var(--fill-1); }
+.schedule-list li > svg { box-sizing: content-box; align-self: flex-start; width: 16px; height: 16px; padding: 7px; margin-top: 0; border-radius: 9px; background: var(--fill-2); color: var(--accent); }
+.schedule-list li.off > svg { color: var(--faint); }
+.schedule-text > a:first-child { font-size: var(--font-14); text-decoration: none; }
+.schedule-text > a:first-child:hover { text-decoration: underline; text-underline-offset: 3px; }
+.schedule-text > b { font-weight: 500; color: var(--text-2); }
+.schedule-text .faint a { text-decoration: none; }
+.schedule-text .faint a:hover { color: var(--text); text-decoration: underline; }
+.schedule-runs summary { display: inline-flex; align-items: center; gap: 4px; list-style: none; }
+.schedule-runs summary::-webkit-details-marker { display: none; }
+.schedule-runs summary::before { content: ""; width: 5px; height: 5px; margin: 0 4px 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--dur-fast); }
+.schedule-runs[open] summary::before { transform: rotate(45deg); }
+.schedule-buttons { display: flex; align-items: center; gap: 2px; opacity: 0.55; transition: opacity var(--dur-fast); }
+.schedule-list li:hover .schedule-buttons, .schedule-buttons:focus-within { opacity: 1; }
+@media (hover: none) { .schedule-buttons { opacity: 1; } }
+.agents-revoked summary { display: flex; align-items: center; gap: 4px; list-style: none; }
+.agents-revoked summary::-webkit-details-marker { display: none; }
+.agents-revoked summary::before { content: ""; width: 5px; height: 5px; margin: 0 6px 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--dur-fast); }
+.agents-revoked[open] summary::before { transform: rotate(45deg); }
+
+/* Distill's side: a sentence with a link in it reads as one sentence (a <p>, not a row of pieces), and its two fields
+   stack their names over full-width inputs, a branch name typed in code type but the hint in ordinary words. */
+p.distill-with { display: block; }
+.distill-base { display: grid; gap: 4px; align-items: stretch; }
+.distill-base > span { font-size: var(--font-12); font-weight: 500; color: var(--muted); }
+.distill-base input { width: 100%; }
+.distill-base input::placeholder { font-family: var(--body); color: var(--faint); }
+
+/* The timeline's side panel: solid, so the rows behind don't show through; its title reads as one to open; what
+   happened as a short rule of dots, newest first; and a plain way to the card at its foot. */
+.tl-panel { background: var(--pop-solid); padding: 16px 18px; gap: 12px; }
+.tl-panel header a { color: var(--text); text-decoration: none; }
+.tl-panel header a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tl-panel header strong { font-size: var(--font-15); line-height: 1.35; }
+.tl-lines { position: relative; display: grid; gap: 10px; margin: 0; padding: 0 0 0 16px; list-style: none; font-size: var(--font-13); line-height: 1.4; }
+.tl-lines::before { content: ""; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 1px; background: var(--line-strong); }
+.tl-lines li { position: relative; }
+.tl-lines li::before { content: ""; position: absolute; left: -16px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--pop-solid); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.tl-lines li:first-child::before { background: var(--accent); box-shadow: none; }
+.tl-open { align-self: flex-start; margin-top: auto; }
+/* A stage's dot in the panel takes its phase's full colour, as the bars' edges do, not the pale wash. */
+.tl-dot { width: 8px; height: 8px; background: var(--muted); }
+.tl-dot.tl-working { background: var(--accent); }
+.tl-dot.tl-checks { background: var(--muted); }
+.tl-dot.tl-asking, .tl-dot.tl-approval { background: var(--amber); }
+.tl-dot.tl-failed { background: var(--red); }
+.tl-dot.tl-merging { background: var(--violet); }
+.tl-dot.tl-deploying { background: var(--blue); }
+.tl-dot.tl-live { background: var(--green); }
+.tl-stages li.forecast .tl-dot { background: none; box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.tl-pull a { color: var(--text); text-decoration: none; font-family: var(--mono, ui-monospace, monospace); font-size: var(--font-12); }
+.tl-pull a:hover { text-decoration: underline; }
+
+/* Not in this binder: who you're signed in as and the way to another account, under the binders that are yours. */
+.sign-in-other { margin: 4px 0 0; font-size: var(--font-13); line-height: 1.5; color: var(--muted); text-align: left; }
+.sign-in-other b { color: var(--text-2); }
+.sign-in-other .text-button { display: inline; padding: 0; font: inherit; font-weight: 600; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+/* An agent's picture in a Brain answer keeps its own size beside the words. */
+.view-thing > .avatar { flex: none; }
+
+/* An agent that's online, in the Brain's rail: a quiet dot. Being online is the usual; the words are kept for what isn't. */
+.rail-online { display: inline-grid; place-items: center; width: 20px; height: 20px; }
+.rail-online i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 16%, transparent); }
+/* Delivery's runs: the filters sit evenly in their row, as much under them as over. */
+.run-filters { margin-bottom: 0; }
+
+/* Who answers, in the Brain's foot: a menu drawn as the app's others are, with its chevron. */
+.ask-model { appearance: none; max-width: 260px; padding: 4px 28px 4px 10px; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 8px center; background-size: 16px; color: var(--text-2); cursor: pointer; }
+.ask-model:hover { border-color: var(--line-strong); color: var(--text); }
+
+/* Home's "What's been happening": the card each line is about goes on a line of its own under it, as the Board's
+   activity and the Network's stream have it, rather than running on from the words ("took it Show the saving…"). */
+.home-feed .feed-card { display: block; margin-top: 2px; font-size: var(--font-12); font-weight: 500; color: var(--muted); }
+.home-feed .feed-card:hover { color: var(--text); }

@@ -517,6 +517,23 @@ export class SpaceBrain {
     return this.inLine(login, () => this.kv.del(threadKey(login)))
   }
 
+  /**
+   * Who answers their questions in this Binder: 'auto' (one of their own agents when one can, else the hub's model),
+   * 'hub' (the hub's model), or one of their own agents by its id. Kept under their own name, as their conversation is,
+   * and no one else's to see or set.
+   */
+  async answersWith(login: string): Promise<string> {
+    try {
+      return (await this.kv.get(askWithKey(login))) || 'auto'
+    } catch {
+      return 'auto'
+    }
+  }
+
+  setAnswersWith(login: string, choice: string) {
+    return choice === 'auto' ? this.kv.del(askWithKey(login)) : this.kv.set(askWithKey(login), choice)
+  }
+
   /** One change to a person's conversation at a time, so a second doesn't read what the first is about to replace. */
   private inLine<T>(login: string, work: () => Promise<T>): Promise<T> {
     const key = login.toLowerCase()
@@ -605,6 +622,7 @@ export interface KeptTurn {
 export const threadKept = 20
 export const threadDays = 30
 const threadKey = (login: string) => `ask-thread:${login.toLowerCase()}`
+const askWithKey = (login: string) => `ask-with:${login.toLowerCase()}`
 
 /**
  * Answers a question from the notes and cards of these Binders: the passages that best match it, by their words and,

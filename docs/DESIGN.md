@@ -199,12 +199,38 @@ deployed, and its activity.
   person's on the right in a bubble, the agent's work between as "Worked for 11m · 6 steps · 5 edits" groups that fold
   (the latest open), and what it's doing now at the foot while it works, then the box to write to it. The raw session
   is under Log.
+- Claude Code under managed settings that allow MCP servers by name (README, "Where managed settings allow MCP servers
+  by name"): the runner's `binders_hub` is dropped without an error, so the runner reads the servers Claude Code says it
+  started with (`mcp_servers` in its init), stops a run that has none of Binders' tools, and starts it again as
+  `binders-hub` with `--strict-mcp-config`, the agent's token unchanged. The name can be set per agent (`mcpName`, "Name in
+  Claude Code") or per machine (`BINDERS_MCP_NAME`). Never the owner's own connection: an agent's run acts as the agent.
+- Home's "What's been happening" puts the card each line is about on a line of its own under it, as the Board's
+  activity and the Network's stream do.
+- In the Brain's rail an agent that's online shows a quiet dot (its word kept for a screen reader); only what isn't usual
+  (Offline, Needs attention) is said in words. In an answer, an agent that asked and waits reads "waiting on you", and
+  its picture is lit only while it works.
+- An agent in a Brain answer shows its own picture, lit while it works, where its kind's icon was. "Not in /binder" says
+  who you're signed in as under the binders that are yours, with "sign in as someone else": the likeliest fix when a
+  binder you expected isn't there.
+- The timeline's side panel is solid; each stage's dot takes its phase's full colour; what happened reads down a short
+  rule of dots, newest first and lit; and "Open the card" sits at its foot, as the title being a link didn't show.
+- A list the hub won't give says so, rather than loading for ever or passing for empty (components/LoadFailed.tsx): the
+  Brain's providers and machines, a month of cloud runs and your GitHub say "Not on this hub" in the hub's own words
+  when it turns the question down, and "Couldn't load…" with Try again when it fails.
+- Distill's side reads as a sentence where it says to set up an agent (the link inside it, not breaking it), and its
+  Target branch and Change set fields put their names over full-width inputs, the hint in ordinary type.
+- Scheduled runs read as a list of titles: the clock in a small tile, the note's name underlined only on pointing, when
+  and for whom in medium weight, past runs behind a turning chevron, and the buttons quiet until the row is pointed at.
 - Revoking an agent is for good, and the page says so: with every agent revoked, Agents and Home say "No agents working
   here now" and how many were revoked rather than "No agents yet"; the revoked are listed apart, folded, with whose
   they were; and a schedule left with a revoked agent says in amber that it runs for no one.
 - A spec's strip counts Why, What and Done when and says Ready once they're written; Not now reads lighter, as
   optional. A suggested change to a note reads as a review: who suggested it with their picture and when, why, the
   change, and what was said under it, each with a picture; its tab counts the open ones.
+- The Network draws an MCP client that's working a card (someone's own Claude Code or editor, connected to the hub as
+  them) beside the agents, with a plug where an agent's picture is, by the name it goes by and whose it is, with the
+  cards it holds. It's there for as long as it holds one in flight; pressed, it says whose it is and offers no agent's
+  settings, as it isn't one.
 - A phone's board opens on the first column with something in it, what waits on you first (Proposed, which it calls
   New, then Blocked, In review, Working), and its stage switch moves the columns alone, never the page round them. A
   blocked card's bar stops in grey, with Blocked said in red.
@@ -1050,6 +1076,19 @@ whether to do something on the board.
   fixed shape (title, summary, points, decisions, follow-ups); answers cite their passages, through Claude's document
   citations or `[n]` markers from other models. Embeddings from any server that speaks OpenAI's embeddings API. What's
   sent is material, never instructions: transcripts are of people in a room, notes are anyone's in a binder.
+- **Your own agent as your Brain** (`hub/src/brain/agentAsks.ts`, `agentModel.ts`). A question in Ask is answered, by
+  default, by an agent the person asking set up themselves, when one can answer: the hub finds the passages as it does
+  for any model, and the agent's runner answers from them on its owner's machine, with whatever model that agent signs
+  in to there. So a hub needs no model of its own for Ask to answer, and each person's questions use their own sign-in.
+  An agent answers for its owner and no one else: nobody's question runs on another person's machine. The question
+  waits in the hub's memory for that agent's runner (`wait_for_work` with `asks`, answered with `ask_reply`): it's
+  never in the change log, the Binder's state or anyone else's page, and the runner's log says only that one was
+  asked. Who answers is each person's to choose in the Brain's menu ("Who answers": Automatic, one of their agents, the
+  hub's model, or a model from the hub's catalogue), kept under their name in the Binder's store (`GET`/`PUT
+  /api/brain/mine`). Automatic is their first agent that can answer now, else the hub's model. An agent named to answer
+  that isn't running says so in words, at once, rather than falling to another model unasked. An agent answers in one
+  go, within ninety seconds (short of what a proxy gives a request); summing up captures and talking out loud stay with
+  the hub's own model. An agent the hub runs as a model (no machine) lends that model the same way.
 - **The index** (`hub/src/brain/index.ts`). Each binder's notes and cards, cut into passages at paragraph ends under
   their headings, found by BM25 and, with an embeddings model, by vectors, the two lists joined by rank. It's held in
   memory and kept in the binder's own store a source at a time, so one binder's never reaches another's.

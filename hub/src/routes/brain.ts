@@ -8,6 +8,9 @@ import { personalId, readerWords } from '../spaces.ts'
 import { ask, search, type AskPlace, type AskResult } from '../brain/brain.ts'
 import { carryOut, takeProposal } from '../brain/board.ts'
 import type { BrainSettings } from '../brain/settings.ts'
+import type { BrainModel } from '../brain/models.ts'
+import { AgentModel } from '../brain/agentModel.ts'
+import type { Agent } from '../../../shared/work.ts'
 import { gzipSync } from 'node:zlib'
 import { installer } from './machines.ts'
 import { candidates, gateways, isGateway, jobs, offers } from '../brain/autoPick.ts'
@@ -187,11 +190,66 @@ export async function brainRoutes(app: FastifyInstance, context: Context) {
   const said = z.array(z.looseObject({ role: z.enum(['user', 'assistant']), text: z.string().max(20_000) })).max(60)
   const asking = bodies.brainAsk.extend({ turns: said.optional() })
 
+  // Who answers a person's questions here: one of their own agents (on their machine, with the model it signs in to
+  // there), or the hub's model. Theirs to choose, and only among agents they set up themselves: an agent answers for
+  // its owner and no one else, so no one's questions run on another person's machine or sign-in.
+  type Mine = { agent: Agent; ok: boolean; why?: string; model?: BrainModel }
+  const myAgents = async (request: Parameters<typeof login>[0]): Promise<Mine[]> => {
+    const space = sp(request)
+    const who = login(request).toLowerCase()
+    const own = space.hub.state.agents.filter((a) => !a.revoked && a.owner.toLowerCase() === who)
+    return Promise.all(own.map(async (agent): Promise<Mine> => {
+      // One the hub runs as a model: that model answers.
+      if (agent.endpoint && !agent.runner) {
+        const model = await space.endpoints?.brainModel(agent.id).catch(() => undefined)
+        return model ? { agent, ok: true, model } : { agent, ok: false, why: 'Its model can’t be reached.' }
+      }
+      // One on a machine: its runner answers, when one that can is listening.
+      if (space.hub.asks.answers(agent.id)) return { agent, ok: true, model: new AgentModel(space.hub.asks, agent) }
+      return { agent, ok: false, why: space.hub.presence()[agent.id]?.listening ? 'Its runner is an older one: update it on the Agents page.' : 'Its runner isn’t running.' }
+    }))
+  }
+  const myBrain = async (request: Parameters<typeof login>[0]) => {
+    const kept = (await sp(request).brain?.answersWith(login(request))) ?? 'auto'
+    const mine = await myAgents(request)
+    const named = kept !== 'auto' && kept !== 'hub' ? mine.find((m) => m.agent.id === kept) : undefined
+    // One they named answers, or says why it can't; left to the hub to pick, the first of theirs that can answer now.
+    const choice = named ? kept : kept === 'hub' ? 'hub' : 'auto'
+    const pick = named ?? (choice === 'auto' ? mine.find((m) => m.ok) : undefined)
+    return { choice, mine, pick }
+  }
+  /** A model that only says why it can't answer: an agent named to answer that isn't there to. */
+  const cannot = (label: string, why: string): BrainModel => {
+    const no = () => Promise.reject(new Refused(why))
+    return { label, summarize: no, answer: no, sortMoment: no, talk: no }
+  }
+
+  app.get('/api/brain/mine', act(async (request) => {
+    const { choice, mine, pick } = await myBrain(request)
+    const hubs = brainSettings?.model('ask')
+    return {
+      choice,
+      agents: mine.map((m) => ({ id: m.agent.id, name: m.agent.name, able: m.ok, ...(m.why ? { why: m.why } : {}) })),
+      hub: hubs ? { label: hubs.label } : null,
+      using: pick ? { kind: 'agent', id: pick.agent.id, name: pick.agent.name, able: pick.ok, ...(pick.why ? { why: pick.why } : {}) } : hubs ? { kind: 'hub', label: hubs.label } : { kind: 'none' },
+    }
+  }))
+  app.put('/api/brain/mine', act(async (request) => {
+    const { choice } = bodyOf<{ choice: string }>(bodies.brainMine, request)
+    const brain = sp(request).brain
+    if (!brain) throw new Refused('This Binder has no brain.')
+    if (choice !== 'auto' && choice !== 'hub' && !(await myAgents(request)).some((m) => m.agent.id === choice)) throw new Refused('That isn’t an agent of yours: only an agent you set up yourself can answer for you.')
+    await brain.setAnswersWith(login(request), choice)
+    return { choice }
+  }))
+
   app.post('/api/brain/ask', askLimit, act(async (request) => {
     if (!brainSettings) throw new Refused('This hub has no brain.')
     const body = bodyOf<{ question: string; everywhere?: boolean; turns?: z.infer<typeof said>; model?: string }>(asking, request)
-    // A model chosen for this question: any the Binder may use.
-    const model = body.model ? brainSettings.modelFor(body.model, sp(request).id) : undefined
+    // A model chosen for this question: any the Binder may use. Otherwise whoever answers this person's questions: one
+    // of their own agents, or, with none, the hub's model (none given here: ask takes the hub's).
+    const mine = body.model ? undefined : (await myBrain(request)).pick
+    const model = body.model ? brainSettings.modelFor(body.model, sp(request).id) : mine ? mine.model ?? cannot(mine.agent.name, `${mine.agent.name} can’t answer just now. ${mine.why ?? ''} Pick who answers in the Brain’s menu.`.replace(/\s+/g, ' ')) : undefined
     const result = await ask(brainSettings, await placesFor(request, body.everywhere), body.question, { person: login(request), may: true, turns: body.turns, views: true, loop: true, heard: async (place) => (await (await spaces.start(place))?.inbox?.feed()) ?? [], ...(model ? { model } : {}) })
     // Ask's own page sends the conversation so far, even when it's empty: what it asks is kept for the person, to open
     // again on any device. An offer to do something isn't, as it can't be taken up later. Another client asking alone

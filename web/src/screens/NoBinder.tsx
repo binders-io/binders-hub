@@ -43,6 +43,13 @@ export function NoBinder({ me }: { me: Me }) {
           ))}
         </ul>
       )}
+      {/* The likeliest fix when a binder you expected isn't here: you're signed in as someone else. */}
+      {!none && space && (
+        <p className="sign-in-other">
+          You’re signed in as <b>{me.user.login}</b>. If that binder is under another account,{' '}
+          <button type="button" className="text-button" onClick={() => void signOut()}>sign in as someone else</button>.
+        </p>
+      )}
     </SignInFrame>
   )
 }

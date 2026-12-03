@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Boxes, Plus, RefreshCw, Search, Share2, Trash2 } from 'lucide-react'
 import { call } from '../data/api'
+import { LoadFailed, failedFrom, type Failed } from './LoadFailed'
 import { attempt } from './Toast'
 import { ConfirmButton } from './ConfirmButton'
 import { Segmented } from './HubOptionsPanel'
@@ -30,7 +31,11 @@ export function InferenceProviders({ admin, manager }: { admin: boolean; manager
   const [catalogue, setCatalogue] = useState<Catalogue>()
   const [adding, setAdding] = useState(false)
   const [open, setOpen] = useState<string>()
-  const load = () => call<Catalogue>('GET', '/api/inference').then((got) => { if (Array.isArray(got?.providers)) setCatalogue(got) }, () => undefined)
+  // A load that fails says why, rather than looking like one still on its way.
+  const [failed, setFailed] = useState<Failed>()
+  const load = () => call<Catalogue>('GET', '/api/inference').then((got) => {
+    if (Array.isArray(got?.providers)) { setCatalogue(got); setFailed(undefined) } else setFailed({ why: 'The hub answered with something that isn’t a list of providers.', notHere: false })
+  }, (error: Error) => setFailed(failedFrom(error)))
   useEffect(() => {
     void load()
   }, [])
@@ -38,8 +43,10 @@ export function InferenceProviders({ admin, manager }: { admin: boolean; manager
   return (
     <Section title="Providers" lead="Every provider of models the hub has: any agent, anywhere, and each of the hub’s jobs can be given any of their models."
       action={admin || manager ? <button type="button" className="button small" aria-label="Add a provider" onClick={() => setAdding(true)}><Plus size={14} aria-hidden="true" />Add</button> : undefined}>
-      <DataTable label="Providers" columns={providerColumns(catalogue?.models ?? [])} rows={catalogue?.providers ?? []} rowKey={(p) => p.id} onRowPress={(p) => setOpen(p.id)} rowLabel={(p) => `Open ${p.name}`} loading={!catalogue}
-        empty={<EmptyState compact icon={<Boxes size={18} />} title="No providers yet" line="Add Anthropic, OpenAI, Azure or a server of your own, or link a machine that serves models." />} />
+      {failed && !catalogue ? (
+        <LoadFailed failed={failed} what="the providers" icon={Boxes} onRetry={() => { setFailed(undefined); void load() }} />
+      ) : <DataTable label="Providers" columns={providerColumns(catalogue?.models ?? [])} rows={catalogue?.providers ?? []} rowKey={(p) => p.id} onRowPress={(p) => setOpen(p.id)} rowLabel={(p) => `Open ${p.name}`} loading={!catalogue}
+        empty={<EmptyState compact icon={<Boxes size={18} />} title="No providers yet" line="Add Anthropic, OpenAI, Azure or a server of your own, or link a machine that serves models." />} />}
       {adding && <AddProvider admin={admin} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load() }} />}
       {provider && catalogue && <ProviderDialog provider={provider} models={catalogue.models.filter((m) => m.provider === provider.id)} admin={admin} manager={manager} onClose={() => setOpen(undefined)} onChanged={() => void load()} />}
     </Section>

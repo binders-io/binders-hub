@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { LoadFailed, failedFrom, type Failed } from './LoadFailed'
 import { call } from '../data/api'
 import { DataTable, Section, Status, type Column } from '../kit'
 
@@ -119,10 +120,16 @@ export function CloudNow() {
 export function CloudMonth() {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
   const [usage, setUsage] = useState<Usage>()
+  const [failed, setFailed] = useState<Failed>()
+  const [tries, setTries] = useState(0)
   useEffect(() => {
     setUsage(undefined)
-    void call<Usage>('GET', `/api/cloud/usage?all=1&month=${month}`).then((got) => { if (got?.totals && Array.isArray(got.recent)) setUsage(got) }, () => undefined)
-  }, [month])
+    setFailed(undefined)
+    void call<Usage>('GET', `/api/cloud/usage?all=1&month=${month}`).then((got) => {
+      if (got?.totals && Array.isArray(got.recent)) setUsage(got)
+      else setFailed({ why: 'The hub answered with something that isn’t a month of runs.', notHere: false })
+    }, (error: Error) => setFailed(failedFrom(error)))
+  }, [month, tries])
   const t = usage?.totals
   return (
     <Section title="This month" lead="Cloud runs’ time and cost, estimated at each cloud’s prices (yours where you set them, its list prices otherwise). A cloud’s own bill has the last word.">
@@ -144,7 +151,9 @@ export function CloudMonth() {
           {usage.byBinder.length > 1 && <Breakdown title="By Binder" rows={usage.byBinder} />}
         </div>
       )}
-      <DataTable label="Recent runs" columns={recentColumns} rows={foldRuns(usage?.recent ?? [])} rowKey={(r) => r.id} loading={!usage} empty={<p className="faint">No cloud runs this month.</p>} />
+      {failed && !usage
+        ? <LoadFailed failed={failed} what="this month’s runs" onRetry={() => setTries((n) => n + 1)} />
+        : <DataTable label="Recent runs" columns={recentColumns} rows={foldRuns(usage?.recent ?? [])} rowKey={(r) => r.id} loading={!usage} empty={<p className="faint">No cloud runs this month.</p>} />}
     </Section>
   )
 }

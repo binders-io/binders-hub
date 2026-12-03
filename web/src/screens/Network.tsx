@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
-import { ArrowRight, Bot, CircleAlert, GitPullRequestArrow, Hand, Orbit, Radio, X } from 'lucide-react'
+import { ArrowRight, Bot, CircleAlert, GitPullRequestArrow, Hand, Orbit, Plug, Radio, X } from 'lucide-react'
 import type { Activity, Agent, Card, ChangeSet, Stage } from '../data/model'
 import { isListening, isOnline, useHub, usePresence, useClock } from '../data/store'
 import { AgentAvatar, PersonAvatar, afterName, ago, stageTone } from '../components/bits'
@@ -29,11 +29,34 @@ interface Edge { id: string; from: Point; to: Point; tone: Tone; flow: 'out' | '
 /** Stages a card is in flight in: held by an agent, or waiting on someone for it. */
 const inFlight = (c: Card) => c.stage === 'working' || c.stage === 'blocked' || c.stage === 'review'
 
+// A card taken through someone's own MCP client (their Claude Code or editor, connected to the hub as them) is held by
+// no agent of the hub's: the client is drawn beside the agents, by the name it goes by, for as long as it holds one.
+
+/** An MCP client's place among the agents: one for each person and name it goes by. */
+const clientId = (held: { login: string; as: string }) => `client:${held.login.toLowerCase()}:${held.as.toLowerCase()}`
+export const isClient = (id: string) => id.startsWith('client:')
+
+/** The MCP clients holding cards in flight, each as the map draws an agent: its name, and whose it is. */
+export function clientsOf(cards: Card[]): Agent[] {
+  const found = new Map<string, Agent>()
+  for (const card of cards) {
+    if (!card.heldBy || card.agentId || !inFlight(card)) continue
+    const id = clientId(card.heldBy)
+    if (!found.has(id)) found.set(id, { id, name: card.heldBy.as, provider: 'other', owner: card.heldBy.login, repos: [], binders: [], skills: [], createdAt: '' })
+  }
+  return [...found.values()]
+}
+
+/** The cards an agent holds, or an MCP client by the same reckoning. */
+const holds = (agent: Agent, card: Card) => (isClient(agent.id) ? !card.agentId && !!card.heldBy && clientId(card.heldBy) === agent.id : card.agentId === agent.id)
+
 function agentState(agent: Agent, cards: Card[]): { tone: Tone; status: string } {
   const asks = cards.filter((c) => c.needsYou).length
   const busy = cards.filter((c) => c.stage === 'working')
   if (asks) return { tone: 'amber', status: asks === 1 ? 'Asks you' : `Asks you ${asks}×` }
   if (busy.length) return { tone: 'blue', status: busy.length === 1 ? (busy[0].doing ?? 'Working') : `Working on ${busy.length}` }
+  // A client is here only for what it holds: nothing being built, its work is with a person or in review.
+  if (isClient(agent.id)) return { tone: 'green', status: 'Its work is with you' }
   if (isModelAgent(agent)) return modelReady(agent) ? { tone: 'green', status: 'Ready' } : { tone: 'faint', status: 'Needs attention' }
   if (isListening(agent)) return { tone: 'green', status: 'Listening for work' }
   if (isOnline(agent)) return { tone: 'green', status: 'Online' }
@@ -70,7 +93,7 @@ function layout(size: { w: number; h: number }, agents: Agent[], cards: Card[], 
   const at = new Map<string, Point>()
 
   // Agents: busiest first from the top, clockwise.
-  const held = (a: Agent) => cards.filter((c) => c.agentId === a.id && inFlight(c)).sort((x, y) => x.createdAt.localeCompare(y.createdAt))
+  const held = (a: Agent) => cards.filter((c) => holds(a, c) && inFlight(c)).sort((x, y) => x.createdAt.localeCompare(y.createdAt))
   const order = (a: Agent) => { const c = held(a); return c.some((x) => x.needsYou) ? 0 : c.length ? 1 : isOnline(a) ? 2 : 3 }
   const sorted = [...agents].sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
   const step = (Math.PI * 2) / Math.max(1, sorted.length)
@@ -87,7 +110,10 @@ function layout(size: { w: number; h: number }, agents: Agent[], cards: Card[], 
     const spread = Math.min(0.42, (step * 0.84) / Math.max(1, mine.length))
     if (!glance) mine.forEach((card, j) => {
       const a = angle + (j - (mine.length - 1) / 2) * spread
-      const p = ring(mine.length > 2 && j % 2 ? 0.98 : cardRing, a)
+      // Out to the side of its agent, a card goes further out: its name is as wide as the gap between them, and would
+      // lie over the agent's own picture.
+      const sideways = !compact && Math.abs(Math.cos(a)) > 0.75
+      const p = ring((mine.length > 2 && j % 2) || sideways ? 0.98 : cardRing, a)
       nodes.push({ kind: 'card', id: card.id, card, at: p, tone: cardTone(card), queued: false })
       at.set(card.id, p)
       edges.push({ id: `${agent.id}-${card.id}`, from: point, to: p, tone: cardTone(card), flow: card.stage === 'working' ? 'out' : card.needsYou ? 'in' : 'none', ends: [agent.id, card.id], bend: 0.1 })
@@ -207,7 +233,8 @@ export function NetworkMap({ compact = false, picked, onPick, onPickedMoved }: {
   const [canvas, size] = useSize<HTMLDivElement>()
   const [focus, setFocus] = useState<string>()
 
-  const live = useMemo(() => agents.filter((a) => !a.revoked), [agents])
+  // The hub's agents, and the MCP clients working cards beside them.
+  const live = useMemo(() => [...agents.filter((a) => !a.revoked), ...clientsOf(cards)], [agents, cards])
   const pullCard = useMemo(() => new Map(pulls.filter((p) => p.cardId).map((p) => [p.id, p.cardId!])), [pulls])
   const { center, reach, nodes, edges } = useMemo(() => layout(size, live, cards, sets, pullCard, me, compact), [size, live, cards, sets, pullCard, me, presence, compact]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (picked) onPickedMoved?.(nodes.find((n) => n.id === picked)) }, [nodes]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -378,9 +405,9 @@ function NetworkNode({ node, dim, picked, onHover, onPick }: { node: Node; dim: 
   if (node.kind === 'agent') {
     const working = node.tone === 'blue'
     return (
-      <motion.button type="button" {...common} aria-label={`${node.agent.name}: ${node.status}`} aria-pressed={picked}>
+      <motion.button type="button" {...common} aria-label={`${node.agent.name}${isClient(node.id) ? `, @${node.agent.owner}’s MCP client` : ''}: ${node.status}`} aria-pressed={picked}>
         <span className={`node-ring tone-${node.tone}${working ? ' spinning' : ''}`}>
-          <AgentAvatar agent={node.agent} size={40} live={working} />
+          {isClient(node.id) ? <span className="node-client" aria-hidden="true"><Plug size={18} /></span> : <AgentAvatar agent={node.agent} size={40} live={working} />}
         </span>
         <span className="node-label">
           <b>{node.agent.name}</b>
@@ -485,6 +512,25 @@ function Stat({ value, label, tone }: { value: ReactNode; label: string; tone?: 
 
 function Detail({ node, onClose }: { node: Node; onClose: () => void }) {
   const close = <button type="button" className="icon-button" onClick={onClose} aria-label="Close"><X size={15} /></button>
+  if (node.kind === 'agent' && isClient(node.id)) {
+    const a = node.agent
+    return (
+      <div className="network-detail">
+        <header><span className="node-client detail-client" aria-hidden="true"><Plug size={18} /></span><div><h2>{a.name}</h2><p className={`tone-${node.tone}`}>{node.status}</p></div>{close}</header>
+        <dl>
+          <div><dt>Through</dt><dd>@{a.owner}’s MCP client</dd></div>
+          <div><dt>Works as</dt><dd>@{a.owner}</dd></div>
+        </dl>
+        <h3>Holding</h3>
+        <ul className="detail-cards">
+          {node.cards.map((c) => (
+            <li key={c.id}><a href={href({ screen: 'work', id: c.id })}><i className={`tone-${cardTone(c)}`} /><span>{c.title}</span><em>{c.needsYou ? 'asks you' : stageWord[c.stage]}</em></a></li>
+          ))}
+        </ul>
+        <p className="detail-brief">A terminal or editor connected to the hub as @{a.owner} took {node.cards.length === 1 ? 'this card' : 'these cards'} itself. It shows here for as long as it holds one.</p>
+      </div>
+    )
+  }
   if (node.kind === 'agent') {
     const a = node.agent
     return (

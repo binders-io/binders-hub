@@ -9,6 +9,7 @@ import { log } from './logger.ts'
 import { lockStops } from '../../shared/notes.ts'
 import { whatsWrong } from './schemas.ts'
 import { describe, noted, stamped, whoIs } from './history.ts'
+import { AgentAsks } from './brain/agentAsks.ts'
 
 /** Who's sending a change. */
 export type Actor = { kind: 'user'; login: string } | { kind: 'agent'; id: string } | { kind: 'hub' }
@@ -45,6 +46,8 @@ export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<st
   private seen = new Map<string, { at: number; waiting: number }>()
   /** When this hub started: what it hasn't heard since then, it hasn't heard at all, as `seen` begins empty. */
   readonly startedAt = Date.now()
+  /** Questions people's Brains put to their own agents: live, private to each asker, and never in the log. */
+  readonly asks = new AgentAsks()
   /** Each agent's runners heard from, by the id each gives itself, with where it runs. */
   private runners = new Map<string, Map<string, { at: number; on?: string }>>()
 

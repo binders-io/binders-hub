@@ -2321,3 +2321,114 @@ async function serveRunner() {
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((done) => server.close(done)) }
 }
+
+describe('managed settings that allow MCP servers by name', { skip: unixOnly }, () => {
+  // A stand-in for Claude Code whose policy allows only the MCP servers named in `allowed`. It writes down what it was
+  // started with and the servers its config gave it, says in its init which of them it started with (one not allowed
+  // just isn't among them: no error says so), and then works, or, left with none of Binders' tools, sits there.
+  async function standInClaude(dir: string, allowed: string[]) {
+    const bin = join(dir, 'bin')
+    execFileSync('mkdir', ['-p', bin])
+    const seen = join(dir, 'claude-policy-runs.json')
+    await writeFile(join(bin, 'claude'), `#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (!args.includes('-p')) process.exit(0)
+const at = args.indexOf('--mcp-config')
+const servers = at < 0 ? {} : JSON.parse(fs.readFileSync(args[at + 1], 'utf8')).mcpServers
+const given = Object.keys(servers)
+const runs = fs.existsSync(${JSON.stringify(seen)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(seen)}, 'utf8')) : []
+runs.push({ args, given, as: given.map((name) => servers[name].headers.Authorization) })
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(runs))
+const taken = given.filter((name) => ${JSON.stringify(allowed)}.includes(name))
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-' + runs.length, mcp_servers: taken.map((name) => ({ name, status: 'connected' })) }))
+if (given.length && !taken.length) setTimeout(() => process.exit(0), 30000)
+else console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Added the health check, and its test passes.' }))
+`, { mode: 0o755 })
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path}`
+    return { runs: async () => JSON.parse(await readFile(seen, 'utf8').catch(() => '[]')) as { args: string[]; given: string[]; as: string[] }[], done: () => { process.env.PATH = path } }
+  }
+
+  it('starts again as binders-hub when its own name is dropped, still as the agent and with its servers alone', async () => {
+    const { hub, actions, url, dir, card, issued, close } = await setUp()
+    const claude = await standInClaude(dir, ['binders-hub'])
+    try {
+      const made = await actions.putAgent('you', { name: 'By name', runner: { tool: 'claude', access: 'full', timeoutMinutes: 1, worktrees: false } })
+      await card('Add a health check', made.id)
+      const token = await issued(made.id)
+      const said: string[] = []
+      const began = Date.now()
+      await new Runner({ hubUrl: url, token, workspace: dir, log: (line) => said.push(line), waitSeconds: 5, managedMcp: join(dir, 'none.json') }).start(true)
+      const runs = await claude.runs()
+      assert.equal(runs.length, 2)
+      // First under its own name, as on any machine: dropped, and stopped at once rather than left with no tools.
+      assert.deepEqual(runs[0].given, ['binders_hub'])
+      assert.ok(runs[0].args.includes('--allowedTools=mcp__binders_hub') && !runs[0].args.includes('--strict-mcp-config'))
+      assert.ok(Date.now() - began < 25_000, 'the run with no tools was stopped, not waited out')
+      // Then under the name the policy takes: the agent's own token, and Claude Code given the runner's servers alone,
+      // so a connection of its owner's under that name can't be the one it uses.
+      assert.deepEqual(runs[1].given, ['binders-hub'])
+      assert.deepEqual(runs[1].as, [`Bearer ${token}`])
+      assert.ok(runs[1].args.includes('--strict-mcp-config') && runs[1].args.includes('--allowedTools=mcp__binders-hub'))
+      assert.ok(!runs[1].args.some((a) => a.startsWith('--disallowedTools') && a.includes('mcp__binders-hub')), 'its own server isn’t kept out of its run')
+      assert.match(args(runs[1])[0], /get_task/, 'the prompt with Binders’ tools')
+      assert.ok(said.some((line) => /allow MCP servers by name, and not “binders_hub”\. Trying it as “binders-hub”/.test(line)))
+      // It still has Binders' tools: nothing told the hub it works without them.
+      assert.equal(hub.state.agents.find((a) => a.id === made.id)!.runnerSeen?.enterpriseMcp, undefined)
+    } finally {
+      claude.done()
+      await close()
+    }
+  })
+
+  it('goes straight to the name set for the agent, and works without Binders’ tools when no name is taken', async () => {
+    const { hub, actions, url, dir, card, issued, close } = await setUp()
+    try {
+      // The name is set on the agent: its first run is under it.
+      const named = await standInClaude(dir, ['binders-hub'])
+      const made = await actions.putAgent('you', { name: 'Named', runner: { tool: 'claude', access: 'full', timeoutMinutes: 1, worktrees: false, mcpName: 'binders-hub' } })
+      await card('Add a health check', made.id)
+      await new Runner({ hubUrl: url, token: await issued(made.id), workspace: dir, log: () => {}, waitSeconds: 5, managedMcp: join(dir, 'none.json') }).start(true)
+      const first = await named.runs()
+      assert.deepEqual(first.map((r) => r.given), [['binders-hub']])
+      assert.ok(first[0].args.includes('--strict-mcp-config'))
+      named.done()
+      await rm(join(dir, 'claude-policy-runs.json'), { force: true })
+      // A policy that takes neither name: its own, then binders-hub, then no MCP server at all, the runner reporting.
+      const none = await standInClaude(dir, ['something-else'])
+      try {
+        const other = await actions.putAgent('you', { name: 'Refused', runner: { tool: 'claude', access: 'full', timeoutMinutes: 1, worktrees: false } })
+        await card('Add another check', other.id)
+        await new Runner({ hubUrl: url, token: await issued(other.id), workspace: dir, log: () => {}, waitSeconds: 5, managedMcp: join(dir, 'none.json') }).start(true)
+        const runs = await none.runs()
+        assert.deepEqual(runs.map((r) => r.given), [['binders_hub'], ['binders-hub'], []])
+        assert.ok(!runs[2].args.includes('--mcp-config'))
+        assert.equal(hub.state.agents.find((a) => a.id === other.id)!.runnerSeen?.enterpriseMcp, true)
+      } finally {
+        none.done()
+      }
+    } finally {
+      await close()
+    }
+  })
+
+  it('reads the servers Claude Code started with, and doesn’t show Binders’ own calls as steps under either name', () => {
+    const reader = new StreamReader()
+    assert.equal(reader.servers, undefined)
+    reader.line(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's', mcp_servers: [{ name: 'binders-hub', status: 'connected' }, { name: 'github', status: 'needs-auth' }, { nope: true }] }))
+    assert.deepEqual(reader.servers, [{ name: 'binders-hub', status: 'connected' }, { name: 'github', status: 'needs-auth' }])
+    const call = (name: string) => reader.line(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: name, name, input: {} }] } }))
+    call('mcp__binders_hub__report_progress')
+    call('mcp__binders-hub__report_progress')
+    assert.equal(reader.take(true).steps.length, 1, 'under a name it wasn’t told of, the call shows')
+    reader.alsoOwn('binders-hub')
+    call('mcp__binders-hub__report_progress')
+    assert.equal(reader.take(true).steps.length, 0)
+  })
+})
+
+/** The prompt a stand-in Claude Code was started with. */
+function args(run: { args: string[] }) {
+  return [run.args[run.args.indexOf('-p') + 1]]
+}

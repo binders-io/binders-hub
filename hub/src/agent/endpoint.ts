@@ -217,6 +217,14 @@ export class EndpointAgents {
     return triesTools(model)
   }
 
+  /** The model of an agent the hub itself runs, for answering its owner's questions: nothing when it can't be had. */
+  async brainModel(id: string): Promise<BrainModel | undefined> {
+    const agent = this.agent(id)
+    if (!agent) return undefined
+    const model = agent.model ? this.catalogueModel(agent.model) : this.modelAt(agent.endpoint!, await this.key(agent.id))
+    return model && typeof model !== 'string' ? model : undefined
+  }
+
   private async modelFor(agent: Agent): Promise<StepModel | undefined> {
     if (this.stand) return this.stand(agent)
     const model = agent.model ? this.catalogueModel(agent.model) : this.modelAt(agent.endpoint!, await this.key(agent.id))

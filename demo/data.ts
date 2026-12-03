@@ -443,6 +443,14 @@ export function demoChanges(now = Date.now()): Change[] {
 
   const cards: Card[] = [
     card('card-faq', 'Annual plans in the help centre', 'ready', 3 * hours, { size: 'S', quote: 'Two months free on every plan when paid yearly.', brief: 'Add a section on annual plans to the billing help page: the price, switching, the credit and renewal.', doneWhen: 'The help page answers how annual plans are priced, how to switch and when they renew.' }),
+    // Taken by jonas's own Claude Code, connected to the hub as him through its MCP server: no agent of the hub's holds
+    // it, and the Network draws his client beside the agents for as long as it does.
+    card('card-export', 'Annual plans in the CSV export', 'working', 25, {
+      size: 'S', heldBy: { login: 'jonas', as: 'Claude Code' }, progress: 0.5, doing: 'Adding the plan column',
+      brief: 'The customers export has no column for the plan’s interval. Add one: monthly or annual.',
+      doneWhen: 'An export has an Interval column, and an annual customer’s row says annual.',
+      activity: [act(3 * days, 'maya', 'created', 'accepted it from the note'), act(25, 'jonas', 'claimed', '@jonas took it, through Claude Code')],
+    }),
     card('card-report', 'Annual plans in the revenue report', 'ready', 5 * hours, { brief: 'The monthly revenue report counts an annual payment as one month. Spread it across its twelve months.', doneWhen: 'A customer paying yearly adds a twelfth of it to each month of the report.', meantFor: 'codex' }),
     card(demoIds.card, 'Switch from monthly to annual in account settings', 'working', 2, {
       agentId: 'claude-web', progress: 0.65, doing: 'Running the settings tests', quote: 'Anyone on a monthly plan can switch from account settings, with the unused days credited.',

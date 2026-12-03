@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { ChevronDown, ChevronRight, Globe, Minus, Plus, X } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, Globe, Minus, Plus, X } from 'lucide-react'
 import { lengthWords, onOneRail, timelineOf, type Lane, type Marker, type Phase, type Row, type Segment } from '../../../shared/timeline.ts'
 import { useStore } from '../data/store'
 import { useUI } from '../ui'
@@ -233,6 +233,7 @@ function Panel({ row, now, onClose }: { row: Row; now: number; onClose: () => vo
           {lines.map((a, i) => <li key={i}><span className="tl-muted">{clock(Date.parse(a.at))}</span> {a.text.slice(0, 200)}</li>)}
         </ul>
       )}
+      <a className="button tl-open" href={href({ screen: 'work', id: row.card.id })}>Open the card <ArrowUpRight size={14} aria-hidden="true" /></a>
     </aside>
   )
 }

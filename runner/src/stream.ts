@@ -31,6 +31,8 @@ export interface Reading {
   denied?: string[]
   /** The permission mode Claude Code started in, as its init says: a policy may lower the one asked for. */
   permissionMode?: string
+  /** The MCP servers Claude Code started with, as its init says: a policy may have dropped one it was given. */
+  servers?: { name: string; status?: string }[]
 }
 
 const short = (text: string, length = 160) => {
@@ -71,6 +73,23 @@ export class StreamReader {
   /** DeepSeek Harness's tool calls, by id: its results don't repeat what was called. */
   private calls = new Map<string, { tool_name?: string; tool_input?: Record<string, unknown> }>()
   private reading: Reading = { steps: [], said: [] }
+  /** The names Binders' own server goes by in this run: its calls show on the card already, so they aren't steps. */
+  private own = new Set<string>([mcpServer])
+
+  /** Binders' server goes by this name in the run too (a machine's policy may allow it only another). */
+  alsoOwn(name: string) {
+    this.own.add(name)
+  }
+
+  private isOwn(tool: string) {
+    for (const name of this.own) if (tool.startsWith(`mcp__${name}__`)) return true
+    return false
+  }
+
+  /** The MCP servers Claude Code said it started with, once it has said. */
+  get servers() {
+    return this.reading.servers
+  }
 
   /** Whether it has printed any JSON events; a tool that prints plain text has its lines shown as they come. */
   private sawJson = false
@@ -98,6 +117,9 @@ export class StreamReader {
     // Claude Code ------------------------------------------------------------------------------------------------
     if (type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') this.reading.sessionId = event.session_id
     if (type === 'system' && event.subtype === 'init' && typeof event.permissionMode === 'string') this.reading.permissionMode = event.permissionMode
+    if (type === 'system' && event.subtype === 'init' && Array.isArray(event.mcp_servers)) {
+      this.reading.servers = (event.mcp_servers as { name?: unknown; status?: unknown }[]).filter((s) => typeof s?.name === 'string').map((s) => ({ name: s.name as string, ...(typeof s.status === 'string' ? { status: s.status } : {}) }))
+    }
     if (type === 'assistant' || type === 'user') {
       const message = event.message as { content?: unknown[] } | undefined
       for (const block of message?.content ?? []) {
@@ -108,7 +130,7 @@ export class StreamReader {
         }
         if (b.type === 'tool_use' && b.name) {
           // Its own calls to Binders show on the card already.
-          if (b.name.startsWith(`mcp__${mcpServer}__`)) continue
+          if (this.isOwn(b.name)) continue
           const step: Step = { tool: b.name.replace(/^mcp__([^_]+)__/, '$1:'), text: target(b.input) }
           this.reading.steps.push(step)
           if (b.id) this.pending.set(b.id, step)
@@ -146,7 +168,7 @@ export class StreamReader {
       this.reading.said.push(event.text.trim().slice(0, 1200))
       this.reading.last = short(event.text, 300)
     }
-    if (type === 'tool_call' && typeof event.tool === 'string' && !event.tool.startsWith(`mcp__${mcpServer}__`)) {
+    if (type === 'tool_call' && typeof event.tool === 'string' && !this.isOwn(event.tool)) {
       const input = event.input as Record<string, unknown> | undefined
       const step: Step = { tool: event.tool.replace(/^mcp__([^_]+)__/, '$1:'), text: target(input) }
       this.reading.steps.push(step)
@@ -195,7 +217,7 @@ export class StreamReader {
       }
       if (item?.type === 'command_execution' && item.command) this.reading.steps.push({ tool: 'Bash', text: short(item.command, 200), result: `${item.exit_code ? `exit ${item.exit_code}: ` : ''}${short(item.aggregated_output ?? '')}` })
       if (item?.type === 'file_change') for (const change of item.changes ?? []) this.reading.steps.push({ tool: change.kind === 'add' ? 'Write' : 'Edit', text: change.path })
-      if (item?.type === 'mcp_tool_call' && item.server !== mcpServer) this.reading.steps.push({ tool: `${item.server}:${item.tool}`, text: '' })
+      if (item?.type === 'mcp_tool_call' && !this.own.has(String(item.server))) this.reading.steps.push({ tool: `${item.server}:${item.tool}`, text: '' })
     }
     if (type === 'turn.completed') {
       const usage = event.usage as Record<string, unknown> | undefined

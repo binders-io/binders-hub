@@ -70,3 +70,12 @@ describe('a model server on the agent’s machine', () => {
     assert.throws(() => checkedRunner({ tool: 'claude', env: [{ name: 'NODE_OPTIONS', value: '--require /tmp/x.js' }] }), /can’t be set from the hub/)
   })
 })
+
+describe('the name Claude Code knows Binders’ server by', () => {
+  it('is kept when it’s a name a policy could list, left out when empty, and refused when it couldn’t be one', () => {
+    assert.equal(checkedRunner({ tool: 'claude', mcpName: ' binders-hub ' }).mcpName, 'binders-hub')
+    assert.equal('mcpName' in checkedRunner({ tool: 'claude', mcpName: '  ' }), false)
+    assert.equal('mcpName' in checkedRunner({ tool: 'claude' }), false)
+    for (const odd of ['binders hub', 'mcp__binders', '../x', 'a'.repeat(65), '-x']) assert.throws(() => checkedRunner({ tool: 'claude', mcpName: odd }), /letters, digits, hyphens and underscores/)
+  })
+})

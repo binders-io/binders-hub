@@ -45,7 +45,9 @@ export function AgentsNow() {
               <Row key={agent.id} href={href({ screen: 'agents' })} trailing="none"
                 icon={<AgentAvatar agent={agent} size={32} live={line.startsWith('Working')} />}
                 title={agent.name} meta={line}
-                status={<Status tone={online ? 'ok' : hosted ? 'bad' : 'off'}>{hosted ? (online ? 'Ready' : 'Needs attention') : online ? 'Online' : 'Offline'}</Status>} />
+                status={online
+                  ? <span className="rail-online" title={hosted ? 'Ready' : 'Online'}><i aria-hidden="true" /><span className="sr-only">{hosted ? 'Ready' : 'Online'}</span></span>
+                  : <Status tone={hosted ? 'bad' : 'off'}>{hosted ? 'Needs attention' : 'Offline'}</Status>} />
             )
           })}
         </Rows>

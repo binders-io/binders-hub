@@ -100,6 +100,18 @@ interface Turn {
 let lastAsked = 0
 /** The model the conversation is asked of, while the page is open: '' for the hub's own. */
 let askModel = ''
+
+/**
+ * Who answers this person's questions in this Binder (the hub's /api/brain/mine): what they chose ('auto', 'hub' or one
+ * of their own agents), their own agents and whether each can answer now, the hub's model when it has one, and who
+ * that comes to.
+ */
+interface MyBrain {
+  choice: string
+  agents: { id: string; name: string; able: boolean; why?: string }[]
+  hub: { label: string } | null
+  using: { kind: 'agent'; id: string; name: string; able: boolean; why?: string } | { kind: 'hub'; label: string } | { kind: 'none' }
+}
 /** The conversation as this tab last had it, oldest first: shown at once when you come back, while the hub's is read again. */
 let history: Turn[] = []
 
@@ -348,6 +360,26 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   useEffect(() => {
     void call<{ models?: CatalogueModel[] }>('GET', '/api/inference').then((r) => setChatModels(Array.isArray(r?.models) ? r.models.filter((m) => !m.hidden && m.jobs.includes('chat')) : []), () => undefined)
   }, [])
+  // Who answers: one of this person's own agents, on their machine, or the hub's model. Theirs to choose, kept by the
+  // hub under their name. A hub from before this has none of it, and the menu is the models alone, as it was.
+  const [mine, setMine] = useState<MyBrain>()
+  const loadMine = useCallback(() => call<MyBrain>('GET', '/api/brain/mine').then((got) => { if (Array.isArray(got?.agents)) setMine(got) }, () => undefined), [])
+  useEffect(() => {
+    void loadMine()
+  }, [loadMine])
+  const answersWith = (value: string) => {
+    // A model from the hub's catalogue is for this visit, as before; anything else is kept as who answers.
+    if (value.startsWith('model:')) {
+      askModel = value.slice('model:'.length)
+      setModel(askModel)
+      return
+    }
+    askModel = ''
+    setModel('')
+    void attempt(() => call('PUT', '/api/brain/mine', { choice: value })).then(() => loadMine())
+  }
+  // Who a question goes to now, for saying so while it's on its way: an agent takes longer than a model the hub calls.
+  const asksAgent = !model && mine?.using.kind === 'agent' ? mine.using : undefined
   // The question on its way, shown where its answer will be.
   const [pending, setPending] = useState<string>()
   const [turns, setTurns] = useState(history)
@@ -531,7 +563,7 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
                 <section id="ask-pending" className="ask-result">
                   <h2 className="ask-question">{pending}</h2>
                   <div className="ask-waiting" role="status">
-                    <p>Reading your notes and cards…</p>
+                    <p>{asksAgent ? `Reading your notes and cards, then asking ${asksAgent.name} on its machine…` : 'Reading your notes and cards…'}</p>
                     <i /><i /><i />
                   </div>
                 </section>
@@ -569,7 +601,21 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
                 <span aria-hidden="true" />
                 Every binder I’m in
               </label>
-              {chatModels.length > 0 && (
+              {mine && (mine.agents.length > 0 || chatModels.length > 0) ? (
+                <select className="ask-model" aria-label="Who answers" value={model ? `model:${model}` : mine.choice} onChange={(e) => answersWith(e.target.value)}
+                  title={mine.using.kind === 'agent' && !mine.using.able ? `${mine.using.name} can’t answer just now. ${mine.using.why ?? ''}` : 'Who answers your questions here: only you see what you ask, and the answers.'}>
+                  <option value="auto">Automatic: {mine.using.kind === 'agent' && mine.choice === 'auto' ? mine.using.name : mine.agents.some((a) => a.able) ? mine.agents.find((a) => a.able)!.name : mine.hub ? 'the hub’s model' : 'no model yet'}</option>
+                  {mine.agents.length > 0 && (
+                    <optgroup label="Your agents">
+                      {mine.agents.map((a) => <option key={a.id} value={a.id} title={a.why}>{a.name}{a.able ? '' : ' (can’t answer now)'}</option>)}
+                    </optgroup>
+                  )}
+                  <optgroup label="The hub">
+                    <option value="hub">{mine.hub ? `The hub’s model` : 'The hub’s model (none set up)'}</option>
+                    {chatModels.map((m) => <option key={m.id} value={`model:${m.id}`}>{m.label}{m.local ? '' : ' (cloud)'}</option>)}
+                  </optgroup>
+                </select>
+              ) : chatModels.length > 0 && (
                 <select className="ask-model" aria-label="Model" value={model} onChange={(e) => { askModel = e.target.value; setModel(e.target.value) }}>
                   <option value="">The hub’s model</option>
                   {chatModels.map((m) => <option key={m.id} value={m.id}>{m.label}{m.local ? '' : ' (cloud)'}</option>)}

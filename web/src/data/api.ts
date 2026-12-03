@@ -3,6 +3,9 @@ import { spaceHeaders } from './space'
 // The hub's HTTP API, as the web app calls it: with the session cookie, the header that says it's the web app, and the
 // Binder it's for.
 
+/** A read the hub turned down because it doesn't do that (no such feature here), rather than because something broke. */
+export const notOffered = (error: unknown) => error instanceof HubError && [404, 422, 501].includes(error.status)
+
 export class HubError extends Error {
   status: number
   constructor(status: number, message: string) {

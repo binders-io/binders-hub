@@ -77,7 +77,7 @@ function ofTheBoard(question: string, board: string): { words: string; view?: un
   if (/agent|working on|who/.test(asked)) {
     const elements: Elements = { next: next(['What needs me?', 'Draw how the open work fits together']) }
     const order = [...things(elements, 'a', 'Agents', agents.map((name) => ({ agent: name }))), ...things(elements, 'c', 'Being worked on', working.map((c) => ({ ref: c.mark }))), 'next']
-    return { words: agents.length ? `${agents.length === 1 ? 'One agent is' : `${agents.length} agents are`} set up, with ${working.length || 'nothing'} being worked on.` : 'No agents are set up yet.', view: stack(elements, order) }
+    return { words: agents.length ? `${agents.length === 1 ? 'One agent is' : `${agents.length} agents are`} set up, and ${working.length === 1 ? 'one card is' : working.length ? `${working.length} cards are` : 'nothing is'} being worked on.` : 'No agents are set up yet.', view: stack(elements, order) }
   }
 
   if (/review|release|change set/.test(asked)) {

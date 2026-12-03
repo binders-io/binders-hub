@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { asksOf, type ChangeSetState } from '../../../../shared/work.ts'
 import { stages } from '../../data/model'
 import { isOnline, useHub } from '../../data/store'
+import { AgentAvatar } from '../../components/bits'
 import { space, spaceHref } from '../../data/space'
 import { href, type Route } from '../../route'
 
@@ -27,13 +28,14 @@ const clip = (text: string, most: number) => {
   return one.length > most ? `${one.slice(0, most - 1)}…` : one
 }
 
-function Row({ given, here, title, detail }: { given: Given; here: boolean; title: string; detail?: string }) {
+function Row({ given, here, title, detail, mark }: { given: Given; here: boolean; title: string; detail?: string; mark?: ReactNode }) {
   const Icon = icons[given.kind]
   const to = href(routeOf(given.kind, given.id))
   const link = here ? to : spaceHref(given.binder, to)
   return (
     <a className={`view-thing view-thing-${given.kind}`} href={link}>
-      <Icon size={16} aria-hidden="true" />
+      {/* Its own picture when it has one (an agent's), else its kind's icon. */}
+      {mark ?? <Icon size={16} aria-hidden="true" />}
       <span className="view-thing-words">
         <span className="view-thing-title"><span className="view-sr">{kindNames[given.kind]}: </span>{title}</span>
         {detail ? <span className="view-thing-detail">{detail}</span> : null}
@@ -71,9 +73,13 @@ function LiveAgent({ given }: { given: Given }) {
   // Whether it's online comes from presence, which is live and not in the log: reading it here makes this draw again when it changes.
   useHub((state) => state.presence[given.id])
   const holding = useHub((state) => state.cards.filter((c) => c.agentId === given.id && (c.stage === 'working' || c.stage === 'blocked')).map((c) => clip(c.title, 60)).join('\n'))
+  // What it asked and waits on: it isn't working, whatever it holds.
+  const asking = useHub((state) => state.cards.filter((c) => c.agentId === given.id && c.stage === 'blocked' && asksOf(c)).map((c) => clip(c.title, 60)).join('\n'))
+  const busy = useHub((state) => state.cards.some((c) => c.agentId === given.id && c.stage === 'working'))
   if (!agent) return <AsGiven given={given} here />
-  const titles = holding ? holding.split('\n').map((t) => `“${t}”`).join(', ') : ''
-  return <Row given={given} here title={agent.name} detail={`${isOnline(agent) ? 'Online' : 'Offline'} · ${titles ? `working on ${titles}` : 'not working on anything'}`} />
+  const quoted = (list: string) => list.split('\n').map((t) => `“${t}”`).join(', ')
+  const doing = asking ? `waiting on you: ${quoted(asking)}` : holding ? `working on ${quoted(holding)}` : 'not working on anything'
+  return <Row given={given} here mark={<AgentAvatar agent={agent} size={22} live={busy} />} title={agent.name} detail={`${isOnline(agent) ? 'Online' : 'Offline'} · ${doing}`} />
 }
 
 /** The thing as the hub described it with the view. */

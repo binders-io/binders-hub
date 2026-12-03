@@ -45,6 +45,8 @@ same branch, and complete_task with the same pull request.
 
 A person may also talk with you about a note they're working on: wait_for_work then gives a chat (kind: chat).
 Read the note, do what they ask (edit_note changes it), and answer with chat_reply.
+Your owner may also ask their Brain a question for you to answer: wait_for_work (with asks: true) then gives it
+(kind: ask), with what to go by and the passages found for it. Answer with ask_reply; it's shown to them alone.
 
 A person may ask you for a card's debrief: wait_for_work then gives kind: debrief. get_change_set gives what the card's
 work proposes; read it, change nothing, and send the debrief's five sections and its functional test plan with
@@ -437,17 +439,23 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
 
   server.registerTool('wait_for_work', {
     description: 'Waits (up to timeout_seconds, at most 50) for a card this agent could take, and returns it without taking it: a card you hold where a person answered your question or commented comes first, with resume: true. Returns "nothing yet" when none comes. While it waits, this agent shows as listening.',
-    inputSchema: { runner_id: z.string().max(64).optional().describe('a runner’s own id, so the hub knows how many run for this agent'), timeout_seconds: z.number().int().min(0).max(50).optional(), chats: z.boolean().optional().describe('true if you can answer chats about notes'), debriefs: z.boolean().optional().describe('true if you can write cards’ debriefs'), challenges: z.boolean().optional().describe('true if you can challenge (review) cards other agents wrote'), busy: z.array(z.string()).max(50).optional().describe('cards, chats, debriefs (debrief:<card id>) Challenges (challenge:<card id>), replies (replies:<card id>) and briefs (brief:<owner/name>) you are already working on, so they are not given again'), named: z.boolean().optional().describe('true to be offered only cards given to you by name'), cards: z.boolean().optional().describe('false to wait for chats, debriefs, Challenges or replies only'), replies: z.boolean().optional().describe('true if you can reply to a Challenge’s findings on work you wrote'), briefs: z.boolean().optional().describe('true if you can write repos’ briefs'), ships: z.boolean().optional().describe('true if you can ship a shared tree again (busy: ship:<card id>)') },
-  }, run(async ({ runner_id, timeout_seconds, chats, debriefs, challenges, replies, briefs, ships, busy = [], cards = true, named = false }: { runner_id?: string; timeout_seconds?: number; chats?: boolean; debriefs?: boolean; challenges?: boolean; replies?: boolean; briefs?: boolean; ships?: boolean; busy?: string[]; cards?: boolean; named?: boolean }) => {
+    inputSchema: { runner_id: z.string().max(64).optional().describe('a runner’s own id, so the hub knows how many run for this agent'), timeout_seconds: z.number().int().min(0).max(50).optional(), chats: z.boolean().optional().describe('true if you can answer chats about notes'), asks: z.boolean().optional().describe('true if you can answer a question your owner asks their Brain (kind: ask), with ask_reply'), debriefs: z.boolean().optional().describe('true if you can write cards’ debriefs'), challenges: z.boolean().optional().describe('true if you can challenge (review) cards other agents wrote'), busy: z.array(z.string()).max(50).optional().describe('cards, chats, debriefs (debrief:<card id>) Challenges (challenge:<card id>), replies (replies:<card id>) and briefs (brief:<owner/name>) you are already working on, so they are not given again'), named: z.boolean().optional().describe('true to be offered only cards given to you by name'), cards: z.boolean().optional().describe('false to wait for chats, debriefs, Challenges or replies only'), replies: z.boolean().optional().describe('true if you can reply to a Challenge’s findings on work you wrote'), briefs: z.boolean().optional().describe('true if you can write repos’ briefs'), ships: z.boolean().optional().describe('true if you can ship a shared tree again (busy: ship:<card id>)') },
+  }, run(async ({ runner_id, timeout_seconds, chats, asks, debriefs, challenges, replies, briefs, ships, busy = [], cards = true, named = false }: { runner_id?: string; timeout_seconds?: number; chats?: boolean; asks?: boolean; debriefs?: boolean; challenges?: boolean; replies?: boolean; briefs?: boolean; ships?: boolean; busy?: string[]; cards?: boolean; named?: boolean }) => {
     // A cloud run's machine is one job, not a runner of the agent's: it isn't counted as one.
     if (runner_id && !scope) hub.runnerSeen(agentId, runner_id)
     // A person waiting in a chat comes first, then a debrief they asked for, then a Challenge, then findings to reply
     // to, then a card it holds that a person answered, then a new card. A cloud run is given its own job, while it's
     // still to do, and nothing else.
     const found = (): Found | undefined => (scope ? ownJob(hub.state, me(), scope.job, actions.barred(agentId)) : nextJob(hub.state, me(), { chats, debriefs, challenges, replies, briefs, ships, cards, named, busy }, actions.barred(agentId)))
-    let result = found()
-    if (!result && (timeout_seconds ?? 25) > 0) {
+    // A question its owner asked their Brain comes before anything else: they're on the page, waiting for it. It's
+    // held in the hub's memory (brain/agentAsks.ts), not in the Binder's state, so nothing in the log wakes this wait.
+    const answers = !!asks && !scope
+    if (answers) hub.asks.seen(agentId)
+    let asked = answers ? hub.asks.next(agentId) : undefined
+    let result = asked ? undefined : found()
+    if (!asked && !result && (timeout_seconds ?? 25) > 0) {
       hub.touch(agentId, 1)
+      let offAsk = () => {}
       try {
         result = await new Promise<Found | undefined>((resolve, reject) => {
           const timer = setTimeout(() => {
@@ -470,11 +478,23 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
             }
           }
           hub.on('entries', look)
+          if (answers) {
+            offAsk = hub.asks.onAsk(agentId, () => {
+              asked = hub.asks.next(agentId)
+              if (!asked) return
+              clearTimeout(timer)
+              hub.off('entries', look)
+              resolve(undefined)
+            })
+          }
         })
       } finally {
+        offAsk()
         hub.touch(agentId, -1)
+        if (answers) hub.asks.seen(agentId)
       }
     }
+    if (asked) return text({ kind: 'ask', id: asked.id, system: asked.system, prompt: asked.prompt })
     if (!result) return text('nothing yet')
     if ('chat' in result) return text({ kind: 'chat', ...chatView(result.chat) })
     if ('ship' in result) return text({ kind: 'ship', id: result.ship.id, title: result.ship.title })
@@ -486,6 +506,14 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
     }
     if ('debrief' in result) return text({ kind: 'debrief', id: result.debrief.id, title: result.debrief.title, stage: result.debrief.stage, asked_by: result.debrief.askedBy, effort: result.debrief.effort })
     return text({ kind: 'card', ...full(result.card), resume: result.resume || undefined })
+  }))
+
+  server.registerTool('ask_reply', {
+    description: 'Answers a question your owner asked their Brain (wait_for_work gave it, kind: ask): text is your answer, shown to them alone. With no answer to give, failed says why in a few words.',
+    inputSchema: { id: z.string().max(64), text: z.string().max(60_000).optional(), failed: z.string().max(600).optional() },
+  }, run(async ({ id, text: words, failed }: { id: string; text?: string; failed?: string }) => {
+    if (!hub.asks.reply(agentId, id, words, failed)) throw new Refused('That question isn’t waiting any more: it took too long, and they were told so.')
+    return text('Sent.')
   }))
 
   server.registerTool('get_chat', { description: 'A chat a person is having with you about a note: the note, and every message so far.', inputSchema: { id: z.string() } }, run(async ({ id }: { id: string }) => text(chatView(myChat(id)))))

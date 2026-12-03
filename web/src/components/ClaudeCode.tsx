@@ -38,6 +38,8 @@ export function ClaudeCodeSteps({ onLeave }: { onLeave?: () => void }) {
       </div>
       <p>Then in Claude Code, type <code>/mcp</code>, pick {claudeCodeName} and sign in. A browser opens on the hub: tick the binders it may work in and allow it. There’s no token to copy.</p>
       <p className="faint">It works in every folder, as you. The connection shows in <a href={href({ screen: 'account' })} onClick={onLeave}>Your account</a>, where you can disconnect it.</p>
+      {/* The two names are a character apart, and mean different things: said here, where one of them is given. */}
+      <p className="faint">You may also see <code>binders_hub</code>, with an underscore: that’s the connection a runner adds for an agent’s own runs, as the agent. <code>{claudeCodeName}</code> is yours, as you. An agent’s run uses only its own.</p>
     </div>
   )
 }

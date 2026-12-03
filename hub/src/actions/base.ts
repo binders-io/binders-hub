@@ -94,11 +94,15 @@ export function checkedRunner(runner: Partial<RunnerSettings>): RunnerSettings {
     if (url.username || url.password) throw new Refused('The model’s address can’t have a name or password in it. A key goes in BINDERS_MODEL_KEY on the machine.')
     if (!runner.model?.trim()) throw new Refused('Say which model, or which deployment, is at that address.')
   }
+  // The name Claude Code knows Binders' server by in its runs, where a machine's policy allows only another.
+  const mcpName = runner.mcpName?.trim() || undefined
+  // No two underscores together: Claude Code names a server's tools mcp__<server>__<tool>, and couldn't tell where the name ends.
+  if (mcpName && (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mcpName) || mcpName.includes('__'))) throw new Refused('The name Claude Code knows Binders’ server by is letters, digits, hyphens and underscores, such as binders-hub.')
   // Variables its runs get on its machine: checked here and again by the runner, a secret only ever read there.
   const env = cleanEnv(runner.env)
   const envWrong = envProblem(env)
   if (envWrong) throw new Refused(envWrong)
-  return { tool, access, timeoutMinutes, ...(modelUrl ? { modelUrl } : {}), ...(env.length ? { env } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
+  return { tool, access, timeoutMinutes, ...(mcpName ? { mcpName } : {}), ...(modelUrl ? { modelUrl } : {}), ...(env.length ? { env } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
 }
 
 /** What every part of the hub's actions stands on: the hub, GitHub, and finding what an action is about. */

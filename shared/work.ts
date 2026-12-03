@@ -62,6 +62,13 @@ export interface RunnerSettings {
    * secret never reaches the hub. Only its owner sets them; names that change what a run executes are refused.
    */
   env?: AgentEnv[]
+  /**
+   * The name Claude Code knows Binders' server by in this agent's runs, when it isn't the runner's own (binders_hub):
+   * for a machine whose managed settings allow MCP servers by name and allow another, binders-hub say. Under any name
+   * but its own the runner gives Claude Code its servers alone for the run (--strict-mcp-config), so a connection of
+   * the owner's own under that name can't stand in for the agent's: the run is still the agent's, by its token.
+   */
+  mcpName?: string
   /** A card that runs longer is stopped and put back. */
   timeoutMinutes: number
   /** Minutes without a word from the agent before its run is stopped as stuck (15): a model it can't reach, a prompt

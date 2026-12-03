@@ -194,3 +194,9 @@
 .detail-lately span { font-size: var(--font-12); color: var(--faint); }
 .detail-lately a { color: var(--muted); text-decoration: none; }
 .detail-lately a:hover { color: var(--text); text-decoration: underline; }
+
+/* An MCP client working a card, beside the agents: a plug in the tile an agent's picture has. */
+.node-client { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text-2); }
+.detail-client { flex: none; width: 36px; height: 36px; border-radius: 10px; }
+/* A card's name is narrower than an agent's: three round one agent sit side by side without touching. */
+.node-card .node-label { max-width: 136px; }
