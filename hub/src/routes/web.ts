@@ -19,8 +19,10 @@ export async function webRoutes(app: FastifyInstance, context: Context) {
       try { path = decodeURIComponent(request.url.split('?')[0]) } catch { /* not a path */ }
       if ((request.method !== 'GET' && request.method !== 'HEAD') || /^\/(api|auth|oauth|setup|mcp|webhooks|runner|\.well-known)(\/|$)/.test(path)) return reply.code(404).send({ error: 'Not found.' })
       const file = resolve(root, `.${path}`)
-      // Vite names what's in assets/ by its contents, so those never change; everything else is checked each time.
-      if (file.startsWith(root + sep) && await isFile(file)) return reply.header('cache-control', path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache').sendFile(file.slice(root.length + 1))
+      // Vite names what's in assets/ by its contents, so those never change. A page is checked each time, for the newest
+      // app. The rest (the tab's icon, agents' logos, the manifest) is kept an hour: a browser asks for the tab's icon
+      // again on every screen the app goes to, and checking it each time was a trip to the hub for each.
+      if (file.startsWith(root + sep) && await isFile(file)) return reply.header('cache-control', path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : /\.html$/.test(path) ? 'no-cache' : 'public, max-age=3600').sendFile(file.slice(root.length + 1))
       // A file from before an update: the page asking for it reloads on a 404, and couldn't use index.html as a script.
       if (path.startsWith('/assets/')) return reply.code(404).send({ error: 'Not found.' })
       if (!await isFile(join(root, 'index.html'))) return reply.code(404).send({ error: 'The web app isn’t built here.' })

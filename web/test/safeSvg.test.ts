@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import DOMPurify from 'dompurify'
+import { describe, expect, it, vi } from 'vitest'
 import { safeSvg } from '../src/editor/safeSvg'
 import { keepDrawing } from '../src/editor/blocks'
 
@@ -33,6 +34,12 @@ describe('a diagram made safe', () => {
 
   it('gives nodes to put in the page, not text to parse', () => {
     expect(safeSvg(drawing(label))).toBeInstanceOf(DocumentFragment)
+  })
+
+  it('fails, for the note to say so, when DOMPurify gives nothing back, and puts nothing in the page', () => {
+    vi.spyOn(DOMPurify, 'sanitize').mockReturnValueOnce(null as never)
+    expect(() => safeSvg(drawing(label))).toThrow('couldn’t be made safe')
+    vi.restoreAllMocks()
   })
 })
 

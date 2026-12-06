@@ -582,6 +582,7 @@ describe('the web app, built', () => {
     execFileSync('mkdir', ['-p', join(dir, 'web/assets')])
     writeFileSync(join(dir, 'web/index.html'), '<!doctype html><title>Binders</title>')
     writeFileSync(join(dir, 'web/assets/app-1a2b.js'), 'console.log(1)')
+    writeFileSync(join(dir, 'web/favicon.svg'), '<svg/>')
     writeFileSync(join(dir, 'secret'), 'sealed')
     const { url, close } = await setUp({ webDir: join(dir, 'web') })
     try {
@@ -589,6 +590,11 @@ describe('the web app, built', () => {
       assert.equal(page.status, 200)
       assert.match(page.headers.get('content-type') ?? '', /text\/html/)
       assert.equal(await page.text(), '<!doctype html><title>Binders</title>')
+      // A page is checked each time, for the newest app, however it's asked for; the tab's icon is kept an hour, as a
+      // browser asks for it again on every screen.
+      assert.equal(page.headers.get('cache-control'), 'no-cache')
+      assert.equal((await fetch(`${url}/index.html`)).headers.get('cache-control'), 'no-cache')
+      assert.equal((await fetch(`${url}/favicon.svg`)).headers.get('cache-control'), 'public, max-age=3600')
       const script = await fetch(`${url}/assets/app-1a2b.js`)
       assert.match(script.headers.get('content-type') ?? '', /javascript/)
       assert.match(script.headers.get('cache-control') ?? '', /immutable/)

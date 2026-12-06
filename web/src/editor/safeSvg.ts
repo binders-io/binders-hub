@@ -7,9 +7,15 @@ import DOMPurify from 'dompurify'
 // Loaded with Mermaid, which brings DOMPurify anyway. The settings are Mermaid's own: without them DOMPurify takes out
 // foreignObject, which is where a flowchart's labels are, so diagrams would draw with no words in them.
 
-export const safeSvg = (svg: string) => DOMPurify.sanitize(svg, {
-  ADD_TAGS: ['foreignobject'],
-  ADD_ATTR: ['dominant-baseline'],
-  HTML_INTEGRATION_POINTS: { foreignobject: true },
-  RETURN_DOM_FRAGMENT: true,
-})
+// DOMPurify gives nothing when it can't read what it's given: that's a drawing that failed, which the note says, rather
+// than one drawn empty.
+export const safeSvg = (svg: string): DocumentFragment => {
+  const drawing = DOMPurify.sanitize(svg, {
+    ADD_TAGS: ['foreignobject'],
+    ADD_ATTR: ['dominant-baseline'],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+    RETURN_DOM_FRAGMENT: true,
+  })
+  if (!drawing) throw new Error('The drawing couldn’t be made safe to show.')
+  return drawing
+}

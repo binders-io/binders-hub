@@ -185,3 +185,31 @@ describe('where captures go, on your account', () => {
     await waitFor(() => expect((screen.getByRole('combobox', { name: 'Where what your phone and Mac capture goes' }) as HTMLSelectElement).value).toBe('team'))
   })
 })
+
+describe('the Binders a note can go to', () => {
+  it('are asked for once for the notes list and an open note, kept a minute, and asked again after', async () => {
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], cards: [], notes: [note('n1', long)] }))
+    const asked = standInRoute('GET', '/api/notes/send-to', () => ({ binders: targets }))
+    const ui = { openItem: () => {}, openPalette: () => {}, binder: 'all', setBinder: () => {} }
+    const both = () => <UIContext.Provider value={ui}><NoteTree currentId="n1" /><OnPhone /><ContextMenuHost /></UIContext.Provider>
+    await mount(both())
+    await settle(30)
+    expect(asked.length).toBe(1)
+    // Another note opened: the list is known, and in its menu at once.
+    cleanup()
+    await mount(<><OnPhone /><ContextMenuHost /></>)
+    await settle(30)
+    expect(asked.length).toBe(1)
+    await menu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Send to…' }))
+    expect(items()).toEqual(['Back', 'Team', 'Side'])
+    cleanup()
+    // A minute on, for a Binder made or joined since.
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 61_000)
+    await mount(<><OnPhone /><ContextMenuHost /></>)
+    await settle(30)
+    expect(asked.length).toBe(2)
+    vi.restoreAllMocks()
+  })
+})

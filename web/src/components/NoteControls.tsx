@@ -13,6 +13,7 @@ import { href } from '../route'
 import { attempt, failure, toast } from './Toast'
 import { useMayChangeBinder } from '../screens/settings/access'
 import { Who, ago } from './bits'
+import { askSendTargets, knownSendTargets } from './sendTargets'
 
 // What's kept around a note: its lock, its versions, what's proposed for it while it's locked, and whether it's the
 // guide every agent in its binder reads first.
@@ -49,12 +50,10 @@ export interface SendTarget {
 
 /** The Binders a note can go to: your others. The hub says which, as it knows which you're in. */
 export function useSendTargets() {
-  const [targets, setTargets] = useState<SendTarget[]>([])
+  const [targets, setTargets] = useState<SendTarget[]>(knownSendTargets)
   useEffect(() => {
     let gone = false
-    void call<{ binders?: SendTarget[] }>('GET', '/api/notes/send-to').then((answer) => {
-      if (!gone) setTargets(answer.binders ?? [])
-    }, () => undefined)
+    void askSendTargets().then((found) => { if (!gone) setTargets(found) })
     return () => { gone = true }
   }, [])
   return targets
