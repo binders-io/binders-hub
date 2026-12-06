@@ -59,12 +59,14 @@ export function CameIn() {
           <ul className="rows brain-came">
             {shown.map((row) => {
               const noted = row.did === 'noted'
+              // Something that joined the note of its thread links to that note too, but isn't taken back from here.
+              const filed = noted || row.did === 'added'
               const titleId = `brain-came-${row.id}`
               return (
-                <li key={row.id} className={`rows-item brain-came-row${noted ? '' : ' quiet'}`}>
-                  <span className="rows-icon" aria-hidden="true">{noted ? <Inbox size={16} /> : <Mail size={16} />}</span>
+                <li key={row.id} className={`rows-item brain-came-row${filed ? '' : ' quiet'}`}>
+                  <span className="rows-icon" aria-hidden="true">{filed ? <Inbox size={16} /> : <Mail size={16} />}</span>
                   <div className="brain-came-text">
-                    <div className="brain-came-title" id={titleId}>{noted && row.note ? <a href={href({ screen: 'notes', id: row.note })}>{row.title}</a> : row.title}</div>
+                    <div className="brain-came-title" id={titleId}>{filed && row.note ? <a href={href({ screen: 'notes', id: row.note })}>{row.title}</a> : row.title}</div>
                     <div className="brain-came-from">
                       <b>{row.listenerName}</b>
                       {row.sender && <span className="brain-came-sender">{row.sender}</span>}

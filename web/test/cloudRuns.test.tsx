@@ -58,9 +58,11 @@ describe('an agent in the cloud', () => {
     const plain: Agent = { ...cloudy, cloud: undefined, runsOn: 'studio' }
     const { saved } = standIn([plain])
     await mount(<><Agents /><ContextMenuHost /></>)
-    // Where it works is on its card, with the button that changes it.
+    // Where it works is on its card, and its ⋯ changes it, in words: no button there to read as where it runs.
     expect(await screen.findByText('On studio')).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: /In the cloud…/ }))
+    expect(screen.queryByRole('button', { name: /^(in the )?cloud/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'More for Cloudy' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Run its cards in the cloud…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Cloudy in the cloud' })
     await within(dialog).findByRole('option', { name: 'Studio (your machine)' })
     fireEvent.change(within(dialog).getByLabelText(/Runs on/), { target: { value: 'host:m1' } })

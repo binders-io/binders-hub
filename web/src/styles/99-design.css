@@ -204,11 +204,14 @@ ul.waiting li > button:hover { border-color: var(--line-strong); }
   background: color-mix(in srgb, var(--seg) 11%, var(--surface)); color: color-mix(in srgb, var(--seg) 62%, var(--text));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seg) 24%, transparent), inset 2px 0 0 var(--seg); }
 .tl-seg.open { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--seg) 30%, transparent), inset 2px 0 0 var(--seg);
-  background-image: repeating-linear-gradient(-45deg, transparent 0 7px, color-mix(in srgb, var(--seg) 9%, transparent) 7px 14px);
-  background-size: 20px 20px; animation: tl-drift 1.6s linear infinite; }
-.tl-seg.forecast { box-shadow: none; animation: none; }
-@keyframes tl-drift { to { background-position: 20px 0; } }
-@media (prefers-reduced-motion: reduce) { .tl-seg.open { animation: none; } }
+  }
+.tl-seg.open::before { content: ""; position: absolute; inset: 0 0 0 -20px; pointer-events: none;
+  background: repeating-linear-gradient(-45deg, transparent 0 7px, color-mix(in srgb, var(--seg) 9%, transparent) 7px 14px) 0 0 / 20px 20px; animation: tl-drift 1.6s linear infinite; }
+.tl-seg.open span { position: relative; }
+.tl-seg.forecast { box-shadow: none; }
+.tl-seg.forecast::before { content: none; }
+@keyframes tl-drift { to { transform: translateX(20px); } }
+@media (prefers-reduced-motion: reduce) { .tl-seg.open::before { animation: none; } }
 .tl-seg.tl-working { --seg: var(--accent); }
 .tl-seg.tl-checks { --seg: var(--muted); }
 .tl-seg.tl-asking, .tl-seg.tl-approval { --seg: var(--amber); }
@@ -217,10 +220,9 @@ ul.waiting li > button:hover { border-color: var(--line-strong); }
 .tl-seg.tl-deploying { --seg: var(--blue); }
 .tl-seg.tl-live { --seg: var(--green); }
 .tl-mark { top: 16px; background: var(--surface); }
-.tl-steps { top: 34px; height: 4px; }
-.tl-steps i { width: 1.5px; height: 4px; border-radius: 1px; background: var(--accent); opacity: 0.4; }
 .tl-row { height: 46px; }
 .tl-seg span { padding: 0 8px 0 10px; }
+.tl-seg.marked span { padding-left: 16px; }
 
 /* The sign-in hub: the Binders mark on its tile, a slow pulse out from it, and the inner agents' lines turning with them. */
 .sign-in-orbit .core-mark rect, .sign-in-orbit .core-mark circle { fill: #15161b; }

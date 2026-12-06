@@ -9,7 +9,7 @@ import { ConfirmButton } from '../components/ConfirmButton'
 import { DebriefView, SetDebriefButton } from '../components/Debrief'
 import { FindingsLink, SetChallenge } from '../components/Challenge'
 import { PullDiffs } from '../components/Diffs'
-import { testTally } from '../../../shared/changeSet.ts'
+import { testsWords, testTally } from '../../../shared/changeSet.ts'
 import { AgentAvatar, CheckGlyph, RepoTag, checksSummary, unpicked, usePhone } from '../components/bits'
 import { heard } from '../data/sync'
 import { href } from '../route'
@@ -195,7 +195,7 @@ export function ChangeSets({ id }: { id: string }) {
                 >
                   <ShieldCheck size={16} aria-hidden="true" /> {merging === set.id ? 'Merging…' : integrated ? `Approve and merge the set as one (${integrated.length} ${integrated.length === 1 ? 'repo' : 'repos'})` : pulls.some((p) => p.state === 'merged') ? `Approve the other ${toMerge} and merge` : `Approve ${pulls.length} and merge`}
                 </ConfirmButton>
-                <span className="approve-note">{integrated && !failing && !pending ? 'Integrated: every check passed on the whole set. Merges its integration pull requests, a library’s repo first.' : failing ? 'A check failed: nothing merges until it passes.' : pending > 0 ? `Approve now and each merges once its checks pass (${pending} running).` : conflicts.length ? 'The hub settles conflicts as it merges.' : state.me?.github.token || state.me?.github.server ? 'Every check passed. Approved and merged on GitHub in this order, then staging.' : 'Every check passed. Merges in order, then staging. (GitHub isn’t connected, so the hub records it.)'}</span>
+                <span className="approve-note">{integrated && !failing && !pending ? 'Integrated: every CI check passed on the whole set. Merges its integration pull requests, a library’s repo first.' : failing ? 'A check failed: nothing merges until it passes.' : pending > 0 ? `Approve now and each merges once its checks pass (${pending} running).` : conflicts.length ? 'The hub settles conflicts as it merges.' : state.me?.github.token || state.me?.github.server ? 'Every CI check passed. Approved and merged on GitHub in this order, then staging.' : 'Every CI check passed. Merges in order, then staging. (GitHub isn’t connected, so the hub records it.)'}</span>
                 {set.state === 'assembling' && <button type="button" className="text-button" onClick={() => void attempt(() => store.sendForReview(set.id))}>Close it to new pull requests</button>}
               </div>
             ) : set.approvedBy ? (
@@ -380,7 +380,7 @@ function PullSection({ pull, order, last, startOpen }: { pull: PullRequest; orde
 
   return (
     <li className={`stack-item ${pull.state}${conflicted ? ' conflicts' : ''}${last ? ' last' : ''}`}>
-      <motion.span layout className="stack-order num" transition={spring} aria-hidden="true">{pull.state === 'merged' ? <GitMerge size={13} /> : order}</motion.span>
+      <motion.span layout layoutDependency={`${pull.state}|${order}`} className="stack-order num" transition={spring} aria-hidden="true">{pull.state === 'merged' ? <GitMerge size={13} /> : order}</motion.span>
       <section className={`pull ${pull.state}`} aria-label={`${order}. ${pull.title}`}>
         <header className="pull-head">
           <AgentAvatar agent={agent} size={24} />
@@ -433,7 +433,7 @@ function PullSection({ pull, order, last, startOpen }: { pull: PullRequest; orde
   )
 }
 
-/** How its functional tests stand: "Tests 3 of 7 passed, 1 failed", opening its debrief where the plan is. */
+/** How its functional tests stand, people's tests and not CI's: "Functional tests: 1 failed, 3 passed, 3 to run", opening its debrief where the plan is. */
 function TestsLine({ set }: { set: ChangeSet }) {
   const { total, passed, failed } = testTally(set.debrief?.testPlan)
   const open = () => {
@@ -443,7 +443,7 @@ function TestsLine({ set }: { set: ChangeSet }) {
   }
   return (
     <button type="button" className={`tests-line${failed ? ' failed' : passed === total ? ' passed' : ''}`} onClick={open}>
-      Tests {passed} of {total} passed{failed ? `, ${failed} failed` : ''}
+      Functional tests: {testsWords({ total, passed, failed })}
     </button>
   )
 }

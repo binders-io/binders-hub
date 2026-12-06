@@ -47,7 +47,7 @@ it('delivers by repo: each environment is one of a repo the demo works in, and w
     assert.ok(s.pulls.some((p) => sameRepo(p.repo, env.repo)) || s.binders.some((b) => sameRepo(b.repo, env.repo)), `${env.id}'s repo is one the demo uses`)
     assert.equal(env.id, environmentId(env.repo, env.name), `${env.id} follows environmentId`)
     assert.equal(typeof env.order, 'number', `${env.id} has its place`)
-    assert.ok(!env.url || /^https:\/\/([\w-]+\.)*harbor\.example$/.test(env.url), `${env.id}'s address is an invented one`)
+    assert.ok(!env.url || /^https:\/\/([\w-]+\.)*wrenfield\.example$/.test(env.url), `${env.id}'s address is an invented one`)
     for (const id of env.changeSetIds) assert.ok(s.changeSets.some((c) => c.id === id), `${env.id} names ${id}`)
     for (const id of env.pullIds ?? []) {
       const pull = s.pulls.find((p) => p.id === id)

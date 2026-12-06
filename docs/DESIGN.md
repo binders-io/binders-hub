@@ -1031,13 +1031,44 @@ A listener brings things into a Binder from outside it, and each thing it hears 
 the folder's rule takes over (`shared/listen.ts`, `hub/src/listen`). A Binder's owners and admins set them up in
 Settings → Listeners; a personal Binder can have its own.
 
+- **What it can hear.** Slack, Microsoft Teams, text messages (SMS, MMS and WhatsApp through Twilio), email, an address
+  anything can post to, a feed, and GitHub issues. Each service is a *source* (`hub/src/listen/sources.ts`) that says
+  what it can do: a *door* checks that a post came from the service, with the service's own signature, and says what
+  was heard in it and what to answer; a *look* reads the service from where it last got to; an *open line* hears it as
+  it happens; a *check* tries the listener's keys and says what they reach ("Acme on Slack"), or why they don't.
 - **Told or asked.** A source can post to the hub, or the hub can ask the source, so a hub nothing can reach (on a Mac,
-  behind a firewall) still hears.
-  - *An address to post to.* The hub gives out an address and a secret, said once. Anything that can post can feed it: a
-    Power Automate flow on a Teams channel or a mailbox, Twilio, a Shortcut, a script. The post carries the secret as a
-    bearer token, as a signature of its body (`X-Binders-Signature: sha256=…`, as GitHub signs), or as `?key=` for a tool
-    that can set neither. The body is JSON (`title`, `text`, `from`, `url`, `id`, or several under `events`), a form, or
-    plain words. Anything without the secret is answered as if the address weren't there.
+  behind a firewall) still hears. Slack, text messages and email can be either; Teams and an address to post to are
+  told; a feed is asked. A Binder's `Askers` keep its open lines and read what's due, in step with its listeners on the
+  hub's timer and at once when one changes. A source's first read only says where it starts: what was there already was
+  there before anyone was listening.
+- **Keys.** What a service is set up with (a signing secret, a token, a password) is sealed per listener, set a few at a
+  time (`PUT /api/listen/:id/keys`) and never said back: only which are set, and only to whoever may change the
+  listener. `POST /api/listen/:id/check` tries them. Why a listener can't hear (keys a service refuses, posts that don't
+  verify, a mailbox that won't open) is said on it by whichever part found out, written only when it changes, and
+  cleared when it hears again.
+- **The services.**
+  - *Slack* (`slack.ts`): an app each hub makes from a manifest the hub writes, so nothing goes through anyone else's
+    server. Told, Slack posts events to the listener's address, checked with the app's signing secret within five
+    minutes; before the secret is set, only Slack's check that the address is there is answered. Asked, the hub keeps a
+    Socket Mode line open with the app-level token. It takes everything said where the app has been added, or only what
+    mentions it, and direct messages to it either way. The bot token names people and channels and links to the message.
+  - *Microsoft Teams* (`teams.ts`): an outgoing webhook a team's owner makes, which Teams posts to when it's mentioned in
+    that team's channels, signed with its security token. Teams doesn't sign when it sent a post, so one whose own
+    time is more than an hour from the hub's is refused. The hub's answer is shown under the message: filed, added to
+    its thread's note, or only watched.
+  - *Text messages* (`sms.ts`): told, Twilio posts each text (SMS, MMS or WhatsApp) to the address, signed with the
+    account's auth token and the address, and is answered with nothing to send back; asked, the hub reads the number's
+    new SMS and MMS from Twilio's API (WhatsApp only when told). Check finds which of the account's numbers sends its
+    texts to the address. Pictures and other media are links, never fetched.
+  - *Email* (`email.ts`, `mime.ts`, `imap.ts`): asked, the hub signs in to a mailbox over IMAP and TLS and reads what's
+    new, leaving it unread; told, a mail service (Postmark, Mailgun, SendGrid) or a script posts each mail to the address
+    with the listener's secret, or Mailgun with its signature. Mail is read by hand: its parts, encodings and character
+    sets, the quoted earlier mail and signature cut off, and attachments named, never kept.
+  - *An address to post to.* The hub gives out an address and a secret, said once. Anything that can post can feed it:
+    a Power Automate flow, a Shortcut, a script. The post carries the secret as a bearer token, as a signature of its
+    body (`X-Binders-Signature: sha256=…`, as GitHub signs), or as `?key=` for a tool that can set neither. The body is
+    JSON (`title`, `text`, `from`, `url`, `id`, or several under `events`), a form, or plain words. Anything without the
+    secret is answered as if the address weren't there.
 
     ```sh
     curl -X POST "https://hub.example.com/webhooks/in/<binder>/<listener>" \
@@ -1045,14 +1076,20 @@ Settings → Listeners; a personal Binder can have its own.
       -d '{"title":"Printer on fire","text":"Third floor, again.","from":"Ana"}'
     ```
   - *A feed the hub reads* (RSS, Atom or JSON Feed), every few minutes. It reads out on the internet only, over https,
-    follows no redirect, and honours the feed's own "nothing new". Where a feed starts is where it is when first read:
-    what was already there is left alone. When it can't be read, the listener says why.
+    follows no redirect, and honours the feed's own "nothing new".
   - *GitHub issues.* An open issue the hub didn't make, in a repo the binder works in, by webhook or by asking as the
     rest of GitHub is followed.
 - **Heard once.** The same thing said twice is one note: a source's own id names it, or its words when it has none.
+  A service that sends something again because it wasn't sure it arrived is heard once.
+- **Threads.** What's heard in a thread (a Slack or Teams thread, a mail's replies, one person's texts) joins the note
+  its thread started, under who said it and when, while nobody has worked on that note; after that it starts a note of
+  its own. Notes say where at the source something was said ("in #support").
 - **How strongly it was said** is decided by the hub from who sent it, before anything reads its words, and nothing in
-  the words can change it. *Heard*: someone in the Binder (a GitHub login in it, or an address only its people have).
-  *Outside*: anyone else, and every bot. Who a post says sent it is a name to show, never a person on the hub.
+  the words can change it. *Heard*: someone in the Binder (a GitHub login in it), or anything through a source only its
+  people can reach, as its admins say when they set it up. *Outside*: anyone else, and every bot and automatic mail.
+  Who a service says sent something is a name to show, never a person on the hub. A note is as strong as the weakest
+  thing in it: words from outside joining a thread's note make it from outside, and a note let through waits to be let
+  through again.
 - **Watch, then On.** A new listener watches: the hub says what it would file, and files nothing. Turned on, it files.
   Off, it hears nothing.
 - **What's from outside starts no work.** The note says where it came from (`from` on the note, and a line at its top).
@@ -1063,7 +1100,7 @@ Settings → Listeners; a personal Binder can have its own.
   (`GET /api/listen/feed`). A note the hub filed can be taken back while nobody has worked on it. Rows are kept a month,
   in the Binder's store; the notes are what lasts.
 - **Limits.** 20 listeners to a Binder, 120 things an hour through each (the rest are held, and said so), 256 KB a
-  post, 50 things in one.
+  post (10 MB a mail), 50 things in one. A busy Slack channel is better heard by mentions only.
 
 ## The brain (built)
 

@@ -1366,6 +1366,10 @@ export function handMove(card: Pick<Card, 'stage' | 'agentId'>, stage: Stage): P
 }
 
 /** What a card is waiting on from a person, in a line: an agent's question, or a permission nobody has answered yet. */
+/** Who builds a card: the hub's agent that holds it, or a person's own client that took it through the MCP server, by a
+ * key that's the same for every card that client holds. Nobody when neither has it. */
+export const builderOf = (card: Pick<Card, 'agentId' | 'heldBy'>) => card.agentId ?? (card.heldBy ? `client:${card.heldBy.login.toLowerCase()}:${card.heldBy.as.toLowerCase()}` : undefined)
+
 export const asksOf = (card: Pick<Card, 'needsYou' | 'permission'>) =>
   card.needsYou ?? (card.permission && !card.permission.answer ? `Allow ${card.permission.tool}: ${card.permission.what}` : undefined)
 

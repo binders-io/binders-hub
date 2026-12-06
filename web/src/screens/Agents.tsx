@@ -3,13 +3,13 @@ import { AnimatePresence } from 'motion/react'
 import { Bot, Check, ChevronRight, Clock, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import type { Agent, Provider } from '../data/model'
 import { isListening, isOnline, useHub, usePresence, useStore, runnerPlaces, runnersOf } from '../data/store'
-import { agentRepos, asksOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
+import { agentRepos, asksOf, builderOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
 import { endpointTools, type AgentEnv } from '../../../shared/agentEnv.ts'
 import { accessLines, accessNames, atLeast, restartSince, toolInfo, tools, type Access, type AgentTool } from '../../../shared/agents.ts'
 import { call } from '../data/api'
 import { ToolIcon } from '../components/ToolIcon'
 import { AgentPulse } from '../components/AgentPulse'
-import { AgentAvatar, ago } from '../components/bits'
+import { AgentAvatar, ago, isToday } from '../components/bits'
 import { attempt } from '../components/Toast'
 import { ConfirmButton } from '../components/ConfirmButton'
 import { href } from '../route'
@@ -143,7 +143,7 @@ export function Agents() {
         )}
 
         {(state.schedules ?? []).length > 0 && (
-          <Section title="Scheduled runs" className="schedules-section" lead={may ? 'Notes put on the board as cards on a timer. Set them from a note’s Schedule button.' : undefined}>
+          <Section title="Scheduled runs" className="schedules-section" lead={may ? 'Notes put on the board as cards on a timer. Set them in a note’s settings, from the button over it.' : undefined}>
             <ScheduleList schedules={state.schedules ?? []} />
           </Section>
         )}
@@ -212,6 +212,17 @@ function standing(agent: Agent, holding: number, asks: number): { words: string;
  * with what, and its repos). The rest is under Details, and in its edit dialog. Its actions are named; the rare ones
  * (restarting its runner, a new token, its model, revoking it) are in its menu.
  */
+/**
+ * Who's building, when someone's own MCP client is, adding up to the count: "2 agents and 1 MCP client", short enough for
+ * the tile; whose clients, on hover ("2 agents and @jonas’s MCP client"). With no agent, the client by whose it is.
+ */
+const buildersWords = (agents: number, clients: string[]) => {
+  const whose = clients.length === 1 ? `@${clients[0]}’s MCP client` : `${clients.map((c) => `@${c}`).join(', ')}’s MCP clients`
+  const them = `${agents} agent${agents === 1 ? '' : 's'} and `
+  if (!agents) return { words: clients.length === 1 ? whose : `${clients.length} people’s MCP clients`, whole: whose }
+  return { words: `${them}${clients.length} MCP client${clients.length === 1 ? '' : 's'}`, whole: `${them}${whose}` }
+}
+
 function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud, month }: { agent: Agent; onEdit: () => void; onModel: () => void; onToken: () => void; onRevoke: () => void; onStart: () => void; onCloud: () => void; month?: { runs: number; minutes: number; cost: number } }) {
   const { state } = useStore()
   const may = useMayChangeBinder()
@@ -266,6 +277,9 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
 
   // What's rarely done stays in the menu: what's done often, or says how it works, is on the card itself.
   const menu = (): MenuItem[] => [
+    // Where it works: on its runner, or a machine the hub starts for each job. In the menu, where it can say so in
+    // words: a "Cloud" button beside "On Studio Mac" read as where it ran.
+    ...(may && mayCloud ? [{ label: cloud ? 'Change where it runs…' : 'Run its cards in the cloud…', icon: <Cloud size={14} />, onSelect: onCloud }] : []),
     ...(!hosted && !agent.sandbox ? [{ label: 'New token', icon: <KeyRound size={14} />, confirm: 'Cut off its runner? Press again', onSelect: onToken }] : []),
     ...(ownModel && manager && agent.endpoint && !onItsMachine ? [{ label: 'Change its model', icon: <Bot size={14} />, onSelect: onModel }] : []),
     // A machine this hub keeps for it: the Binder's repo cloned in a sandbox, with the Binders runner in it. A model
@@ -338,9 +352,6 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
               {!hosted && <span>{tool.name}</span>}
               {model && <span className="mono agent-model">{model}</span>}
             </span>
-            {/* Where it works, changed where it's said: on its runner, or a machine the hub starts for each job. */}
-            {/* Short, so it never reads as cut off: the whole of it is its name for a screen reader, and its hover. */}
-            {may && mayCloud && <button type="button" className="button small quiet agent-where-change" onClick={onCloud} aria-label={cloud ? 'Change…' : 'In the cloud…'} title={cloud ? 'Change where it runs' : 'Run its cards in the cloud'}><Cloud size={13} aria-hidden="true" />{cloud ? 'Change' : 'Cloud'}</button>}
           </dd>
         </div>
         <div>
@@ -900,15 +911,21 @@ function Fleet({ agents }: { agents: Agent[] }) {
   usePresence()
   const cards = useHub((state) => state.cards)
   const online = agents.filter((a) => isOnline(a) || (isModelAgent(a) && modelReady(a))).length
-  const building = new Set(cards.filter((c) => c.stage === 'working' && c.agentId).map((c) => c.agentId)).size
-  const day = Date.now() - 24 * 3600_000
-  const doneToday = cards.filter((c) => (c.stage === 'review' || c.stage === 'live') && c.agentId && Date.parse(c.updatedAt) > day).length
+  // Counted as Home counts them: anyone's own client that took a card through the MCP server builds too, and today is
+  // today's date.
+  const working = cards.filter((c) => c.stage === 'working')
+  const building = new Set(working.map(builderOf).filter(Boolean)).size
+  const clients = [...new Set(working.filter((c) => !c.agentId && c.heldBy).map((c) => c.heldBy!.login))]
+  const doneToday = cards.filter((c) => (c.stage === 'review' || c.stage === 'live') && builderOf(c) && isToday(c.updatedAt)).length
   const tokens = cards.reduce((n, c) => n + (c.tokens ?? 0), 0)
   const cost = cards.reduce((n, c) => n + (c.cost ?? 0), 0)
   return (
     <section className="delivery-stats fleet-stats" aria-label="Your agents today">
       <div className="delivery-stat"><span><Bot size={14} aria-hidden="true" /> Agents</span><b>{agents.length}</b><em>{online} online now</em></div>
-      <div className={`delivery-stat${building ? ' running' : ''}`}><span><Play size={14} aria-hidden="true" /> Building</span><b>{building}</b><em>{building ? `${building === 1 ? 'An agent is' : 'Agents are'} on a card` : 'All waiting for work'}</em></div>
+      <div className={`delivery-stat${building ? ' running' : ''}`}><span><Play size={14} aria-hidden="true" /> Building</span><b>{building}</b>{(() => {
+        const said = !building ? 'All waiting for work' : clients.length ? buildersWords(building - clients.length, clients) : `${building === 1 ? 'An agent is' : 'Agents are'} on a card`
+        return typeof said === 'string' ? <em>{said}</em> : <em title={said.whole}>{said.words}</em>
+      })()}</div>
       <div className="delivery-stat"><span><Check size={14} aria-hidden="true" /> Handed back</span><b>{doneToday}</b><em>In review or done today</em></div>
       <div className="delivery-stat"><span><Clock size={14} aria-hidden="true" /> Tokens</span><b>{tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : tokens}</b><em>{cost ? `≈ $${cost.toFixed(2)} at API prices` : 'Nothing spent yet'}</em></div>
     </section>

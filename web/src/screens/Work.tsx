@@ -114,10 +114,9 @@ export function Work({ id }: { id: string }) {
   }, [card, inBinder, setBinder])
   const [showSession, setShowSession] = useState(true)
   // What it did: the latest steps, the earlier ones folded above them until asked for, so the page scrolls as one and
-  // nothing scrolls inside it. A step that arrives while you're here comes in with a little motion.
-  const seenSteps = useRef(0)
-  const stepCount = activity.filter((x) => x.kind === 'step').length
-  useEffect(() => { seenSteps.current = stepCount }, [stepCount])
+  // nothing scrolls inside it. A step that arrives while you're here comes in with a little motion; the ones it had when
+  // it opened, and the older ones loaded after, are simply there.
+  const [openedAt] = useState(() => Date.now())
   const [reply, setReply] = useState('')
   // While the hub has the words, so a second press can't send them twice.
   const [sending, setSending] = useState(false)
@@ -299,7 +298,7 @@ export function Work({ id }: { id: string }) {
           return (
             <li key={step.id} className={step.state} aria-current={step.state === 'now' ? 'step' : undefined}>
               {index > 0 && <span className="sdlc-line" aria-hidden="true" />}
-              <motion.span layout className="sdlc-dot" aria-hidden="true">{step.state === 'done' ? <Check size={12} strokeWidth={3} /> : <Icon size={12} />}</motion.span>
+              <motion.span layout layoutDependency={step.state} className="sdlc-dot" aria-hidden="true">{step.state === 'done' ? <Check size={12} strokeWidth={3} /> : <Icon size={12} />}</motion.span>
               <b>{step.title}</b>
               <em>{step.detail}</em>
             </li>
@@ -432,7 +431,7 @@ export function Work({ id }: { id: string }) {
                           <ol className="tasks">
                             {entry.steps.map((task) => {
                               const Icon = taskIcon[task.tool ?? ''] ?? SquareTerminal
-                              const fresh = tasks.indexOf(task) >= seenSteps.current
+                              const fresh = Date.parse(task.at) > openedAt
                               return (
                                 <motion.li key={`${task.at}-${task.text}`} initial={fresh ? { opacity: 0, y: 4 } : false} animate={{ opacity: 1, y: 0 }}>
                                   <span className={`task-icon ${(task.tool ?? '').toLowerCase()}`} aria-hidden="true"><Icon size={13} /></span>

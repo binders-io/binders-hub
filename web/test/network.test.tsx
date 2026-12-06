@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { card, hubState, mount, settle, standInHub } from './harness'
-import { Network } from '../src/screens/Network'
+import { Network, NetworkMap } from '../src/screens/Network'
 import type { Agent } from '../src/data/model'
 
 // The agent network: the agents with the cards they hold, the queue, the people the work waits on, the pipeline's counts,
@@ -27,6 +28,25 @@ afterEach(() => {
 })
 
 describe('the network', () => {
+  it('draws what an agent holds as far as there’s room, and the rest as a count that opens the agent', async () => {
+    const held = Array.from({ length: 9 }, (_, i) => card(`h${i}`, i === 8 ? 'blocked' : 'working', { title: `Held ${i}`, agentId: 'a1', createdAt: `2026-01-0${i + 1}`, ...(i === 8 ? { needsYou: 'Which one?' } : {}) }))
+    const queue = Array.from({ length: 12 }, (_, i) => card(`q${i}`, 'ready', { title: `Queued ${i}`, createdAt: `2026-02-${String(i + 10)}` }))
+    standInHub(() => hubState({ agents: [agent('a1', 'Claude Code · web'), agent('a2', 'Codex')], cards: [...held, ...queue] }))
+    await mount(<Network />)
+    await settle(50)
+    // The one asking comes first; the rest that fit are the first taken.
+    expect(screen.getByRole('button', { name: 'Held 8: asks you' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Held \d: Being built$/ })).toHaveLength(4)
+    expect(screen.queryByRole('button', { name: /^Held 7/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '4 more cards: open the agent' }))
+    const side = within(screen.getByRole('complementary', { name: 'The network' }))
+    expect(side.getByRole('heading', { name: 'Claude Code · web' })).toBeTruthy()
+    expect(side.getByRole('link', { name: /Held 7/ })).toBeTruthy()
+    // The queue: its first few, and how many after them.
+    expect(screen.getAllByRole('button', { name: /^Queued \d+: Ready$/ })).toHaveLength(7)
+    expect(screen.getByRole('button', { name: '5 more in the queue: open the board' })).toBeTruthy()
+  })
+
   it('shows each agent, the cards it holds and the queue, each a button named for what it is', async () => {
     await mount(<Network />)
     await settle(50)
@@ -102,6 +122,23 @@ describe('work through an MCP client', () => {
     expect(side.getByText('@maya’s MCP client')).toBeTruthy()
     expect(side.getByRole('link', { name: /Tidy the docs/ })).toBeTruthy()
     expect(side.queryByRole('link', { name: /Agent settings/ })).toBeNull()
+  })
+
+  it('springs its nodes into place the first time it opens, and draws them in place when it opens again', async () => {
+    // Home's map, opened from another screen and back, the way a person comes back to Home.
+    function Toggle() {
+      const [open, setOpen] = useState(false)
+      return <>{open && <NetworkMap compact onPick={() => {}} />}<button type="button" onClick={() => setOpen(!open)}>Home</button></>
+    }
+    await mount(<Toggle />)
+    const agentNode = () => document.querySelector<HTMLElement>('.network-node.node-agent')!
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    expect(agentNode().style.opacity).toBe('0')
+    await settle(50)
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    expect(document.querySelector('.network-node')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+    expect(agentNode().style.opacity).not.toBe('0')
   })
 
   it('isn’t drawn once it holds nothing in flight', async () => {

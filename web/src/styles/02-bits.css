@@ -25,7 +25,10 @@
 
 .repo-tag { font-size: 11px; color: var(--muted); padding: 1px 6px; border-radius: 5px; background: var(--fill-2); }
 .progress { display: block; height: 4px; border-radius: 2px; background: var(--fill-3); overflow: hidden; flex: 1; }
-.progress i { display: block; height: 100%; border-radius: inherit; background: var(--progress); transition: width 0.9s var(--ease); position: relative; }
+.progress i { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--progress); transform-origin: left center; position: relative; }
+/* Eased to a new value only where one bar is the thing to watch: a card's own, a deploy's. Where a page holds many, as
+   Home and the board do, each one easing kept the page drawing every frame while agents worked, so they step. */
+.now-progress .progress i, .env .progress i { transition: transform 0.9s var(--ease); }
 .progress i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent); animation: sheen 1.6s ease-in-out infinite; }
 @keyframes sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 

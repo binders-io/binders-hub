@@ -109,6 +109,39 @@ describe('a feed the hub reads', () => {
   })
 })
 
+describe('what anyone can write, taken apart', () => {
+  // A feed's author, a mail's sender or someone in a Teams channel writes it: nothing in it may hold up the hub.
+  const quickly = (what: string, run: () => unknown) => {
+    const started = performance.now()
+    run()
+    assert.ok(performance.now() - started < 1_000, `${what} took ${Math.round(performance.now() - started)} ms`)
+  }
+
+  it('takes markup apart in one pass, however it’s made', () => {
+    const big = 2_000_000
+    quickly('a < with no >', () => wordsOf(`<div>${'<'.repeat(big)}</div>`))
+    quickly('a tag never closed', () => wordsOf(`<div>${'<b'.repeat(big / 2)}</div>`))
+    quickly('a script never closed', () => wordsOf(`<div>${'<script'.repeat(big / 7)}</div>`))
+    quickly('CDATA never closed', () => wordsOf(`]]>${'<![CDATA['.repeat(big / 9)}`))
+    quickly('items never closed', () => readFeed(`<rss><channel>${'<item>'.repeat(big / 6)}`))
+    quickly('links never closed', () => readFeed(`<feed><entry>${'<link rel="alternate" '.repeat(big / 22)}</entry></feed>`))
+    quickly('titles never closed', () => readFeed(`<rss><channel><item>${'<title>'.repeat(big / 7)}</item></channel></rss>`))
+  })
+
+  it('reads what it always read', () => {
+    assert.equal(wordsOf('<p>One</p><p>Two<br/>three</p><script>alert(1)</script><style>p{}</style> <b>four</b>'), 'One\nTwo\nthree\nfour')
+    assert.equal(wordsOf('<![CDATA[<p>Held</p>]]> and <![CDATA[open'), 'Held\nand open')
+    assert.equal(wordsOf('3 &lt; 4, always'), '3 < 4, always', 'a < that starts no tag stays')
+    assert.equal(wordsOf('<p>Before<script>never closed'), 'Before', 'a script never closed hides the rest')
+    assert.equal(wordsOf('<p>İstanbul</p><p>is <b>here</b></p>'), 'İstanbul\nis here', 'a letter that lower-cases longer moves nothing')
+    const atom = (links: string) => readFeed(`<feed><title>T</title><entry><id>1</id><title>A</title>${links}<updated>2026-12-05T09:00:00Z</updated></entry></feed>`)!.items[0].url
+    assert.equal(atom('<link rel="self" href="https://a.test/self"/><link rel="alternate" href="https://a.test/read"/>'), 'https://a.test/read')
+    assert.equal(atom(`<link href='https://a.test/plain'/><link rel="enclosure" href="https://a.test/file"/>`), 'https://a.test/plain')
+    assert.equal(atom('<link rel="enclosure" href="https://a.test/file"/>'), 'https://a.test/file')
+    assert.equal(atom('<linkset href="https://a.test/no"/><link href="https://a.test/yes"/>'), 'https://a.test/yes')
+  })
+})
+
 describe('how strongly something was said', () => {
   const member = (login: string) => login === 'maya'
 

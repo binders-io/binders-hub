@@ -151,12 +151,14 @@ describe('a note on a phone', () => {
     expect(urls).toEqual(['/api/proposals/p1/accept', '/api/proposals/p2/accept'])
   })
 
-  it('sets the branch the note’s work goes to, from its Distill panel', async () => {
+  it('sets the branch the note’s work goes to, from its settings, opened from its Distill panel', async () => {
     asPhone()
     const set = standInRoute('PUT', '/api/notes/n1/base', () => ({ ok: true, base: 'v0.19' }))
     await mount(<Notes id="n1" />)
     fireEvent.click(views().getByRole('button', { name: 'Distill, 2 proposed' }))
-    const field = screen.getByRole('textbox', { name: 'Target branch for this note’s work' })
+    expect(screen.getByText('Each repo’s default branch')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const field = await screen.findByRole('textbox', { name: 'Branch for this note’s work' })
     fireEvent.change(field, { target: { value: ' v0.19 ' } })
     fireEvent.blur(field)
     await settle(20)

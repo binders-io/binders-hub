@@ -56,7 +56,7 @@ describe('an agent on a machine that has a model', () => {
     expect(screen.getByRole('button', { name: 'Start the runner' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
     // Its runner isn't connected, so there's nothing to restart from here: the card says to start it instead.
-    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Change its model', 'Revoke'])
+    expect(await menuOf('Binders on studio-mac')).toEqual(['Run its cards in the cloud…', 'New token', 'Change its model', 'Revoke'])
     // Still named by its tool and machine, and not as one the hub runs.
     expect(document.body.textContent).not.toContain('Runs on this hub')
     expect(where().slice(0, 2)).toEqual(['On studio-mac', 'Binders'])
@@ -441,7 +441,7 @@ describe('Binders’ own agent with its model on its machine', () => {
     expect(screen.queryByRole('button', { name: 'Give it a model' })).toBeNull()
     expect(screen.queryByText(/No model yet/)).toBeNull()
     // The runner controls are still there, and nothing to change its model with.
-    expect(await menuOf('Binders on studio-mac')).toEqual(['New token', 'Revoke'])
+    expect(await menuOf('Binders on studio-mac')).toEqual(['Run its cards in the cloud…', 'New token', 'Revoke'])
   })
 
   it('shows no “No model yet” line for one with an address and no model on the card, to a member too', async () => {

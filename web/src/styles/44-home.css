@@ -28,7 +28,7 @@
 .stat:hover .stat-go { color: var(--tone); transform: translate(2px, -2px); }
 .stat b { font: 700 var(--font-26)/var(--leading-26) var(--display); letter-spacing: -0.02em; color: var(--tone); }
 .stat:not(.blue, .amber, .green) b { color: var(--text); }
-.stat-detail { width: 100%; min-width: 0; margin-top: calc(-1 * var(--space-4)); font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-detail { width: 100%; min-width: 0; margin-top: calc(-1 * var(--space-4)); font-size: var(--font-12); line-height: var(--leading-12); color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .stat.zero { background: var(--tile); }
 .stat.zero::before { opacity: 0; }
 .stat.zero b { color: var(--faint); }
@@ -42,6 +42,11 @@
 
 /* An agent at work: a calm panel, who and how it stands, the card it holds, and its last few steps. */
 .agent-tile { display: grid; gap: var(--space-12); align-content: start; min-width: 0; padding: var(--space-16); border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--tile); box-shadow: var(--tile-shadow); }
+/* A busy binder's agents are more panels than a screen holds: those out of sight keep their place, and are laid out and
+   painted as they're scrolled to (opening Home on 20 agents, half its elements). One under the pointer or with focus in it
+   is drawn whole, so its shadow and focus ring aren't cut. Each panel says how tall it will be (Home.tsx); this is a guess
+   for one that doesn't. */
+.home-panels > .agent-tile:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 377px; }
 .agent-tile.asks { border-color: var(--amber-line); }
 .agent-tile.off { opacity: 0.75; }
 .agent-tile.loading { gap: var(--space-16); }

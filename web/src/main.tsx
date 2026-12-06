@@ -1,3 +1,5 @@
+// First, before React listens for anything.
+import './quiet'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
@@ -5,6 +7,9 @@ import './app.css'
 import App from './App.tsx'
 import { StoreProvider } from './data/store.tsx'
 import { space, spaceHref } from './data/space'
+import { askStateEarly } from './data/sync'
+import { preloadScreen } from './lazyScreens'
+import { parse } from './route'
 import type { Me } from './data/model'
 import { NoBinder } from './screens/NoBinder.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
@@ -14,7 +19,14 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
  * kept from before a hub held several Binders goes with it. A Binder they're not in: the ones they are.
  */
 async function start() {
-  const response = await fetch('/api/me', { headers: { accept: 'application/json', ...(space ? { 'x-binders-space': space } : {}) } }).catch(() => undefined)
+  const asking = fetch('/api/me', { headers: { accept: 'application/json', ...(space ? { 'x-binders-space': space } : {}) } })
+  // In a Binder, its state and the screen its address opens are asked for alongside: each would otherwise wait on this
+  // answer, and the state on the next, a trip to the hub apiece before anything of the Binder shows.
+  if (space) {
+    askStateEarly()
+    preloadScreen(parse(window.location.hash).screen)
+  }
+  const response = await asking.catch(() => undefined)
   const me = response?.ok ? ((await response.json()) as Me) : undefined
   if (me && !space && me.space) {
     adopt(me.space)
@@ -29,7 +41,7 @@ async function start() {
   root.render(
     <StrictMode>
       <ErrorBoundary whole>
-        <StoreProvider>
+        <StoreProvider me={me}>
           <App />
         </StoreProvider>
       </ErrorBoundary>

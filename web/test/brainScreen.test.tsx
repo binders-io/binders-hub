@@ -305,7 +305,7 @@ describe('an answer’s view', () => {
 })
 
 describe('an answer’s sources', () => {
-  const source = (n: number, title: string) => ({ n, binder: 'b1', binderName: 'Harbor', kind: 'note', id: `note-${n}`, title, text: `Words of ${title}`, url: `#/notes/note-${n}` })
+  const source = (n: number, title: string) => ({ n, binder: 'b1', binderName: 'Wrenfield', kind: 'note', id: `note-${n}`, title, text: `Words of ${title}`, url: `#/notes/note-${n}` })
   const found = [source(1, 'Pricing'), source(2, 'Renewals'), source(3, 'Refunds')]
 
   it('lists what the answer rests on, and folds away what was found and not used', async () => {

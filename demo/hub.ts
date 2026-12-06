@@ -18,6 +18,7 @@ import { demoBrain } from './brain.ts'
 import { Inbox } from '../hub/src/listen/inbox.ts'
 import { FirstAnswers } from '../hub/src/brain/first.ts'
 import { EndpointAgents } from '../hub/src/agent/endpoint.ts'
+import { bigChanges } from './big.ts'
 import { demoBinder, demoChanges, demoAgents, demoPeople, demoRepos } from './data.ts'
 import type { IndexedRepo } from '../hub/src/repoIndex.ts'
 import type { GitHubPoller } from '../hub/src/poller.ts'
@@ -29,24 +30,24 @@ import type { GitHubPoller } from '../hub/src/poller.ts'
 
 const nowhere = 'http://127.0.0.1:9'
 
-/** The GitHub App Harbor's GitHub reads as having: invented, on the invented example organization, and reaching nothing. */
-const demoApp = { name: 'Binders for Harbor', slug: 'binders-for-harbor', owner: 'example', ownerType: 'Organization' as const, htmlUrl: `${nowhere}/apps/binders-for-harbor` }
+/** The GitHub App Wrenfield's GitHub reads as having: invented, on the invented example organization, and reaching nothing. */
+const demoApp = { name: 'Binders for Wrenfield', slug: 'binders-for-wrenfield', owner: 'example', ownerType: 'Organization' as const, htmlUrl: `${nowhere}/apps/binders-for-wrenfield` }
 
 /**
- * A GitHub that says it's connected, so the screens read as a set-up hub's, and has no way of reaching anything. Harbor's
+ * A GitHub that says it's connected, so the screens read as a set-up hub's, and has no way of reaching anything. Wrenfield's
  * reads as having its own app installed on the example organization, reaching the invented repos in data.ts with their
  * topics and custom properties, so Settings → GitHub shows a binder that's set up.
  */
 class NoGitHub extends GitHubConnection {
-  private readonly harbor: boolean
+  private readonly wrenfield: boolean
   constructor(...args: ConstructorParameters<typeof GitHubConnection>) {
     super(...args)
-    this.harbor = args[4] === demoBinder.space
+    this.wrenfield = args[4] === demoBinder.space
   }
 
   status() {
     const status = { ...super.status(), server: true, webhooks: true }
-    if (!this.harbor) return status
+    if (!this.wrenfield) return status
     return {
       ...status,
       mode: 'app' as const,
@@ -58,23 +59,23 @@ class NoGitHub extends GitHubConnection {
   }
 
   installedAccounts() {
-    return this.harbor ? ['example'] : []
+    return this.wrenfield ? ['example'] : []
   }
 
   /** Whoever is signed in can push to every repo here, as nothing is asked of GitHub. */
   async access(...args: Parameters<GitHubConnection['access']>): ReturnType<GitHubConnection['access']> {
-    return this.harbor ? 'push' : super.access(...args)
+    return this.wrenfield ? 'push' : super.access(...args)
   }
 
   async findRepos(...args: Parameters<GitHubConnection['findRepos']>): ReturnType<GitHubConnection['findRepos']> {
-    if (!this.harbor) return super.findRepos(...args)
+    if (!this.wrenfield) return super.findRepos(...args)
     const keep = args[1]
     const repos: IndexedRepo[] = demoRepos.map((r) => ({ fullName: r.name, private: r.private, description: r.description, topics: r.topics, properties: { team: [r.team] } }))
     return { repos: keep ? repos.filter((r) => keep(r.fullName)) : repos }
   }
 
   async lists() {
-    if (!this.harbor) return super.lists()
+    if (!this.wrenfield) return super.lists()
     const count = demoRepos.length
     return {
       installations: [{ account: 'example', kind: 'Organization' as const, indexed: count, total: count, complete: true, at: new Date().toISOString(), reading: false, failed: false, properties: 'listed' as const }],
@@ -83,7 +84,7 @@ class NoGitHub extends GitHubConnection {
   }
 
   async health(): ReturnType<GitHubConnection['health']> {
-    if (!this.harbor) return super.health()
+    if (!this.wrenfield) return super.health()
     return {
       app: { name: demoApp.name, slug: demoApp.slug, owner: demoApp.owner, ownerType: demoApp.ownerType, url: demoApp.htmlUrl, settingsUrl: `${nowhere}/organizations/example/settings/apps/${demoApp.slug}/permissions` },
       missing: [],
@@ -95,19 +96,28 @@ class NoGitHub extends GitHubConnection {
 /** Asking GitHub every minute, as a hub that webhooks can't reach does: what Settings says of GitHub's news. */
 const asking = { status: () => ({ mode: 'auto' as const, active: true, everySeconds: 60, webhookHeard: false }), heardWebhook: () => {} } as unknown as GitHubPoller
 
-/** Harbor's listeners, and a few things they heard before anyone opened the page: all invented, like the rest. */
+/** Wrenfield's listeners, and a few things they heard before anyone opened the page: all invented, like the rest. */
 async function heardSoFar(inbox: Inbox, owner: string) {
-  const mail = (await inbox.put(owner, undefined, { kind: 'post', name: 'Support mail', mode: 'on', folder: 'From outside' })).listener
-  const chat = (await inbox.put(owner, undefined, { kind: 'post', name: 'Team channel', mode: 'on', from: 'binder' })).listener
+  // Support mail, forwarded by a mail service; the team's Slack channel; a Twilio number read by asking; a status feed.
+  const mail = (await inbox.put(owner, undefined, { kind: 'email', name: 'Support mail', mode: 'on', folder: 'From outside' })).listener
+  await inbox.say(mail.id, { account: 'support@wrenfield.example' })
+  const chat = (await inbox.put(owner, undefined, { kind: 'slack', name: 'Team channel', mode: 'on', from: 'binder', takes: 'all' })).listener
+  await inbox.say(chat.id, { account: 'Wrenfield on Slack' })
+  const texts = (await inbox.put(owner, undefined, { kind: 'sms', name: 'Support line', mode: 'watch', hearing: 'asked', number: '+15550100123', folder: 'From outside' })).listener
+  await inbox.say(texts.id, { account: '+1 555 010 0123 on Twilio' })
   await inbox.put(owner, undefined, { kind: 'feed', name: 'Payments status page', url: 'https://status.example.com/feed', mode: 'watch' })
   await inbox.take(mail.id, [
-    { sourceId: 'mail-1', title: 'Can I switch to annual mid-month?', text: 'Hi, we are on the monthly plan and would like to move to annual now. Do we lose what we already paid for this month?', sender: { name: 'Priya at Northwind' }, url: 'https://mail.example.com/t/1' },
-    { sourceId: 'mail-2', title: 'Invoice shows the wrong saving', text: 'Our annual receipt says we saved 10%, but the pricing page says two months free. Which is right?', sender: { name: 'Tom at Baker & Co' }, url: 'https://mail.example.com/t/2' },
+    { sourceId: 'mail-1', thread: 'mail-1', place: 'support@wrenfield.example', title: 'Can I switch to annual mid-month?', text: 'Hi, we are on the monthly plan and would like to move to annual now. Do we lose what we already paid for this month?', sender: { name: 'Priya at Northwind', address: 'priya@northwind.example' }, url: 'https://mail.example.com/t/1' },
+    { sourceId: 'mail-2', thread: 'mail-2', place: 'support@wrenfield.example', title: 'Invoice shows the wrong saving', text: 'Our annual receipt says we saved 10%, but the pricing page says two months free. Which is right?', sender: { name: 'Tom at Baker & Co', address: 'tom@bakerco.example' }, url: 'https://mail.example.com/t/2' },
   ])
-  await inbox.take(chat.id, [{ sourceId: 'chat-1', title: 'Beta customers and the annual price', text: 'Reminder from the standup: beta customers keep their discount on annual plans until March. Someone should tell the api agent.', sender: { name: 'Jonas' } }])
+  await inbox.take(chat.id, [
+    { sourceId: 'chat-1', thread: 'C1:1', place: '#standup', title: 'Beta customers and the annual price', text: 'Reminder from the standup: beta customers keep their discount on annual plans until March. Someone should tell the api agent.', sender: { name: 'Jonas' } },
+    { sourceId: 'chat-2', thread: 'C1:1', place: '#standup', text: 'I’ll add it to the api repo’s brief so every agent knows.', sender: { name: 'Lena' } },
+  ])
+  await inbox.take(texts.id, [{ sourceId: 'SM1', thread: '+15550100987|+15550100123', place: '+1 555 010 0123', text: 'Hi, I was charged twice for the annual plan this morning. Can someone call me back?', sender: { name: '+1 555 010 0987', address: '+15550100987' } }])
 }
 
-export async function startDemoHub(port: number, webDir = resolve(import.meta.dirname, '../web/dist')) {
+export async function startDemoHub(port: number, webDir = resolve(import.meta.dirname, '../web/dist'), options: { big?: number } = {}) {
   const files = await mkdtemp(join(tmpdir(), 'binders-demo-'))
   const sealer = new Sealer(randomBytes(32).toString('hex'))
   const kv = new MemoryKV()
@@ -121,7 +131,7 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
     const github = new NoGitHub(new MemoryKV(), sealer, endpoints, {}, id)
     await github.load()
     const hub = new Hub(new MemoryLog())
-    await hub.start(info.personal ? [{ type: 'binder.put', binder: { id: 'notes', name: 'Notes', createdBy: info.personal } }] : demoChanges())
+    await hub.start(info.personal ? [{ type: 'binder.put', binder: { id: 'notes', name: 'Notes', createdBy: info.personal } }] : [...demoChanges(), ...(options.big ? bigChanges(options.big) : [])])
     // Who may change a locked note, as the hub proper says it: the Binder's owners and admins, and the hub's while it has no owner.
     hub.lockManager = (login) => spaces.mayManage(id, login, spaces.hubAdmin(login))
     const actions = new Actions(hub, github)
@@ -139,7 +149,7 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   const spaces = new Spaces(kv, start)
   await spaces.load({ id: demoBinder.space, name: demoBinder.name, members: demoPeople.map((login, i) => ({ login, role: i ? 'member' : 'owner' })) })
   const auth = new Auth(kv, sealer, { github: () => undefined, allowed: () => ({ users: demoPeople, orgs: [] }), devLogin: () => true, oauth: () => undefined, endpoints })
-  // Maya has connected her GitHub to Harbor's app, so the screens read as hers would: the word is a stand-in, never sent
+  // Maya has connected her GitHub to Wrenfield's app, so the screens read as hers would: the word is a stand-in, never sent
   // anywhere that answers.
   await auth.githubFor(demoPeople[0], demoBinder.space, 'demo')
   const app = await buildServer(spaces, { auth, brain: brains }, { publicUrl: url, webDir })
@@ -151,11 +161,12 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   await heardSoFar(space.inbox!, demoPeople[0])
   // What was just heard is searchable before anyone looks: the Brain's drafts may rest on it.
   await space.brain!.caughtUp()
-  for (const agent of demoAgents) hub.touch(agent, 1)
-  const listening = setInterval(() => { for (const agent of demoAgents) hub.touch(agent) }, 30_000)
+  const agentIds = [...demoAgents, ...(options.big ? Array.from({ length: 16 }, (_, i) => `agent-${i + 1}`) : [])]
+  for (const agent of agentIds) hub.touch(agent, 1)
+  const listening = setInterval(() => { for (const agent of agentIds) hub.touch(agent) }, 30_000)
 
   return {
-    /** Harbor's hub, for a script that wants changes to land while a page is open. */
+    /** Wrenfield's hub, for a script that wants changes to land while a page is open. */
     hub,
     /** The same hub's actions, so a script can drive an agent's turn as its runner would. */
     actions: space.actions,
@@ -170,10 +181,26 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   }
 }
 
-// `npm run hub [port]`: runs until stopped, to click around in or record.
+// `npm run hub [port] [--big cards]`: runs until stopped, to click around in or record; --big makes Wrenfield a binder used
+// for months (big.ts), to measure the web app at that size.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const hub = await startDemoHub(Number(process.argv[2] ?? 4480))
+  const bigAt = process.argv.indexOf('--big')
+  const hub = await startDemoHub(Number(process.argv[2] ?? 4480), undefined, bigAt > 0 ? { big: Number(process.argv[bigAt + 1] ?? 600) } : {})
   console.log(`A demo hub, all invented and gone when it stops, at ${hub.binder}\nSign in as ${demoPeople[0]}.`)
+  // --live N: its agents keep working, N steps a second between them, as a busy binder's do: to see and measure the
+  // web app while things change under it.
+  const liveAt = process.argv.indexOf('--live')
+  if (liveAt > 0) {
+    const tools = ['Read', 'Edit', 'Bash', 'Grep']
+    let turn = 0
+    setInterval(() => {
+      const working = hub.hub.state.cards.filter((c) => c.stage === 'working' && c.agentId)
+      if (!working.length) return
+      const card = working[turn++ % working.length]
+      const tool = tools[turn % tools.length]
+      void hub.actions.progress(card.agentId!, card.id, { doing: `${tool === 'Bash' ? 'Running' : 'Reading'} step ${turn}`, progress: ((turn * 7) % 95) / 100, steps: [{ tool, text: `src/step-${turn % 50}.ts`, ...(tool === 'Bash' ? { result: `${turn % 30} passed` } : {}) }] }).catch(() => undefined)
+    }, 1000 / Number(process.argv[liveAt + 1] ?? 4))
+  }
   const stop = () => void hub.stop().then(() => process.exit(0))
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)

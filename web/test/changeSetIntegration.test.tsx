@@ -59,7 +59,7 @@ describe('a set integrated', () => {
     expect(within(section).getByText('2 merged · 1 settled by the hub')).toBeTruthy()
     expect(within(section).getAllByText(/All checks passed/)).toHaveLength(2)
     expect(screen.getByRole('button', { name: /Approve and merge the set as one \(2 repos\)/ })).toBeTruthy()
-    expect(screen.getByText(/every check passed on the whole set/)).toBeTruthy()
+    expect(screen.getByText(/every CI check passed on the whole set/)).toBeTruthy()
   })
 
   it('holds the approval when a check on the whole set failed, even with every part’s own checks green', async () => {

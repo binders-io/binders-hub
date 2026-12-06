@@ -1,6 +1,8 @@
 /* The sidebar's agents: who's working on what, under each. */
 .side-agent-group { border-radius: var(--r-sm); }
 .side-agent-group.drop { outline: 2px dashed var(--text); outline-offset: -2px; }
+/* The same for the agents below the sidebar's fold, each saying how tall it will be (SideAgents.tsx). */
+.side-agent-group:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 97px; }
 .side-agent-row { display: flex; align-items: center; gap: 2px; }
 .side-agent-toggle { display: grid; place-items: center; flex: none; width: 16px; height: 24px; margin-right: -4px; color: var(--faint); }
 .side-agent-toggle svg { transition: transform 0.15s; }

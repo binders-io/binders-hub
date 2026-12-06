@@ -10,6 +10,7 @@
   },
   "scripts": {
     "hub": "node hub.ts",
+    "perf": "node perf.ts",
     "shots": "npm run build --prefix ../web && node shoot.ts",
     "test": "node --test data.test.ts",
     "typecheck": "../hub/node_modules/.bin/tsc --noEmit -p .",

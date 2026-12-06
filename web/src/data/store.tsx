@@ -272,8 +272,9 @@ const cacheEveryMs = 1000
 /** How long waiting changes can wait for a quiet moment to be written. */
 const outboxWithinMs = 50
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const [held] = useState(() => new Held(starting()))
+/** The store, for the app. `me` is who you are when the page already asked (main.tsx), so it isn't asked again. */
+export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }) {
+  const [held] = useState(() => new Held(me ? { ...starting(), me } : starting()))
   const sent = useRef(new Set<string>())
   const hub = useRef<HubConnection>(undefined)
   const flushTimer = useRef<number>(undefined)
@@ -397,7 +398,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
     })
     hub.current = connection
-    void loadMe().then((ok) => {
+    // Who you are came with the page, or is asked first: the Binder's state follows at once (the page may have asked).
+    void (held.get().me ? Promise.resolve(true) : loadMe()).then((ok) => {
       if (ok) void connection.start()
     })
     return () => connection.stop()

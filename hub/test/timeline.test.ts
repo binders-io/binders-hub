@@ -57,6 +57,48 @@ describe('the timeline', () => {
     assert.equal(t.chips.landedToday, 1)
   })
 
+  it('puts a card on staging whose next step is Promote in Waiting on you, not Shipping, and says so', () => {
+    const shipped = (fields: Partial<Environment> = {}) => timelineOf(state({
+      cards: [card('held', { stage: 'live', activity: [{ at: iso(800), by: 'hub', kind: 'merged', text: 'Merged with change set #1' }, { at: iso(790), by: 'hub', kind: 'deployed', text: 'On staging in v1.2' }] })],
+      pulls: [pull('acme/web#9', 'held', { state: 'merged' })],
+      changeSets: [set('set-1', ['acme/web#9'], { state: 'merged', approvedAt: iso(820), mergedAt: iso(800) })],
+      environments: [
+        env('staging', 0, { version: 'v1.2', deploys: [{ version: 'v1.2', at: iso(790), seconds: 600 }] }),
+        env('production', 1, { version: 'v1.1', needsApproval: true, deploy: { repo: 'acme/web', workflow: 'deploy.yml', ref: 'main' }, deploys: [{ version: 'v1.1', at: iso(2000), seconds: 900 }], ...fields }),
+      ],
+    }), now)
+    const t = shipped()
+    assert.deepEqual(lane(t, 'you'), ['held'])
+    assert.deepEqual(lane(t, 'shipping'), [])
+    const row = t.lanes.find((l) => l.id === 'you')!.rows[0]
+    assert.equal(row.next, 'promote it to production')
+    assert.equal(row.liveAt, undefined)
+    const last = row.segments.at(-1)!
+    assert.deepEqual([last.phase, last.open, last.from], ['approval', true, now - 790 * 60_000])
+    assert.equal(t.chips.waitingOnYou, 1)
+    assert.equal(t.chips.nextLive, undefined)
+    // GitHub holding the deploy for an approval is the same wait, given there.
+    const onGitHub = shipped({ needsApproval: false, deploy: undefined, state: 'waiting' })
+    assert.equal(onGitHub.lanes.find((l) => l.id === 'you')!.rows[0].next, 'approve it for production on GitHub')
+    // A production GitHub deploys on its own is on its way, as before.
+    assert.deepEqual(lane(shipped({ needsApproval: false, deploy: undefined }), 'shipping'), ['held'])
+  })
+
+  it('takes a card to be on an environment that says its pull request is there, with no line on the card to say so', () => {
+    const t = timelineOf(state({
+      cards: [card('old', { stage: 'live', activity: [{ at: iso(400), by: 'hub', kind: 'merged', text: 'Merged with change set #1' }] })],
+      pulls: [pull('acme/web#10', 'old', { state: 'merged' })],
+      changeSets: [set('set-1', ['acme/web#10'], { state: 'merged', approvedAt: iso(420), mergedAt: iso(400) })],
+      environments: [
+        env('staging', 0, { version: 'v1.3', pullIds: ['acme/web#10'], deployedAt: iso(300), deploys: [{ version: 'v1.3', at: iso(390), pullIds: ['acme/web#10'] }, { version: 'v1.3.1', at: iso(300) }] }),
+        env('production', 1, { version: 'v1.2', needsApproval: true, deploy: { repo: 'acme/web', workflow: 'deploy.yml', ref: 'main' } }),
+      ],
+    }), now)
+    const row = t.lanes.find((l) => l.id === 'you')!.rows[0]
+    assert.equal(row.next, 'promote it to production')
+    assert.deepEqual(row.markers.filter((m) => m.kind === 'deployed').map((m) => m.at), [now - 390 * 60_000])
+  })
+
   it('shows failing checks in red until the next push, in Failing while an agent fixes it and Waiting on you when nobody is', () => {
     const red = { checks: [{ name: 'lint', state: 'failed' as const, startedAt: iso(30), completedAt: iso(25) }] }
     const fixing = timelineOf(state({ cards: [card('c1', { stage: 'working' })], pulls: [pull('acme/web#9', 'c1', red)] }), now)

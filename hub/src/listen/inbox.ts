@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Entry } from '../../../shared/state.ts'
 import type { Folder, Note } from '../../../shared/notes.ts'
-import { heardDays, heardKept, heardMost, heardPerHour, strengthOf, type Heard, type Listener, type ListenerKind, type NoteFrom, type Outcome, type Strength } from '../../../shared/listen.ts'
+import { eitherWay, heardDays, heardKept, heardMost, heardPerHour, listenerKeys, listenerKinds, reachedKinds, strengthOf, weakest, type Hearing, type Heard, type Listener, type ListenerKind, type NoteFrom, type Outcome, type Strength } from '../../../shared/listen.ts'
 import { firstWords } from '../brain/captures.ts'
 import { Refused, type Hub } from '../hub.ts'
 import type { KV } from '../kv.ts'
@@ -19,10 +19,15 @@ const short = (text: string, length = 12) => createHash('sha256').update(text).d
 const feedKey = 'heard-feed'
 const heardKey = (listener: string, sourceId: string) => `heard:${listener}:${short(sourceId, 24)}`
 const secretKey = (listener: string) => `listener-secret:${listener}`
+const keysKey = (listener: string) => `listener-keys:${listener}`
+const threadKey = (listener: string, thread: string) => `heard-thread:${listener}:${short(thread, 24)}`
+
+/** A listener's keys, by name: what its kind is set up with (shared/listen.ts `listenerKeys`). */
+export type Keys = Record<string, string>
 
 /** The most listeners a binder has, and how long a name or a folder's may be. */
 export const listenersMost = 20
-const kinds: ListenerKind[] = ['post', 'feed', 'github']
+const kinds: ListenerKind[] = listenerKinds
 const modes: Listener['mode'][] = ['off', 'watch', 'on']
 /** The folder a listener's notes go to when none is named. */
 export const listenerFolder = 'Inbox'
@@ -60,7 +65,17 @@ export interface ListenerFields {
   from?: Listener['from']
   url?: string
   everyMinutes?: number
+  hearing?: Hearing
+  takes?: Listener['takes']
+  mailbox?: Listener['mailbox']
+  number?: string
 }
+
+/** Whether a listener is let in with a secret the hub made: an address to post to, and mail a mail service forwards. */
+export const hasSecret = (listener: Pick<Listener, 'kind' | 'hearing'>) => listener.kind === 'post' || (listener.kind === 'email' && listener.hearing !== 'asked')
+
+/** How a kind's name reads when the hub refuses something about it. */
+const kindWords: Record<ListenerKind, string> = { post: 'an address to post to', feed: 'a feed', github: 'GitHub', slack: 'Slack', teams: 'Microsoft Teams', sms: 'text messages', email: 'email' }
 
 export class Inbox {
   private hub: Hub
@@ -108,7 +123,7 @@ export class Inbox {
     if (id && !was) throw new Refused('That listener is gone.')
     const state = this.hub.state
     const kind = was?.kind ?? fields.kind
-    if (!kind || !kinds.includes(kind)) throw new Refused('Say what it listens to: an address to post to, a feed to read, or GitHub.')
+    if (!kind || !kinds.includes(kind)) throw new Refused('Say what it listens to: an address to post to, a feed, GitHub, Slack, Microsoft Teams, text messages or email.')
     const binderId = was?.binderId ?? fields.binderId ?? state.binders[0]?.id
     if (!binderId || !state.binders.some((b) => b.id === binderId)) throw new Refused('Choose the binder its notes go in.')
     if (!was && this.listeners().length >= listenersMost) throw new Refused(`A Binder has at most ${listenersMost} listeners.`)
@@ -118,10 +133,45 @@ export class Inbox {
     if (!modes.includes(mode)) throw new Refused('A listener is off, watching, or on.')
     const folder = oneLine((fields.folder ?? was?.folder ?? listenerFolder).replace(/[/\\]+/g, ' '), 80) || listenerFolder
     const listener: Listener = { id: was?.id ?? `listener-${randomUUID().slice(0, 8)}`, binderId, name, kind, mode, folder, createdAt: was?.createdAt ?? new Date(this.now()).toISOString(), createdBy: was?.createdBy ?? login }
-    if (kind === 'post') {
+    // What the source said about itself when it was last checked stays. Why it couldn't hear is said again by the source if it still can't.
+    for (const kept of ['account', 'site'] as const) if (was?.[kept]) listener[kept] = was[kept]
+    if (reachedKinds.includes(kind)) {
       const from = fields.from ?? was?.from ?? 'anyone'
-      if (from !== 'binder' && from !== 'anyone') throw new Refused('Say who has its address: people in this Binder, or anyone.')
+      if (from !== 'binder' && from !== 'anyone') throw new Refused(kind === 'post' ? 'Say who has its address: people in this Binder, or anyone.' : 'Say who can reach it: only people in this Binder, or anyone.')
       listener.from = from
+    }
+    if (eitherWay.includes(kind)) {
+      const hearing = fields.hearing ?? was?.hearing ?? 'told'
+      if (hearing !== 'told' && hearing !== 'asked') throw new Refused(`Say how the hub hears ${kindWords[kind]}: told by it, or asking it.`)
+      listener.hearing = hearing
+    }
+    if (kind === 'slack') {
+      const takes = fields.takes ?? was?.takes ?? 'all'
+      if (takes !== 'all' && takes !== 'mentions') throw new Refused('Say what it takes: everything said where it’s been added, or only what mentions it.')
+      listener.takes = takes
+    }
+    if (kind === 'email' && listener.hearing === 'asked') {
+      const box = fields.mailbox ?? was?.mailbox
+      const host = typeof box?.host === 'string' ? box.host.trim().toLowerCase() : ''
+      const user = typeof box?.user === 'string' ? box.user.trim() : ''
+      if (host || user) {
+        if (!/^[a-z0-9.-]+$/.test(host) || host.length > 253) throw new Refused('Give the mailbox’s server as a name, such as imap.example.com.')
+        const port = box?.port ?? 993
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Refused('A mailbox’s port is a number, usually 993.')
+        const folderName = typeof box?.folder === 'string' && box.folder.trim() ? box.folder.trim().slice(0, 200) : 'INBOX'
+        if (!user || user.length > 320) throw new Refused('Say who the hub signs in to the mailbox as.')
+        listener.mailbox = { host, port, user, folder: folderName }
+      }
+    }
+    if (kind === 'sms' && listener.hearing === 'asked') {
+      const number = (fields.number ?? was?.number ?? '').replace(/[\s().-]/g, '')
+      if (number && !/^\+[1-9]\d{6,14}$/.test(number)) throw new Refused('Give the number as Twilio writes it, starting with + and the country code.')
+      if (number) listener.number = number
+    }
+    if ((kind === 'email' || kind === 'sms') && listener.hearing === 'asked') {
+      const every = fields.everyMinutes ?? was?.everyMinutes ?? (kind === 'sms' ? 2 : 5)
+      if (!Number.isInteger(every) || every < 1 || every > 1440) throw new Refused('Read it between every minute and once a day.')
+      listener.everyMinutes = every
     }
     if (kind === 'feed') {
       const url = (fields.url ?? was?.url ?? '').trim()
@@ -135,20 +185,87 @@ export class Inbox {
       if (was && was.url !== url) await this.kv.del(`feed-cursor:${listener.id}`)
     }
     await this.hub.record({ kind: 'user', login }, { type: 'listener.put', listener })
-    if (was || kind !== 'post') return { listener }
+    // An address to post to, and mail forwarded by a mail service, come with a secret, said this once.
+    if (was || !hasSecret(listener)) return { listener }
     return { listener, secret: await this.newSecret(listener.id) }
   }
 
   async remove(login: string, id: string) {
     if (!this.listener(id)) throw new Refused('That listener is gone.')
     await this.hub.record({ kind: 'user', login }, { type: 'listener.delete', id })
-    await Promise.all([this.kv.del(secretKey(id)), this.kv.del(`feed-cursor:${id}`)])
+    await Promise.all([this.kv.del(secretKey(id)), this.kv.del(keysKey(id)), this.kv.del(`feed-cursor:${id}`), this.kv.del(`ask-cursor:${id}`)])
   }
 
-  /** A new secret for a post address, said once: the one before it stops working. */
+  // A source's keys --------------------------------------------------------------------------------------------------
+
+  /** A listener's keys, opened: none when it has none, or they can't be opened (the hub's secret changed). */
+  async keys(id: string): Promise<Keys> {
+    const sealed = await this.kv.get(keysKey(id))
+    if (!sealed) return {}
+    try {
+      const keys = JSON.parse(this.sealer.open(sealed)) as unknown
+      return keys && typeof keys === 'object' && !Array.isArray(keys) ? Object.fromEntries(Object.entries(keys).filter(([, value]) => typeof value === 'string')) as Keys : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** Which of its kind's keys a listener has: the names, never the keys. */
+  async keyNames(id: string) {
+    return Object.keys(await this.keys(id)).sort()
+  }
+
+  /**
+   * Sets some of a listener's keys: only the names its kind has, each up to 4,000 characters; an empty one is taken away.
+   * The rest stay as they were. A source reads them afresh each time, so a changed key is used at once.
+   */
+  async setKeys(id: string, given: Record<string, unknown>) {
+    const listener = this.listener(id)
+    if (!listener) throw new Refused('That listener is gone.')
+    const names = listenerKeys[listener.kind] ?? []
+    if (!names.length) throw new Refused(`${kindWords[listener.kind][0].toUpperCase()}${kindWords[listener.kind].slice(1)} has no keys to set.`)
+    const keys = await this.keys(id)
+    for (const [name, value] of Object.entries(given ?? {})) {
+      if (!names.includes(name)) throw new Refused(`${kindWords[listener.kind][0].toUpperCase()}${kindWords[listener.kind].slice(1)} has no key called ${name.slice(0, 40)}.`)
+      if (typeof value !== 'string') throw new Refused('A key is words.')
+      const clean = value.trim()
+      if (clean.length > 4000) throw new Refused('That key is longer than the hub keeps.')
+      if (clean) keys[name] = clean
+      else delete keys[name]
+    }
+    if (Object.keys(keys).length) await this.kv.set(keysKey(id), this.sealer.seal(JSON.stringify(keys)))
+    else await this.kv.del(keysKey(id))
+    return Object.keys(keys).sort()
+  }
+
+  /**
+   * Says on a listener why it can't hear, or that it can again, and what it's connected to when a source says: written
+   * only when that changes, so a source that fails every minute doesn't write the log every minute.
+   */
+  async say(id: string, said: { failing?: string; account?: string; site?: string }) {
+    const now = this.listener(id)
+    if (!now) return
+    const next: Listener = { ...now }
+    if ((now.failing ?? '') !== (said.failing ?? '')) {
+      if (said.failing) next.failing = oneLine(said.failing, 300)
+      else delete next.failing
+    }
+    if (said.account !== undefined) {
+      if (said.account) next.account = oneLine(said.account, 120)
+      else delete next.account
+    }
+    if (said.site !== undefined) {
+      if (said.site && /^https:\/\/[^\s<>"']+$/i.test(said.site)) next.site = said.site.slice(0, 300)
+      else delete next.site
+    }
+    if (next.failing === now.failing && next.account === now.account && next.site === now.site) return
+    await this.hub.record({ kind: 'hub' }, { type: 'listener.put', listener: next })
+  }
+
+  /** A new secret for a post address, or for mail forwarded to the hub, said once: the one before it stops working. */
   async newSecret(id: string) {
     const listener = this.listener(id)
-    if (listener?.kind !== 'post') throw new Refused('Only an address to post to has a secret.')
+    if (!listener || !hasSecret(listener)) throw new Refused('Only an address to post to, or mail forwarded to the hub, has a secret.')
     const secret = `bnl_${randomBytes(24).toString('base64url')}`
     await this.kv.set(secretKey(id), this.sealer.seal(secret))
     return secret
@@ -237,9 +354,15 @@ export class Inbox {
     const url = heard.url && /^https?:\/\/[^\s<>"']+$/i.test(heard.url) ? heard.url.slice(0, 2000) : undefined
     const row = (did: Outcome['did'], line: string, note?: string): Outcome => ({ id: randomUUID(), listener: listener.id, listenerName: listener.name, at: new Date(this.now()).toISOString(), ...(sender ? { sender } : {}), title, strength, did, line, ...(note ? { note } : {}), ...(url ? { url } : {}) })
     if (this.overLimit(listener.id)) return row('held', `Held: more than ${heardPerHour} things came through “${listener.name}” within an hour.`)
-    if (listener.mode === 'watch') return row('would-note', `Would file it under ${listener.folder}.`)
+    const joins = heard.thread ? await this.threadNote(listener, heard.thread) : undefined
+    if (listener.mode === 'watch') return row('would-note', joins ? `Would add it to “${oneLine(joins.title, 80)}”, the note of its thread.` : `Would file it under ${listener.folder}.`)
     try {
+      if (joins) {
+        await this.add(joins, heard, { sender, strength })
+        return row('added', `Added to “${oneLine(joins.title, 80)}”, the note of its thread.`, joins.id)
+      }
       const note = await this.file(listener, heard, { title, sender, url, strength })
+      if (heard.thread) await this.kv.set(threadKey(listener.id, heard.thread), note.id, heardDays * 86_400)
       return row('noted', `Filed under ${listener.folder}.`, note.id)
     } catch (err) {
       log.warn({ listener: listener.id, why: err instanceof Error ? err.message : String(err) }, 'Couldn’t file what a listener heard')
@@ -257,13 +380,44 @@ export class Inbox {
     const when = heard.at && !Number.isNaN(Date.parse(heard.at)) ? new Date(heard.at) : new Date(this.now())
     // Names go in a line of the note as plain words: none of their marks is read as Markdown.
     const plain = (words: string) => words.replace(/[*_[\]<>`]/g, ' ').replace(/\s+/g, ' ').trim()
-    const where = [`From ${(said.sender && plain(said.sender)) || 'outside'} through ${plain(listener.name)}`, `${when.toISOString().slice(0, 16).replace('T', ' ')} UTC`].join(' · ')
-    const from: NoteFrom = { listener: listener.id, name: listener.name, kind: listener.kind, strength: said.strength, ...(said.sender ? { sender: said.sender } : {}), ...(said.url ? { url: said.url } : {}) }
+    const where = [`From ${(said.sender && plain(said.sender)) || 'outside'}${heard.place ? ` in ${plain(oneLine(heard.place, 80))}` : ''} through ${plain(listener.name)}`, `${when.toISOString().slice(0, 16).replace('T', ' ')} UTC`].join(' · ')
+    const from: NoteFrom = { listener: listener.id, name: listener.name, kind: listener.kind, strength: said.strength, ...(said.sender ? { sender: said.sender } : {}), ...(said.url ? { url: said.url } : {}), ...(heard.thread ? { thread: heard.thread.slice(0, 500) } : {}) }
     const text = `# ${said.title.replace(/\n/g, ' ')}\n\n*${where}*${said.url ? ` · [Open it there](${said.url.replace(/[()\s]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)})` : ''}\n\n${outsideWords(heard.text)}\n`
     const note: Note = { id, title: said.title, binderId: listener.binderId, folderId: folder.id, editedAt: at, editedBy: 'hub', editors: [], text, from }
     const changes: Entry['change'][] = [...(made ? [{ type: 'folder.put' as const, folder }] : []), { type: 'note.put', note }]
     await this.hub.recordAll({ kind: 'hub' }, changes)
     return note
+  }
+
+  /**
+   * The note a thread's earlier words became, while what's heard in it may still join it: it's this listener's, it's
+   * there, and nobody has worked on it (written in it, or had work come of it). After that, what's heard in the thread
+   * starts a note of its own.
+   */
+  private async threadNote(listener: Listener, thread: string): Promise<Note | undefined> {
+    const id = await this.kv.get(threadKey(listener.id, thread))
+    if (!id) return undefined
+    const state = this.hub.state
+    const note = state.notes.find((n) => n.id === id)
+    if (!note || note.from?.listener !== listener.id) return undefined
+    const worked = note.editors.length > 0 || (note.work?.length ?? 0) > 0 || state.proposals.some((p) => p.noteId === note.id) || state.cards.some((c) => c.noteId === note.id)
+    return worked ? undefined : note
+  }
+
+  /**
+   * Something heard in a thread, added to the end of its note under who said it and when. The note is as strong as the
+   * weakest thing in it: words from outside joining it make it from outside, and a note let through waits to be let
+   * through again, since what joined it hasn't been read.
+   */
+  private async add(note: Note, heard: Heard, said: { sender?: string; strength: Strength }) {
+    const plain = (words: string) => words.replace(/[*_[\]<>`]/g, ' ').replace(/\s+/g, ' ').trim()
+    const when = heard.at && !Number.isNaN(Date.parse(heard.at)) ? new Date(heard.at) : new Date(this.now())
+    const line = `*${(said.sender && plain(said.sender)) || 'Someone'} · ${when.toISOString().slice(0, 16).replace('T', ' ')} UTC*`
+    const text = `${note.text.replace(/\s+$/, '')}\n\n---\n\n${line}\n\n${outsideWords(heard.text) || (heard.title ? outsideWords(heard.title) : '')}\n`.slice(0, heardMost * 5)
+    const strength = weakest(note.from?.strength ?? 'outside', said.strength)
+    const { passed, ...rest } = note.from ?? ({} as NoteFrom)
+    const from: NoteFrom = { ...rest, strength, ...(passed && strength !== 'outside' ? { passed } : {}) }
+    await this.hub.record({ kind: 'hub' }, { type: 'note.put', note: { ...note, text, from, editedAt: new Date(this.now()).toISOString(), editedBy: 'hub' } })
   }
 
   // What came of it --------------------------------------------------------------------------------------------------
@@ -296,6 +450,7 @@ export class Inbox {
       const row = rows.find((o) => o.id === outcomeId)
       if (!row) throw new Refused('That isn’t here any more.')
       if (row.did === 'undone') return row
+      if (row.did === 'added') throw new Refused('It joined the note of its thread: change that note in Notes.')
       if (row.did !== 'noted' || !row.note) throw new Refused('Nothing was done about it, so there’s nothing to take back.')
       const state = this.hub.state
       const note = state.notes.find((n) => n.id === row.note)

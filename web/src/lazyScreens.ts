@@ -1,14 +1,35 @@
-import { lazy, type ComponentType } from 'react'
+import { createElement, lazy, useState, type ComponentType } from 'react'
 import { loadDocs } from './data/liveNote'
+import type { Route } from './route'
 
 // Each screen on its own, with what only it needs: the editor with Notes, the diagrams with the Brain. Opening the
 // app takes the shell, and the rest follows.
 
 const loaders: (() => Promise<unknown>)[] = []
 
+/**
+ * A screen whose code comes when it's first needed. Once it's here, fetched ahead or opened before, the screen is drawn
+ * at once: a lazy one suspends the first time it's drawn even then, and React holds a suspended screen back for up to
+ * 300 ms, so the first visit to every screen waited that long. Each time it's opened it stays what it opened as, so one
+ * opened before its code came isn't drawn again from the start when it does.
+ */
+export function lazyScreen<K extends string, P extends object>(load: () => Promise<Record<K, ComponentType<P>>>, name: K) {
+  let here: ComponentType<P> | undefined
+  const fetch = () => load().then((module) => { here = module[name]; return module })
+  const Lazy = lazy(() => fetch().then((module) => ({ default: module[name] })))
+  function Screen(props: P) {
+    const [type] = useState<ComponentType<P>>(() => here ?? (Lazy as unknown as ComponentType<P>))
+    return createElement(type, props)
+  }
+  /** Fetches its code ahead, so it's drawn at once when it's opened. */
+  Screen.preload = fetch
+  return Screen
+}
+
 function screen<K extends string, P extends object>(load: () => Promise<Record<K, ComponentType<P>>>, name: K) {
-  loaders.push(load)
-  return lazy(() => load().then((module) => ({ default: module[name] })))
+  const made = lazyScreen(load, name)
+  loaders.push(made.preload)
+  return made
 }
 
 export const Home = screen(() => import('./screens/Home'), 'Home')
@@ -23,6 +44,18 @@ export const Settings = screen(() => import('./screens/Settings'), 'Settings')
 export const Account = screen(() => import('./screens/Account'), 'Account')
 export const BrainScreen = screen(() => import('./screens/Brain'), 'BrainScreen')
 export const Network = screen(() => import('./screens/Network').then((m) => ({ Network: m.Network })), 'Network')
+
+const byScreen: Partial<Record<Route['screen'], { preload: () => Promise<unknown> }>> = {
+  home: Home, flow: Flow, notes: Notes, changes: ChangeSets, delivery: Delivery, timeline: Timeline, work: Work,
+  agents: Agents, settings: Settings, account: Account, brain: BrainScreen, network: Network,
+}
+
+/** Fetches the code of the screen an address opens as the page starts (main.tsx), alongside who you are and the state. */
+export function preloadScreen(screen: Route['screen']) {
+  // One that fails is tried again as it's drawn, and says so then.
+  void byScreen[screen]?.preload().catch(() => undefined)
+}
+
 /** The style guide, for whoever looks for it: never fetched ahead with the screens. */
 export const KitPage = lazy(() => import('./kit/KitPage').then((module) => ({ default: module.KitPage })))
 

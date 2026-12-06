@@ -21,3 +21,17 @@
 
 /* .snippet (26-notes-distill.css): what comes before the snippets, on the scale. */
 .token .disclosure-body > p { margin: 0; font-size: var(--font-13); color: var(--muted); }
+
+/* .page-column (90-kit.css, 880px): the agents take the page's width, as many cards to a row as fit at 340px or more,
+   where 880px held two whatever the window. The words under Scheduled runs stay a line's length, as the page's lead does. */
+.agents-screen .page-column { width: min(1680px, 100%); }
+.agents-screen .section-lead { max-width: 72ch; }
+
+/* .agent-card > header (23-agents-cards.css): the activity line beside the name, and the line under it (how it stands,
+   whose it is) the width of both, so in a narrow card "@jonas's" stays on the line with "Listening for work". */
+.agent-card > header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-12); row-gap: 2px; align-items: center; }
+.agent-card > header > .avatar { grid-row: 1 / span 2; }
+.agent-card > header .agent-name { display: contents; }
+.agent-card > header h3 { grid-column: 2; grid-row: 1; min-width: 0; }
+.agent-card > header .agent-pulse { grid-column: 3; grid-row: 1; margin-left: 0; }
+.agent-card > header .agent-meta { grid-column: 2 / 4; grid-row: 2; }

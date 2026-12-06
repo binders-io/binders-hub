@@ -1,0 +1,28 @@
+/* A note's settings: who distills it and where its work goes, in its Distill panel, and the dialog that changes them. */
+.distill-by { display: grid; gap: 4px; }
+.distill-by .distill-with { gap: var(--space-8); color: var(--text-2); }
+.distill-by .distill-with > span { font-weight: 500; }
+.distill-by p { margin: 0; font-size: var(--font-12); line-height: var(--leading-12); }
+
+.work-way { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-12); padding: var(--space-12); border-radius: var(--r); background: var(--tile); border: 1px solid var(--line); }
+.work-way ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; min-width: 0; }
+.work-way li { display: flex; align-items: center; gap: var(--space-8); min-width: 0; font-size: var(--font-13); line-height: var(--leading-13); color: var(--text-2); }
+.work-way li svg { flex: none; color: var(--muted); }
+.work-way code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: var(--fill-2); color: var(--text); font: 500 var(--font-12)/var(--leading-12) var(--mono, ui-monospace, monospace); }
+.work-way > .button { flex: none; }
+
+.note-settings { display: grid; padding-bottom: var(--space-4); }
+.note-settings-group { margin: var(--space-16) 0 0; font: 600 var(--font-12)/var(--leading-12) var(--body); color: var(--faint); }
+.note-settings-group:first-child { margin-top: 0; }
+.note-setting { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: var(--space-12); padding: var(--space-12) 0; border-top: 1px solid var(--line); }
+.note-settings-group + .note-setting { border-top: 0; }
+.note-setting-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--fill-2); color: var(--text-2); }
+.note-setting-body { display: grid; gap: var(--space-8); justify-items: start; min-width: 0; padding-top: 6px; }
+.note-setting h3 { margin: 0; font: 600 var(--font-14)/var(--leading-14) var(--body); color: var(--text); }
+.note-setting p { margin: -2px 0 0; font-size: var(--font-13); line-height: var(--leading-13); }
+.note-setting .segmented { max-width: 100%; }
+.note-setting-input { width: min(100%, 320px); }
+.note-setting-input.mono { font-family: var(--mono, ui-monospace, monospace); font-size: var(--font-13); }
+.note-setting-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: var(--font-13); line-height: var(--leading-13); }
+.note-setting-list b { font-weight: 500; color: var(--text); }
+.note-setting-list li.off { opacity: 0.6; }

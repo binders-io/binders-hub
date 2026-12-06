@@ -63,6 +63,8 @@ export function SideAgents({ agents }: { agents: Agent[] }) {
             : isModelAgent(agent) ? (modelReady(agent) ? 'Ready' : 'Needs attention') : isListening(agent) ? 'Listening for work' : isOnline(agent) ? 'Online' : 'Not running'
         return (
           <div key={agent.id} className={`side-agent-group${dropOn === agent.id ? ' drop' : ''}`}
+            // How tall it is until it's first drawn, when it starts below the fold (61-side-agents.css): a line, and one for each card shown.
+            style={{ containIntrinsicSize: `auto ${44 + (shown ? 3 + 25 * cards.length : 0)}px` }}
             onDragOver={(e) => { if (may && e.dataTransfer.types.includes('text/binders-card')) { e.preventDefault(); setDropOn(agent.id) } }}
             onDragLeave={() => setDropOn(undefined)}
             onDrop={(e) => { e.preventDefault(); setDropOn(undefined); const id = e.dataTransfer.getData('text/binders-card'); if (may && id) giveCard(id, agent.id) }}>

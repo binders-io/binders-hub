@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyState, type Change, type Entry, type HubState } from '../../shared/state.ts'
 import { lightNote } from '../../shared/notes.ts'
 import { leftCard, type Card } from '../../shared/work.ts'
-import { clientId, heard, HubConnection, hold, holdCard, keys, queue, receive, remember, rememberCache, rememberOutbox, settled, shown, snapshot, startingSync, type Sync } from '../src/data/sync'
+import { askStateEarly, cachedVersion, clientId, heard, HubConnection, hold, holdCard, keys, queue, receive, remember, rememberCache, rememberOutbox, settled, shown, snapshot, startingSync, type Sync } from '../src/data/sync'
 
 // What the rest of the web app stands on: your changes stay on top of what the hub confirmed, whatever arrives and in
 // whatever order, and what's waiting survives a reload.
@@ -152,6 +152,28 @@ describe('the connection', () => {
     expect(heard.snapshots).toEqual([])
   })
 
+  it('takes the state the page asked for as it started, so the Binder isn’t asked twice', async () => {
+    const fetch = hub(7)
+    vi.stubGlobal('fetch', fetch)
+    askStateEarly(7)
+    const { connection, heard } = connect({}, () => 7)
+    await connection.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(Socket.made[0].url).toContain('since=7')
+    expect(heard.status).toEqual(['connecting', 'live'])
+  })
+
+  it('asks again when the page asked from another version than it has', async () => {
+    const fetch = hub(7)
+    vi.stubGlobal('fetch', fetch)
+    askStateEarly(3)
+    const { connection } = connect({}, () => 7)
+    await connection.start()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls[1]).toEqual([expect.stringContaining('have=7'), expect.anything()])
+  })
+
   it('takes the hub’s state when its log isn’t the one it knows', async () => {
     vi.stubGlobal('fetch', hub(3))
     const { connection, heard } = connect({}, () => 7)
@@ -256,6 +278,14 @@ describe('what’s kept in the browser', () => {
     expect(startingSync(emptyState()).pending).toHaveLength(1)
     rememberCache(sync)
     expect(JSON.parse(window.localStorage.getItem(keys.cache)!).version).toBe(1)
+  })
+
+  it('says which version its copy holds without reading the copy, for asking the hub as the page starts', () => {
+    expect(cachedVersion()).toBe(0)
+    rememberCache(start({ version: 12 }))
+    expect(cachedVersion()).toBe(12)
+    window.localStorage.setItem(keys.cache, 'not a copy')
+    expect(cachedVersion()).toBe(0)
   })
 
   it('clears each Binder’s cache of the old shape, leaving waiting changes alone', () => {

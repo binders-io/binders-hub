@@ -8,8 +8,17 @@ import { call } from './api'
 
 export type { Listener, Outcome } from '../../../shared/listen.ts'
 
-/** A listener as the hub lists it: an address to post to carries its address. */
-export type ListenerView = Listener & { address?: string }
+/**
+ * A listener as the hub lists it: one a service posts to carries its address; to whoever may change it, the names of
+ * the keys it's set up with (never their values); a Slack listener, the manifest its app is made from.
+ */
+export type ListenerView = Listener & { address?: string; keys?: string[]; manifest?: SlackManifest }
+
+/** The manifest a Slack app is made from, as the hub writes it: only what the web app reads of it. */
+export interface SlackManifest {
+  features?: { bot_user?: { display_name?: string } }
+  [part: string]: unknown
+}
 
 export interface ListenView {
   listeners: ListenerView[]

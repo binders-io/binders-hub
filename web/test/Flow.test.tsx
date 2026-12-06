@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { agent, card, entry, hear, hubState, mount, settle, standInHub, standInRoute } from './harness'
@@ -39,6 +40,29 @@ afterEach(() => {
 })
 
 describe('the board', () => {
+  it('draws a long column a page at a time, newest first, and the rest when asked', async () => {
+    const many = Array.from({ length: 20 }, (_, i) => card(`Queued ${i}`, 'ready', { updatedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() }))
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], cards: many }))
+    await mount(<UIContext.Provider value={ui('b1')}><Flow /></UIContext.Provider>)
+    const ready = within(column('Ready'))
+    expect(ready.getAllByRole('heading', { level: 3 })).toHaveLength(16)
+    expect(ready.getByText('Queued 19')).toBeTruthy()
+    expect(ready.queryByText('Queued 0')).toBeNull()
+    expect(ready.getByText('4 more')).toBeTruthy()
+    fireEvent.click(ready.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(ready.getAllByRole('heading', { level: 3 })).toHaveLength(20))
+    expect(ready.queryByRole('button', { name: 'Show more' })).toBeNull()
+  })
+
+  it('keeps a card being built where it was when its agent took it, as its steps come in', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString()
+    // First was taken first but moved last: newest first by its last step, it would jump to the top with each one.
+    const taken = (title: string, claimed: number, stepped: number) => card(title, 'working', { agentId: 'a1', updatedAt: at(stepped), activity: [{ at: at(claimed), by: 'a1', kind: 'claimed', text: 'took it' }, { at: at(stepped), by: 'a1', kind: 'step', tool: 'Bash', text: 'npm test' }] })
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], cards: [taken('Taken first', 1, 59), taken('Taken later', 30, 31)] }))
+    await mount(<UIContext.Provider value={ui('b1')}><Flow /></UIContext.Provider>)
+    expect(within(column('Agents working')).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Taken later', 'Taken first'])
+  })
+
   it('puts each card in its stage, in the binder you’re in', async () => {
     await mount(<UIContext.Provider value={ui('b1')}><Flow /></UIContext.Provider>)
     expect(within(column('Ready')).getByText('Ready one')).toBeTruthy()
@@ -112,6 +136,21 @@ describe('the board', () => {
     expect(drawn.cards.Paused).toBe(before.Paused)
   })
 
+  it('draws the cards it opens with in place, and grows in only one that comes in while it’s open', async () => {
+    // Opened the way a person does, from another screen once the hub has been heard from.
+    function Later() {
+      const [open, setOpen] = useState(false)
+      return open ? <Flow /> : <button type="button" onClick={() => setOpen(true)}>Board</button>
+    }
+    await mount(<UIContext.Provider value={ui()}><Later /></UIContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    const article = (title: string) => screen.getByText(title).closest('article') as HTMLElement
+    expect(article('Ready one').style.opacity).not.toBe('0')
+    await hear({ type: 'entries', entries: [entry(2, { type: 'card.put', card: card('Just in', 'ready') })] })
+    expect(article('Just in').style.opacity).toBe('0')
+    expect(article('Ready one').style.opacity).not.toBe('0')
+  })
+
   it('draws no card while one is dragged over a column', async () => {
     await mount(<UIContext.Provider value={ui()}><Flow /></UIContext.Provider>)
     await settle(50)
@@ -120,6 +159,22 @@ describe('the board', () => {
     fireEvent.dragOver(column('Ready'), { dataTransfer })
     fireEvent.dragOver(column('In review'), { dataTransfer })
     expect(drawn.cards).toEqual(before)
+  })
+})
+
+describe('leaving the board', () => {
+  it('has its cards skip measuring themselves on the way out, and leaves layout animations on for the next screen', async () => {
+    const { rootProjectionNode } = await import('motion/react')
+    await mount(<UIContext.Provider value={ui()}><Flow /></UIContext.Provider>)
+    const root = rootProjectionNode.current
+    expect(root).toBeTruthy()
+    const blocked: boolean[] = []
+    const block = root!.blockUpdate.bind(root)
+    root!.blockUpdate = () => { block(); blocked.push(root!.isUpdateBlocked()) }
+    cleanup()
+    expect(blocked).toEqual([true])
+    await new Promise((done) => requestAnimationFrame(() => done(undefined)))
+    expect(root!.isUpdateBlocked()).toBe(false)
   })
 })
 

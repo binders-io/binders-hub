@@ -1,7 +1,7 @@
 import { space } from '../data/space'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUpRight, CalendarClock, Check, ChevronLeft, Layers, ListChecks, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, ScrollText, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronLeft, ListChecks, CircleAlert, CloudOff, FileQuestion, FileText, GitPullRequest, LoaderCircle, Lock, ChevronsLeft, ChevronsRight, ExternalLink, Maximize2, MessageSquare, Minimize2, PanelLeft, PanelRight, ScrollText, Settings2, Sparkles, Trash2, X } from 'lucide-react'
 import { useKeyboardRoom } from '../components/useKeyboardRoom'
 import { stages } from '../data/model'
 import { isOnline, nameFor, sameFields, sameValues, useActions, useClock, useHub, useLiveNote, useNoteText, usePresence, type State } from '../data/store'
@@ -24,12 +24,12 @@ import { MarkdownEditor, type EditorHandle } from '../editor/MarkdownEditor'
 import { Toolbar } from '../editor/Toolbar'
 import type { Marks, WorkMark } from '../editor/workMarks'
 import { linksIn, slug } from '../../../shared/notes.ts'
-import { cardNumber, changeSetOf, proposalKeptDays, workModeOf } from '../../../shared/work.ts'
+import { cardNumber, changeSetOf, proposalKeptDays, ruleFor, workModeOf } from '../../../shared/work.ts'
 import { go, href } from '../route'
 import { useUI } from '../ui'
 import { openMenu } from '../components/ContextMenu'
 import { cardMenuItems } from '../components/CardMenu'
-import { ScheduleDialog } from '../components/Schedules'
+import { NoteSettingsDialog, NoteWorkSummary } from '../components/NoteSettings'
 import { useMayChangeBinder } from './settings/access'
 import { EmptyState, Skeleton } from '../kit'
 
@@ -131,14 +131,15 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
   const folders = useHub((state) => state.folders)
   const login = useHub((state) => state.me?.user.login)
   const scheduled = useHub((state) => (state.schedules ?? []).filter((x) => x.noteId === noteId && x.enabled).length)
+  // Distilled without being asked, by its folder's rules (or a folder's it's in).
+  const autoDistill = useHub((state) => {
+    const here = state.notes.find((n) => n.id === noteId)
+    return !!here && !!ruleFor(state, here.folderId)?.distill
+  })
   const ownSet = useHub((state) => {
     const here = state.notes.find((n) => n.id === noteId)
     return !!here && changeSetOf(state, here) === 'own'
   })
-  // The branch the note's work goes to (a release candidate, say): its cards start from it and their pull requests go to it.
-  const base = useHub((state) => (state.noteWork ?? []).find((w) => w.noteId === noteId)?.base ?? '')
-  // The change set its work goes to by name (a release, say), shared with every note given the same name.
-  const setName = useHub((state) => (state.noteWork ?? []).find((w) => w.noteId === noteId)?.setName ?? '')
   // Most notes are one card, with what Distill finds as its parts; a list of separate jobs is a card per item.
   const oneCard = useHub((state) => {
     const here = state.notes.find((n) => n.id === noteId)
@@ -160,7 +161,8 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
   const distilling = !!distillCard && distillCard.stage !== 'live'
   const agents = useMemo(() => allAgents.filter((a) => !a.revoked), [allAgents])
   const { layout, change, focus, setFocus, popped, drag } = useNotesLayout()
-  const [scheduling, setScheduling] = useState(false)
+  // The note's settings: Distill on its own and on a timer, how its work goes on the board, its change set and branch.
+  const [settingsOpen, setSettingsOpen] = useState(false)
   // On a phone the notes list opens over the note, and goes once a note is picked.
   const phone = usePhone()
   const [listFor, setListFor] = useState<string | undefined>(phone && listFirst ? noteId : undefined)
@@ -259,9 +261,6 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
     folder = folders.find((f) => f.id === folder!.parentId)
   }
   const path = ['notes', binder?.name ?? '', ...trail].map(slug).join('/') + `/${slug(note.title)}.md`
-  const toggleOwnSet = () => void attempt(() => call('PUT', `/api/notes/${note.id}/change-set`, { changeSet: ownSet ? 'shared' : 'own' })).then((done) => { if (done !== undefined) toast(ownSet ? 'This note’s work joins the open change set.' : 'This note’s work gets its own change set.') })
-  const toggleWorkMode = () => void attempt(() => call('PUT', `/api/notes/${note.id}/work-mode`, { workMode: oneCard ? 'card-per-item' : 'one-card' })).then((done) => { if (done !== undefined) toast(oneCard ? 'What Distill finds here becomes a card each.' : 'This note is one card, with what Distill finds as its parts.') })
-  const workModeItem = { label: oneCard ? 'A card for each item' : 'One card for the note', icon: oneCard ? <ListChecks size={14} /> : <Layers size={14} />, onSelect: toggleWorkMode }
   const deleteThis = () => {
     // The note next to it in the same binder opens, else the first anywhere.
     const rest = store.current().notes.filter((n) => n.id !== note.id)
@@ -292,9 +291,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <>
               {focus === 'none' && <button type="button" className="note-back" onClick={() => setListFor(listOpen ? undefined : note.id)} aria-expanded={listOpen} aria-label={listOpen ? 'Hide the notes list' : 'Show the notes list'}><ChevronLeft size={18} /> Specs</button>}
               <NoteControls note={note} mayChange={mayChange} more={mayChangeBinder ? [
-                { label: scheduled ? `Schedules (${scheduled})` : 'Schedule it', icon: <CalendarClock size={14} />, onSelect: () => setScheduling(true) },
-                { label: ownSet ? 'Join the open change set' : 'Give it its own change set', icon: <GitPullRequest size={14} />, onSelect: toggleOwnSet },
-                workModeItem,
+                { label: 'Settings', icon: <Settings2 size={14} />, onSelect: () => setSettingsOpen(true) },
                 { separator: true },
                 { label: 'Delete this note', icon: <Trash2 size={14} />, danger: true, confirm: 'Delete this note for good?', onSelect: deleteThis },
               ] : []} />
@@ -303,22 +300,20 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <span className="view-buttons">
               {/* What the note is and what's done to it, then how the screen is laid out; the rare things in its ⋯. */}
               <NoteControls note={note} mayChange={mayChange} bar
-                flags={mayChangeBinder && (scheduled > 0 || ownSet || !oneCard) ? (
+                flags={mayChangeBinder && (scheduled > 0 || autoDistill || ownSet || !oneCard) ? (
                   <>
-                    {scheduled > 0 && <button type="button" className="note-flag" onClick={() => setScheduling(true)} title="Run as a card on a timer. Press to see its schedules"><CalendarClock size={13} aria-hidden="true" /> Scheduled</button>}
-                    {ownSet && <span className="note-flag" title="This note’s work gets a change set of its own"><GitPullRequest size={13} aria-hidden="true" /> Own change set</span>}
-                    {!oneCard && <span className="note-flag" title="What Distill finds in this note becomes a card each, not parts of one card"><ListChecks size={13} aria-hidden="true" /> A card per item</span>}
+                    {autoDistill && <button type="button" className="note-flag" onClick={() => setSettingsOpen(true)} title="Distilled on its own, by its folder’s rules. Press for its settings"><Sparkles size={13} aria-hidden="true" /> Distills on its own</button>}
+                    {scheduled > 0 && <button type="button" className="note-flag" onClick={() => setSettingsOpen(true)} title="Run as a card on a timer. Press for its settings"><CalendarClock size={13} aria-hidden="true" /> Scheduled</button>}
+                    {ownSet && <button type="button" className="note-flag" onClick={() => setSettingsOpen(true)} title="This note’s work gets a change set of its own. Press for its settings"><GitPullRequest size={13} aria-hidden="true" /> Own change set</button>}
+                    {!oneCard && <button type="button" className="note-flag" onClick={() => setSettingsOpen(true)} title="What Distill finds in this note becomes a card each, not parts of one card. Press for its settings"><ListChecks size={13} aria-hidden="true" /> A card per item</button>}
                   </>
                 ) : undefined}
                 more={[
-                  ...(mayChangeBinder ? [
-                    { label: scheduled ? `Schedules (${scheduled})` : 'Schedule it', icon: <CalendarClock size={14} />, onSelect: () => setScheduling(true) },
-                    { label: ownSet ? 'Join the open change set' : 'Give it its own change set', icon: <GitPullRequest size={14} />, onSelect: toggleOwnSet },
-                    workModeItem,
-                  ] : []),
+                  ...(mayChangeBinder ? [{ label: 'Settings', icon: <Settings2 size={14} />, onSelect: () => setSettingsOpen(true) }] : []),
                   ...(!popped ? [{ label: 'Open in a window of its own', icon: <ExternalLink size={14} />, onSelect: () => popOut('note', note.id) }] : []),
                   ...(mayChangeBinder ? [{ separator: true as const }, { label: 'Delete this note', icon: <Trash2 size={14} />, danger: true, confirm: 'Delete this note for good? Press again', onSelect: deleteThis }] : []),
                 ]}>
+                {mayChangeBinder && <button type="button" className="icon-button note-settings-button" onClick={() => setSettingsOpen(true)} title="Settings: Distill on its own, schedules, change set and branch" aria-label="Settings for this note"><Settings2 size={16} /></button>}
                 <span className="note-layout-buttons">
                   {focus === 'none' && <button type="button" className="icon-button" onClick={() => change({ treeOpen: !layout.treeOpen })} title={layout.treeOpen ? 'Hide the notes list' : 'Show the notes list'} aria-label={layout.treeOpen ? 'Hide the notes list' : 'Show the notes list'}><PanelLeft size={16} /></button>}
                   {focus === 'none' && <button type="button" className="icon-button" onClick={() => change({ sideOpen: !layout.sideOpen })} title={layout.sideOpen ? 'Hide the chat and Distill' : 'Show the chat and Distill'} aria-label={layout.sideOpen ? 'Hide the side panel' : 'Show the side panel'}><PanelRight size={16} /></button>}
@@ -357,18 +352,20 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
           </button>
         </header>
         {agents.length ? (
-          <label className="distill-with">
-            <AgentAvatar agent={chosen} size={18} />
-            <select id="distiller" value={chosen?.id ?? ''} onChange={(e) => setDistiller(e.target.value)} disabled={distilling}>
-              {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-            reads the whole spec and proposes its work, leaving out what’s on the board.
-          </label>
+          <div className="distill-by">
+            <label className="distill-with">
+              <span>Distilled by</span>
+              <AgentAvatar agent={chosen} size={18} />
+              <select id="distiller" value={chosen?.id ?? ''} onChange={(e) => setDistiller(e.target.value)} disabled={distilling}>
+                {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </label>
+            <p className="faint">It reads the whole spec and proposes its work, leaving out what’s already on the board.</p>
+          </div>
         ) : (
           <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a>, and it can distill this spec into work items.</p>
         )}
-        {mayChangeBinder && <TargetBranch noteId={note.id} base={base} />}
-        {mayChangeBinder && <SetName noteId={note.id} name={setName} />}
+        {mayChangeBinder && <NoteWorkSummary noteId={note.id} onOpen={() => setSettingsOpen(true)} />}
         {distillCard && distilling && <DistillStatus card={distillCard} />}
 
         {items.length > 0 && (
@@ -376,7 +373,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <div className="segments">
               {stages.filter((s) => s.id !== 'proposed').map((s) => {
                 const n = items.filter((i) => i.stage === s.id).length
-                return n ? <motion.i key={s.id} layout className={stageTone[s.id]} style={{ flexGrow: n }} title={`${s.title}: ${n}`} transition={spring} /> : null
+                return n ? <motion.i key={s.id} layout layoutDependency={`${n}|${items.length}`} className={stageTone[s.id]} style={{ flexGrow: n }} title={`${s.title}: ${n}`} transition={spring} /> : null
               })}
             </div>
             <p className="num">
@@ -399,11 +396,11 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
           )}
           {fresh.length > 0 && <p className="proposals-kept faint">What nobody accepts or dismisses goes after {proposalKeptDays} days, and Distill again replaces it.</p>}
           <AnimatePresence initial={false}>
-            {proposals.map((p) => {
+            {proposals.map((p, index) => {
               const by = allAgents.find((a) => a.id === p.by)
               const meant = allAgents.find((a) => a.id === p.meantFor)
               return (
-                <motion.div key={p.id} layout className={`proposal-card ${p.state}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
+                <motion.div key={p.id} layout layoutDependency={`${p.state}|${index}|${proposals.length}`} className={`proposal-card ${p.state}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
                   <div className="card-top">
                     {by && <AgentAvatar agent={by} size={18} />}
                     {meant && <span className="faint">for {meant.name}</span>}
@@ -430,7 +427,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         </div>
         </>}
       </aside>}
-      <AnimatePresence>{scheduling && <ScheduleDialog key="schedule" noteId={note.id} onClose={() => setScheduling(false)} />}</AnimatePresence>
+      <AnimatePresence>{settingsOpen && <NoteSettingsDialog key="settings" noteId={note.id} onClose={() => setSettingsOpen(false)} />}</AnimatePresence>
     </div>
   )
 }
@@ -665,54 +662,6 @@ function EditedAt({ note }: { note: { editedAt: string; editedBy?: string; edito
   const by = note.editedBy ?? (note.editors.length === 1 ? note.editors[0] : undefined)
   const full = new Date(note.editedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
   return <time className="note-edited" dateTime={note.editedAt} title={`Last edited ${full}`}>Edited {phrase}{by ? ` by ${nameFor({ agents }, by)}` : ''}</time>
-}
-
-/**
- * The change set a note's work goes to, by name: every note given the same name (a release, say) has its pull requests in
- * one set, made with that name. Its open pull requests waiting in another set that's assembling move there too. Empty:
- * the set that's open, or its own.
- */
-function SetName({ noteId, name }: { noteId: string; name: string }) {
-  const [value, setValue] = useState(name)
-  useEffect(() => setValue(name), [name])
-  const save = () => {
-    const next = value.trim()
-    if (next === name) return
-    void attempt(() => call<{ moved: number }>('PUT', `/api/notes/${noteId}/set-name`, { name: next || null })).then((done) => {
-      if (done === undefined) return setValue(name)
-      const moved = done?.moved ? `, with its ${done.moved} open pull request${done.moved === 1 ? '' : 's'}` : ''
-      toast(next ? `This note’s work goes to the change set “${next}”${moved}.` : `This note’s work joins the open change set${moved}.`)
-    })
-  }
-  return (
-    <label className="distill-base">
-      <span>Change set</span>
-      <input value={value} onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} placeholder="The one that’s open" aria-label="Change set for this note’s work, by name" spellCheck={false} maxLength={60} />
-    </label>
-  )
-}
-
-/**
- * The branch a note's work goes to, set as it's distilled: its cards start from it and their pull requests go to it, in
- * each repo that has it. Empty: each repo's default branch.
- */
-function TargetBranch({ noteId, base }: { noteId: string; base: string }) {
-  const [value, setValue] = useState(base)
-  useEffect(() => setValue(base), [base])
-  const save = () => {
-    const next = value.trim()
-    if (next === base) return
-    void attempt(() => call('PUT', `/api/notes/${noteId}/base`, { base: next || null })).then((done) => {
-      if (done !== undefined) toast(next ? `This note’s work goes to ${next}, where a repo has it.` : 'This note’s work goes to each repo’s default branch.')
-      else setValue(base)
-    })
-  }
-  return (
-    <label className="distill-base">
-      <span>Target branch</span>
-      <input value={value} onChange={(e) => setValue(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} placeholder="Each repo’s default" aria-label="Target branch for this note’s work" spellCheck={false} autoCapitalize="off" maxLength={100} />
-    </label>
-  )
 }
 
 /** A card's title short enough for the chip beside its words: cut at a word, with an ellipsis, never mid-word. */

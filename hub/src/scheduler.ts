@@ -2,6 +2,7 @@ import { nextRun } from '../../shared/schedule.ts'
 import type { Actions } from './actions.ts'
 import type { CopyKeeper } from './copies.ts'
 import type { FeedReader } from './listen/reader.ts'
+import type { Askers } from './listen/askers.ts'
 import { emptyTrash } from './history.ts'
 import { expireProposals } from './proposals.ts'
 import { proposalKeptMs } from '../../shared/work.ts'
@@ -34,6 +35,8 @@ export class Scheduler {
   copies?: CopyKeeper
   /** The feeds its listeners read: asked each tick which are due, and not waited for. */
   feeds?: FeedReader
+  /** The sources its listeners ask: brought in step each tick, and not waited for. */
+  askers?: Askers
 
   private hub: Hub
   private actions: Actions
@@ -86,6 +89,7 @@ export class Scheduler {
       // A daily copy takes its own time, and fails on its own: it's started here and left to finish.
       if (this.copies) void this.copies.tick(now)
       if (this.feeds) void this.feeds.look().catch((err: Error) => log.warn({ err }, 'Reading the listeners’ feeds failed'))
+      if (this.askers) void this.askers.tick().catch((err: Error) => log.warn({ err }, 'Asking the listeners’ sources failed'))
       // Looking at GitHub for deployments paces itself, a repo at a time with a pause between, so it isn't waited for here.
       if (this.actions.deliveryLooks) void this.actions.lookDue(now.getTime()).catch((err: Error) => log.warn({ err }, 'Looking for deployments failed'))
     } finally {

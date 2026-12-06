@@ -26,7 +26,9 @@
 .network-edge.tone-red path { stroke: color-mix(in srgb, var(--red) 60%, transparent); }
 .network-edge.tone-faint path { stroke: var(--line-strong); }
 .network-edge.dim { opacity: 0.12; }
-.network-spark { fill: currentColor; filter: drop-shadow(0 0 4px currentColor); }
+.network-sparks { position: absolute; inset: 0; pointer-events: none; }
+.network-sparks .network-edge { position: absolute; inset: 0; transition: opacity var(--dur); }
+.network-spark { position: absolute; left: 0; top: 0; border-radius: 50%; background: currentColor; box-shadow: 0 0 4px currentColor; will-change: transform; }
 .network-edge.tone-blue { color: var(--blue); }
 .network-edge.tone-amber { color: var(--amber); }
 .network-edge.tone-violet { color: var(--violet); }
@@ -35,15 +37,18 @@
 /* The hub at the middle. */
 .network-hub { position: absolute; z-index: 2; display: grid; justify-items: center; gap: 4px; translate: -50% -26px; pointer-events: none; text-align: center; }
 .network-hub-core { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 16px; background: var(--primary); color: var(--primary-ink);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--network-glow) 16%, transparent), 0 0 40px 6px color-mix(in srgb, var(--network-glow) 35%, transparent); animation: hub-breathe 3.2s ease-in-out infinite; }
+  position: relative; box-shadow: 0 0 0 6px color-mix(in srgb, var(--network-glow) 16%, transparent), 0 0 40px 6px color-mix(in srgb, var(--network-glow) 35%, transparent); }
+/* It breathes by fading a larger glow in and out: opacity, which the compositor animates without repainting. */
+.network-hub-core::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  box-shadow: 0 0 0 10px color-mix(in srgb, var(--network-glow) 10%, transparent), 0 0 56px 10px color-mix(in srgb, var(--network-glow) 42%, transparent); animation: hub-breathe 3.2s ease-in-out infinite; }
 .network-hub b { margin-top: 4px; font: 700 var(--font-14)/1.1 var(--display); }
 .network-hub em { font: 600 11px/1.2 var(--body); font-style: normal; color: var(--faint); white-space: nowrap; }
-@keyframes hub-breathe { 50% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--network-glow) 10%, transparent), 0 0 56px 10px color-mix(in srgb, var(--network-glow) 42%, transparent); } }
+@keyframes hub-breathe { 50% { opacity: 1; } }
 
 /* Nodes: placed by their centre. */
 .network-node { position: absolute; left: 0; top: 0; z-index: 3; display: grid; justify-items: center; gap: 6px; translate: -50% -22px; padding: 0; background: none; border: 0; color: var(--text); cursor: pointer; text-align: center; }
 .network-node:focus-visible { outline: none; }
-.network-node:focus-visible .node-ring, .network-node:focus-visible .card-dot, .network-node:focus-visible .set-chip { outline: var(--focus-ring); outline-offset: 3px; }
+.network-node:focus-visible .node-ring, .network-node:focus-visible .card-dot, .network-node:focus-visible .set-chip, .network-node:focus-visible .more-chip { outline: var(--focus-ring); outline-offset: 3px; }
 .node-label { display: grid; justify-items: center; gap: 1px; max-width: 168px; pointer-events: none; }
 .node-label b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 var(--font-12)/1.25 var(--body); padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--bg) 78%, transparent); }
 .node-label em { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.25 var(--body); font-style: normal; color: var(--faint); padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
@@ -57,9 +62,10 @@
 .node-ring.spinning::after { content: ""; position: absolute; inset: -7px; border-radius: 21px; border: 1.5px dashed color-mix(in srgb, var(--blue) 70%, transparent); animation: ring-spin 9s linear infinite; }
 .node-ring.person { width: 44px; height: 44px; border-radius: 50%; }
 .node-ring.person .avatar { border-radius: 50%; }
-.node-ring.asking { animation: asking 1.8s ease-in-out infinite; }
+.node-ring.asking::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  box-shadow: 0 0 0 9px color-mix(in srgb, var(--amber) 18%, transparent); animation: asking 1.8s ease-in-out infinite; }
 @keyframes ring-spin { to { rotate: 360deg; } }
-@keyframes asking { 50% { box-shadow: 0 0 0 2px var(--amber), 0 0 0 9px color-mix(in srgb, var(--amber) 18%, transparent); } }
+@keyframes asking { 50% { opacity: 1; } }
 .network-node.picked .node-label b { background: var(--text); color: var(--bg); }
 
 /* A card: a dot with its progress around it. */
@@ -83,6 +89,9 @@
 
 .node-set { translate: -50% -14px; }
 .set-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--r-pill); background: var(--violet-wash); color: var(--violet); font: 700 var(--font-12)/1 var(--body); box-shadow: 0 0 0 1px var(--violet-line), 0 0 18px -6px var(--violet); }
+/* What there was no room to draw, as a count. */
+.more-chip { display: inline-grid; place-items: center; min-width: 30px; height: 24px; padding: 0 7px; border-radius: var(--r-pill); background: var(--surface); color: var(--muted); font: 700 var(--font-12)/1 var(--body); box-shadow: 0 0 0 1px var(--line-strong); }
+.network-node:hover .more-chip, .network-node:focus-visible .more-chip { color: var(--text); }
 
 /* The pipeline over the canvas. */
 .network-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; padding: var(--space-12) var(--space-16); list-style: none; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 80%, transparent); backdrop-filter: blur(8px); position: relative; z-index: 4; }
@@ -154,7 +163,7 @@
 
 @media (max-width: 1100px) { .network { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; } .network-side { border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; } }
 @media (max-width: 600px) { .network-legend { display: none; } .node-label { max-width: 120px; } }
-@media (prefers-reduced-motion: reduce) { .network-hub-core, .node-ring.spinning::after, .node-ring.asking { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .network-hub-core::after, .node-ring.spinning::after, .node-ring.asking::before { animation: none; } }
 .network-hub em { padding: 1px 7px; border-radius: 6px; background: color-mix(in srgb, var(--bg) 80%, transparent); }
 
 /* The glow at the hub: softer on white, where the same light would read as a stain. */
@@ -200,3 +209,11 @@
 .detail-client { flex: none; width: 36px; height: 36px; border-radius: 10px; }
 /* A card's name is narrower than an agent's: three round one agent sit side by side without touching. */
 .node-card .node-label { max-width: 136px; }
+
+/* A crowded map: agents' names are shorter, and what each is doing is said only when it asks you (the rest is a point away). */
+.network-canvas[data-crowded] .node-agent .node-label { max-width: 116px; }
+.network-canvas[data-crowded] .node-agent .node-label em:not(.tone-amber) { display: none; }
+.network-canvas[data-crowded] .node-card:not(.tone-amber, .picked, :hover, :focus-visible) .card-label { display: none; }
+/* Home's map with more agents than its strip holds: their pictures alone (amber when one asks you), named when one is
+   pointed at. */
+.network-canvas.compact[data-crowded] .node-agent:not(.picked, :hover, :focus-visible) .node-label { display: none; }

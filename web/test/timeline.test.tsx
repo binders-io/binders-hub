@@ -5,6 +5,7 @@ import { hubState, mount, settle, standInHub } from './harness'
 import type { Card, ChangeSet, PullRequest } from '../src/data/model'
 import { UIContext } from '../src/ui'
 import { Timeline } from '../src/screens/Timeline'
+import { timelineOf } from '../../shared/timeline.ts'
 
 // The timeline: each card on its way to production as a row, in the lane of where it is, with what's next in words.
 
@@ -40,6 +41,18 @@ describe('The timeline', () => {
     expect(screen.getByText('running the tests')).toBeTruthy()
     expect(document.querySelector('.tl-chip-you')!.textContent).toContain('1 waiting on you')
     expect(document.querySelector('.tl-row .tl-seg.tl-approval.open')).toBeTruthy()
+  })
+
+  it('keeps a card being built where it was when its agent took it, however lately it moved', () => {
+    const taken = (id: string, claimed: number, stepped: number) => card(id, { stage: 'working', agentId: 'a1', updatedAt: iso(stepped), activity: [{ at: iso(claimed), by: 'a1', kind: 'claimed', text: 'took it' }, { at: iso(stepped), by: 'a1', kind: 'step', tool: 'Bash', text: 'npm test' }] })
+    const { lanes } = timelineOf(hubState({ cards: [taken('first', 60, 1), taken('later', 30, 20)] }) as never, Date.now())
+    expect(lanes.find((l) => l.id === 'working')!.rows.map((r) => r.card.id)).toEqual(['later', 'first'])
+  })
+
+  it('puts a card whose checks passed without saying when, in a change set waiting for approval, as waiting on you', () => {
+    const untimed: PullRequest = { ...pull, id: 'acme/web#9', number: 9, cardId: 'quiet', checks: [{ name: 'test', state: 'passed' }] }
+    const { lanes } = timelineOf(hubState({ cards: [card('quiet', { agentId: 'a1' })], pulls: [untimed], changeSets: [{ ...set, prIds: [untimed.id], reviewAt: undefined }] }) as never, Date.now())
+    expect(lanes.map((l) => [l.id, l.rows.map((r) => [r.card.id, r.next])])).toEqual([['you', [['quiet', 'approve its change set']]]])
   })
 
   it('opens a card’s way to production with j and k, and closes it with Esc', async () => {

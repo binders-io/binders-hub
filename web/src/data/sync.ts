@@ -31,6 +31,32 @@ export const keptTexts = 20
 /** How many old cards keep their detail in the copy kept for next time: the ones opened last. */
 export const keptCards = 20
 
+/**
+ * The version of the hub's state the browser's copy holds, without reading the copy: it's written with the version first
+ * (rememberCache). Just a guess for asking early; a copy that turns out not to be usable starts from nothing.
+ */
+export function cachedVersion() {
+  try {
+    return Number(/^\{"version":(\d+),/.exec(window.localStorage.getItem(keys.cache)?.slice(0, 40) ?? '')?.[1] ?? 0)
+  } catch {
+    return 0
+  }
+}
+
+const stateUrl = (have: number, replay: boolean) => `/api/state?light=1&have=${have}${replay ? '&replay=1' : ''}`
+let early: { have: number; answer: Promise<Response> } | undefined
+
+/**
+ * Asks for the hub's state as the page starts, while who you are is asked for (main.tsx), so the first look at the
+ * Binder doesn't wait on that answer and then this one. The connection's first start takes it, if it would have asked
+ * from the same version; one nobody takes (signed out, a copy that wasn't usable) is left.
+ */
+export function askStateEarly(have = cachedVersion()) {
+  const answer = fetch(stateUrl(have, false), { headers: { accept: 'application/json', ...spaceHeaders } })
+  answer.catch(() => undefined)
+  early = { have, answer }
+}
+
 function read<T>(key: string): T | undefined {
   try {
     const raw = window.localStorage.getItem(key)
@@ -337,8 +363,11 @@ export class HubConnection {
     if (this.stopped) return
     this.onStatus('connecting')
     try {
-      // Without diffs' lines, which a screen asks for when they're opened (see Diffs).
-      const response = await fetch(`/api/state?light=1&have=${this.version()}${this.following ? '&replay=1' : ''}`, { headers: { accept: 'application/json', ...spaceHeaders } })
+      // Without diffs' lines, which a screen asks for when they're opened (see Diffs). The page may have asked already.
+      const ahead = early
+      early = undefined
+      const response = ahead && !this.following && ahead.have === this.version() ? await ahead.answer
+        : await fetch(stateUrl(this.version(), this.following), { headers: { accept: 'application/json', ...spaceHeaders } })
       if (response.status === 401) {
         this.onStatus('signed-out')
         return

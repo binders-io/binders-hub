@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { startCompletion } from '@codemirror/autocomplete'
 import { Bold, Code, Eye, EyeOff, Heading1, Heading2, Italic, Link, List, ListChecks, ListOrdered, Minus, Network, Quote, SquareCode, Strikethrough, Table, Link2 } from 'lucide-react'
 import { insertBlock, insertLink, mermaidTemplate, setLinePrefix, tableTemplate, toggleWrap } from './commands'
@@ -79,9 +80,9 @@ export function Toolbar({ editor, raw, onRaw, onDone }: { editor: RefObject<Edit
   useLayoutEffect(() => {
     const row = bar.current
     if (!row || onDone || typeof ResizeObserver === 'undefined') return
-    const measure = () => setFit(groupsThatFit(row.clientWidth, (markdown.current?.offsetWidth ?? 0) + 8))
-    measure()
-    const watch = new ResizeObserver(measure)
+    // Measured when the browser has laid the page out and says how wide the row is, before it's painted: measuring as
+    // it's drawn had the browser lay out the whole page there and then, half-built, then again for the frame.
+    const watch = new ResizeObserver(() => flushSync(() => setFit(groupsThatFit(row.clientWidth, (markdown.current?.offsetWidth ?? 0) + 8))))
     watch.observe(row)
     return () => watch.disconnect()
   }, [onDone])

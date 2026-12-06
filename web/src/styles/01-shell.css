@@ -72,5 +72,4 @@
 .live-pill.connecting i { background: var(--amber); }
 .live-pill.offline { background: var(--fill-2); color: var(--faint); }
 .live-pill.offline i { background: var(--faint); animation: none; }
-@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.45); } 50% { box-shadow: 0 0 0 5px rgba(74, 222, 128, 0); } }
 

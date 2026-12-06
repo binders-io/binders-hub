@@ -13,6 +13,7 @@ import type { JiraSaver } from './savers/jira.ts'
 import type { Teller } from './tell.ts'
 import type { Webhooks } from './webhooks.ts'
 import type { Inbox } from './listen/inbox.ts'
+import type { Askers } from './listen/askers.ts'
 import type { FeedReader } from './listen/reader.ts'
 import type { FirstAnswers } from './brain/first.ts'
 import type { EndpointAgents } from './agent/endpoint.ts'
@@ -84,6 +85,8 @@ export interface Space {
   /** What its listeners hear, and what becomes of it; and the feeds it reads to hear without being reached. */
   inbox?: Inbox
   feeds?: FeedReader
+  /** The sources it hears by asking: lines kept open, and mailboxes and numbers read when they're due. */
+  askers?: Askers
   /** What its Brain makes of the cards waiting on a person: drafts of answers, and cards that wait for the same thing. */
   first?: FirstAnswers
   /** Its agents' cloud runs: a machine started for each job, ended with it (hub/src/cloud). */

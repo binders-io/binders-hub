@@ -181,21 +181,21 @@ function RowView({ row, now, at, span, picked, onPick }: { row: Row; now: number
         </span>
       </div>
       <div className="tl-track">
-        {rail.map((s, i) => <SegmentView key={i} segment={s} at={at} roomy={s.to - s.from >= span * 0.07} />)}
+        {rail.map((s, i) => <SegmentView key={i} segment={s} at={at} roomy={s.to - s.from >= span * 0.07} marked={row.markers.some((m) => Math.abs(m.at - s.from) <= span * 0.01)} />)}
         {row.markers.map((m, i) => <MarkerView key={`m${i}`} marker={m} at={at} />)}
-        {/* Only the steps under a bar: one before the first shown would float on its own. */}
-        <span className="tl-steps" aria-hidden="true">{row.steps.filter((step) => rail.some((s) => step >= s.from && step <= s.to)).map((step, i) => <i key={i} style={{ left: at(step) }} />)}</span>
-        {row.next && <span className={`tl-next tl-next-${row.lane}`} style={{ left: at(last) }}>{row.next}</span>}
+        {/* What comes next, in the room between now and the edge: cut short there, whole on hover. */}
+        {row.next && <span className={`tl-next tl-next-${row.lane}`} style={{ left: at(last), maxWidth: `calc(100% - ${at(last)} - 12px)` }} title={row.next}>{row.next}</span>}
       </div>
     </div>
   )
 }
 
-function SegmentView({ segment: s, at, roomy }: { segment: Segment; at: (ms: number) => string; roomy: boolean }) {
+/** A stretch of the rail. One that starts at a marker has its words start after it, so the marker doesn't sit on them. */
+function SegmentView({ segment: s, at, roomy, marked }: { segment: Segment; at: (ms: number) => string; roomy: boolean; marked: boolean }) {
   const left = at(s.from)
   const style: CSSProperties = { left, width: `calc(${at(s.to)} - ${left})` }
   const words = `${phaseWords[s.phase]}: ${s.label}${s.detail ? ` (${s.detail})` : ''}, ${clock(s.from)} to ${clock(s.to)}`
-  return <span className={`tl-seg tl-${s.phase}${s.open ? ' open' : ''}${s.forecast ? ' forecast' : ''}`} style={style} title={words}>{roomy && <span>{s.label}</span>}</span>
+  return <span className={`tl-seg tl-${s.phase}${s.open ? ' open' : ''}${s.forecast ? ' forecast' : ''}${marked ? ' marked' : ''}`} style={style} title={words}>{roomy && <span>{s.label}</span>}</span>
 }
 
 function MarkerView({ marker: m, at }: { marker: Marker; at: (ms: number) => string }) {

@@ -491,6 +491,32 @@ Claude Code refused a run is listed on the card; a card that needed it, or whose
 
 A binder can mirror its cards into one Jira Cloud project: **Settings → Jira** names the address, a service account and token, the project and issue type, and the status each stage stands for. Saving brings in the cards still going; ones already done stay out. A card becomes an issue with its brief and done-when as the description, and its stage becomes the issue's status where the project's workflow allows it. A Jira webhook (the address Settings shows) brings back what people do there: a status they change moves the card by the board's own rules, so only an agent starts work, and a comment lands on the card. The hub keeps the words: a description edited in Jira isn't read back.
 
+## Listeners
+
+A binder can hear what's said outside it. **Settings → Listeners** (an owner's or admin's) adds one, and each thing it
+hears becomes a note in a folder, where the folder's rule takes over. A new listener watches: the hub says what it would
+file and files nothing until it's turned On.
+
+- **Slack.** The hub writes the manifest for a Slack app of your own, and **Create the Slack app** opens Slack with it.
+  Slack posts each message to the listener's address, signed with the app's signing secret; or, for a hub Slack can't
+  reach, the hub keeps a line open with an app-level token (Socket Mode). It hears everything said where the app has
+  been added, or only what mentions it.
+- **Microsoft Teams.** A team's owner makes an outgoing webhook (Manage team, Apps, Create an outgoing webhook) with the
+  listener's address, and pastes the security token Teams shows. Mention the webhook in a channel and Teams shows the
+  hub's answer under the message.
+- **Text messages.** A Twilio number's messaging webhook set to the listener's address brings in SMS, MMS and WhatsApp,
+  checked with the account's auth token; or the hub reads the number's texts from Twilio every few minutes.
+- **Email.** The hub reads a mailbox over IMAP (it leaves mail unread), or a mail service (Postmark, Mailgun, SendGrid)
+  forwards each mail to the listener's address with the secret the hub gives it.
+- **Anything else** posts to an address with a secret, shown once: a Power Automate flow, a Shortcut, a script. A feed
+  (RSS, Atom, JSON Feed) is read every 15 minutes unless you say otherwise, and GitHub issues come in by themselves.
+
+Keys are typed in once, kept sealed, and never shown again; **Check it** tries them and says what they reach. A reply
+in a thread joins the note its thread started, until someone works on that note. What someone outside the binder said
+waits for a person to let it through before a folder's rule acts on it, and nothing in its words can change that.
+The Brain's **Came in** lists what each listener heard and what became of it. More in
+[the design notes](docs/DESIGN.md#listeners-built).
+
 ## Connect an agent
 
 To have agents take cards, add a machine in **Agents** (see [the runner](#the-runner-agents-that-take-work-on-their-own)). To connect an agent you

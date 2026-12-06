@@ -13,3 +13,7 @@
   .card.asks .card-menu-button { box-shadow: none; }
   .card .card-menu-button:hover { color: var(--text); }
 }
+
+/* A long column draws only the cards in sight: the rest keep their place, and are laid out and painted as they're
+   scrolled to. A card under the pointer or with focus in it is drawn whole, so its shadow and focus ring aren't cut. */
+.column-cards > .card-drag:not(:hover, :focus-within) { content-visibility: auto; contain-intrinsic-size: auto 84px; }

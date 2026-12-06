@@ -27,8 +27,9 @@
 .sdlc li.done .sdlc-line, .sdlc li.now .sdlc-line { background: var(--progress); }
 .sdlc-dot { position: relative; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; margin-bottom: 6px; border-radius: 50%; background: var(--surface); border: 2px solid var(--line-strong); color: var(--faint); }
 .sdlc li.done .sdlc-dot { background: var(--progress); border-color: var(--progress); color: var(--bg); }
-.sdlc li.now .sdlc-dot { border-color: var(--progress); color: var(--text); box-shadow: 0 0 0 5px var(--fill-2); animation: now-ring 2s ease-in-out infinite; }
-@keyframes now-ring { 50% { box-shadow: 0 0 0 8px var(--fill-1); } }
+.sdlc li.now .sdlc-dot { border-color: var(--progress); color: var(--text); box-shadow: 0 0 0 5px var(--fill-2); }
+.sdlc li.now .sdlc-dot::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; pointer-events: none; opacity: 0; box-shadow: 0 0 0 8px var(--fill-1); animation: now-ring 2s ease-in-out infinite; }
+@keyframes now-ring { 50% { opacity: 1; } }
 .sdlc b { max-width: 100%; font: 600 var(--font-13)/var(--leading-13) var(--body); color: var(--muted); overflow-wrap: anywhere; }
 .sdlc li.done b, .sdlc li.now b { color: var(--text); }
 .sdlc em { max-width: 100%; font-style: normal; font-size: var(--font-12); line-height: var(--leading-12); color: var(--faint); overflow-wrap: anywhere; }
@@ -142,5 +143,5 @@
   .work-loading-shape { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sdlc li.now .sdlc-dot { animation: none; }
+  .sdlc li.now .sdlc-dot::after { animation: none; }
 }

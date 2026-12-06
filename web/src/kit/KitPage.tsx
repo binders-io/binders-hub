@@ -18,7 +18,7 @@ import { Status, type Tone } from './Status'
 /** A repo, invented, for the table: enough of them to need the filter and Show more. */
 interface Repo { name: string; visibility: 'Private' | 'Public'; brief: 'Written' | 'Being written' | 'None'; changed: string }
 
-const owners = ['acme', 'harbor', 'northwind', 'contoso']
+const owners = ['acme', 'wrenfield', 'northwind', 'contoso']
 const words = ['api', 'web', 'billing', 'emails', 'docs', 'search', 'mobile', 'infra', 'design', 'auth', 'reports', 'payments']
 const briefTone: Record<Repo['brief'], Tone> = { Written: 'ok', 'Being written': 'running', None: 'off' }
 
@@ -115,7 +115,7 @@ export function KitPage() {
               <Field label="Where its notes go"><select defaultValue="b"><option value="a">Inbox</option><option value="b">From outside</option></select></Field>
               <Field label="An address" hint="It has to start with https://."><input placeholder="https://hooks.slack.com/services/…" aria-invalid="true" /></Field>
               <Field label="What it says"><textarea defaultValue="A line to every channel when something waits on someone." /></Field>
-              <Field label="Can’t be changed"><input defaultValue="example/harbor" disabled /></Field>
+              <Field label="Can’t be changed"><input defaultValue="example/wrenfield" disabled /></Field>
               <label className="check"><input type="checkbox" defaultChecked /> Ask before merging</label>
               <div className="checks">
                 <label className="check"><input type="radio" name="kit-who" defaultChecked /> Anyone</label>
@@ -152,7 +152,7 @@ export function KitPage() {
           <Rows label="Listeners">
             <Row icon={<Mail size={16} />} title="Support mail" meta="An address to post to · From outside" status={<Status tone="ok">On</Status>} onPress={() => toast('Opens Support mail')} />
             <Row icon={<Inbox size={16} />} title="Team channel" meta="An address to post to · Inbox" status={<Status tone="waiting">Watching</Status>} trailing={<MenuButton label="More for Team channel" items={[{ label: 'New secret', onSelect: () => toast('New secret') }, { label: 'Remove', danger: true, confirm: 'Remove it? Press again', onSelect: () => toast('Removed') }]} />} onPress={() => toast('Opens Team channel')} />
-            <Row icon={<GitBranch size={16} />} title="Issues on example/harbor" meta="Opened on GitHub · Inbox" trailing={<label className="switch"><input type="checkbox" checked={hearing} onChange={(e) => setHearing(e.target.checked)} aria-label="Hearing issues" /><span /></label>} />
+            <Row icon={<GitBranch size={16} />} title="Issues on example/wrenfield" meta="Opened on GitHub · Inbox" trailing={<label className="switch"><input type="checkbox" checked={hearing} onChange={(e) => setHearing(e.target.checked)} aria-label="Hearing issues" /><span /></label>} />
             <Row icon={<KeyRound size={16} />} title="The one this page is about" meta="Current" current onPress={() => {}} />
             <Row icon={<Lock size={16} />} title="Someone else’s" meta="Only its owner can change it" disabled onPress={() => {}} />
           </Rows>

@@ -31,7 +31,7 @@ const sent = () => posted.flatMap((p) => p.changes.map((c) => c.change))
 describe('a functional test plan', () => {
   it('shows each test: what it proves, its steps, what to expect, and how it went', async () => {
     await mount(<DebriefView card={withPlan().cards[0]} />)
-    expect(screen.getByText('Tests 1 of 2 passed')).toBeTruthy()
+    expect(screen.getByText('1 passed, 1 to run')).toBeTruthy()
     const first = screen.getByText('Health answers 200').closest('li')!
     expect(within(first).getByText('Proves: GET /health answers 200')).toBeTruthy()
     expect(within(first).getByText('curl -i /health')).toBeTruthy()

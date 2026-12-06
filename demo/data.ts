@@ -5,12 +5,12 @@ import type { Schedule } from '../shared/schedule.ts'
 import type { Change } from '../shared/state.ts'
 import { environmentId, type Activity, type Agent, type Card, type ChangeSet, type Chat, type Environment, type FileDiff, type FolderRule, type Proposal, type PullRequest, type Run } from '../shared/work.ts'
 
-// Everything the demo hub shows, and all of it invented: Harbor, its people and its repos are the same made-up team the
-// Mac app's demo uses (Binders/App/DemoData.swift in binders-io/app). One piece of work runs through every screen:
+// Everything the demo hub shows, and all of it invented: Wrenfield, its repos, and its people, who are the Mac app's
+// demo's too (Binders/App/DemoData.swift in binders-io/app). One piece of work runs through every screen:
 // the note on annual plans, the cards it became, change set #11 on staging waiting to go to production, and change set
 // #12 in review with its Challenge. Dates are counted back from when it runs, so the pictures never look old.
 
-export const demoBinder = { space: 'harbor', id: 'harbor', name: 'Harbor', repo: 'example/harbor' }
+export const demoBinder = { space: 'wrenfield', id: 'wrenfield', name: 'Wrenfield', repo: 'example/wrenfield' }
 /** The first is who the screenshots are signed in as. */
 export const demoPeople = ['maya', 'priya', 'jonas']
 export const demoAgents = ['claude-web', 'claude-api', 'codex', 'cursor']
@@ -23,7 +23,7 @@ export const demoIds = { note: 'annual-plans', card: 'card-settings-switch', blo
  * shows its table, its filter and its paging as an organization's would.
  */
 export const demoRepos: { name: string; private: boolean; description: string; topics: string[]; team: string }[] = [
-  ['harbor', true, 'The team’s notes and cards', ['docs'], 'platform'],
+  ['wrenfield', true, 'The team’s notes and cards', ['docs'], 'platform'],
   ['web', false, 'The website and the customer app', ['frontend', 'react'], 'web'],
   ['api', true, 'The billing and accounts API', ['service', 'payments'], 'billing'],
   ['emails', true, 'Every email we send, and the worker that sends them', ['service', 'notifications'], 'billing'],
@@ -67,7 +67,7 @@ export const demoRepos: { name: string; private: boolean; description: string; t
   ['archive-2019', true, 'The old app, kept for reference', [], 'platform'],
 ].map(([name, isPrivate, description, topics, team]) => ({ name: `example/${name}`, private: isPrivate as boolean, description: description as string, topics: topics as string[], team: team as string }))
 
-/** The ones Harbor's agents work in: most of them, not the old or the far-off ones. */
+/** The ones Wrenfield's agents work in: most of them, not the old or the far-off ones. */
 const agentsWorkIn = demoRepos.map((r) => r.name).filter((name) => !/archive|blog|marketing|terraform|k8s|load-tests|warehouse|experiments|android|ios/.test(name))
 
 const web = 'example/web'
@@ -120,7 +120,7 @@ const termsProposed = termsText.replace(
 
 const webBrief = `## What it is
 
-Harbor's customer-facing web app: the marketing pages, pricing, sign-up and checkout, and Account. React and Vite, served
+Wrenfield's customer-facing web app: the marketing pages, pricing, sign-up and checkout, and Account. React and Vite, served
 as static files; everything it knows comes from example/api.
 
 ## Map
@@ -155,7 +155,7 @@ as static files; everything it knows comes from example/api.
 
 const apiBrief = `## What it is
 
-Harbor's billing and accounts API: Node and Postgres, the only thing that talks to the payment provider.
+Wrenfield's billing and accounts API: Node and Postgres, the only thing that talks to the payment provider.
 
 ## Map
 
@@ -203,9 +203,9 @@ The developer docs, built with the site generator in \`site/\`.
 - \`npm run check\` finds broken links.
 `
 
-const harborBrief = `## What it is
+const wrenfieldBrief = `## What it is
 
-Where Harbor's work is tracked: its cards are issues here, and its notes are saved here on their own branch. No code.
+Where Wrenfield's work is tracked: its cards are issues here, and its notes are saved here on their own branch. No code.
 
 ## Rules it keeps
 
@@ -484,8 +484,8 @@ export function demoChanges(now = Date.now()): Change[] {
     card('card-switch-api', 'Switch a monthly plan to annual, with a credit', 'review', 60, { quote: 'Anyone on a monthly plan can switch from account settings, with the unused days credited.', agentId: 'claude-api', prId: `${api}#322`, progress: 1, debrief: fromSet, challenge: onPull(`${api}#322`), brief: 'An endpoint that moves a monthly subscription to annual and credits the unused days.', doneWhen: 'Unused days are credited when switching.', activity: [act(4 * hours, 'claude-api', 'claimed', 'Claude Code · api took it'), step(3.6 * hours, 'claude-api', 'Read', 'src/routes/subscriptions.ts'), step(3.1 * hours, 'claude-api', 'Write', 'src/billing/prorate.ts', '13 lines'), step(2.4 * hours, 'claude-api', 'Bash', 'npm test -- billing', '42 passed ✓'), act(72, 'claude-api', 'ran', 'finished its run', { tokens: 412_800, cost: 3.18 }), act(70, 'claude-api', 'pr', 'opened api#322')] }),
     card('card-toggle', 'Monthly or annual toggle on the pricing page', 'review', 58, { quote: 'A monthly or annual toggle on the pricing page, with monthly as the default.', agentId: 'claude-web', prId: `${web}#214`, progress: 1, debrief: fromSet, challenge: onPull(`${web}#214`), brief: 'A toggle on the pricing page, monthly by default, that changes the prices and what Start buys.', doneWhen: 'Visitors can choose annual on the pricing page and check out on it.', activity: [act(3 * hours, 'claude-web', 'claimed', 'Claude Code · web took it'), step(2.7 * hours, 'claude-web', 'Write', 'src/pricing/PlanToggle.tsx', '16 lines'), step(1.9 * hours, 'claude-web', 'Bash', 'npm run e2e -- pricing', '9 passed ✓'), act(63, 'claude-web', 'ran', 'finished its run', { tokens: 268_400, cost: 2.04 }), act(62, 'claude-web', 'pr', 'opened web#214')] }),
     card('card-reminder', 'Renewal reminder 30 days before an annual plan ends', 'review', 56, { quote: 'A reminder 30 days before an annual plan renews, sent once.', size: 'S', agentId: 'claude-api', prId: `${emails}#42`, progress: 1, debrief: fromSet, challenge: onPull(`${emails}#42`), brief: 'Email the billing contact 30 days before an annual plan renews.', doneWhen: 'The reminder goes out once, 30 days before renewal.', activity: [act(2.2 * hours, 'claude-api', 'claimed', 'Claude Code · api took it'), step(1.6 * hours, 'claude-api', 'Write', 'jobs/renewal-reminder.ts', '10 lines'), act(67, 'claude-api', 'ran', 'finished its run', { tokens: 121_900, cost: 0.92 }), act(66, 'claude-api', 'pr', 'opened emails#42')] }),
-    card('card-annual-api', 'Annual prices in the billing API', 'live', 6 * hours, { agentId: 'claude-api', prId: `${api}#318`, brief: 'Each plan has an annual price, ten times its monthly one.', doneWhen: 'Annual costs ten months of the monthly price.', activity: [act(6.5 * hours, 'claude-api', 'ran', 'finished its run', { tokens: 96_400, cost: 0.74 }), act(6 * hours, 'maya', 'moved', 'approved change set #11'), act(5 * hours, 'hub', 'merged', 'merged api#318'), act(40, 'hub', 'deployed', 'deployed v2.41.0 to staging')] }),
-    card('card-plan-table', 'Plan prices in one table', 'live', 2 * days, { size: 'S', agentId: 'claude-api', prId: `${api}#311`, brief: 'Move plan prices out of the code into one table.', doneWhen: 'Every price comes from the table.', activity: [act(2 * days, 'hub', 'deployed', 'deployed v2.40.2 to production')] }),
+    card('card-annual-api', 'Annual prices in the billing API', 'live', 6 * hours, { agentId: 'claude-api', prId: `${api}#318`, brief: 'Each plan has an annual price, ten times its monthly one.', doneWhen: 'Annual costs ten months of the monthly price.', activity: [act(6.5 * hours, 'claude-api', 'ran', 'finished its run', { tokens: 96_400, cost: 0.74 }), act(6 * hours, 'maya', 'moved', 'approved change set #11'), act(5 * hours, 'hub', 'merged', 'merged api#318'), act(40, 'hub', 'deployed', 'On Staging in v2.41.0')] }),
+    card('card-plan-table', 'Plan prices in one table', 'live', 2 * days, { size: 'S', agentId: 'claude-api', prId: `${api}#311`, brief: 'Move plan prices out of the code into one table.', doneWhen: 'Every price comes from the table.', activity: [act(2 * days, 'hub', 'deployed', 'On Production in v2.40.2')] }),
   ]
 
   const runs: Run[] = [
@@ -503,8 +503,8 @@ export function demoChanges(now = Date.now()): Change[] {
   // pull request merged yet and nothing deployed, so they have none.
   const [shaOf311, shaOf318] = [mergeShas[`${api}#311`], mergeShas[`${api}#318`]]
   const environments: Environment[] = [
-    { id: environmentId(api, 'Staging'), repo: api, order: 0, name: 'Staging', url: 'https://api.staging.harbor.example', version: 'v2.41.0', sha: shaOf318, pullIds: [`${api}#318`, `${api}#311`], changeSetIds: ['cs-11', 'cs-10'], state: 'healthy', deployedAt: ago(40), needsApproval: false, by: 'github' },
-    { id: environmentId(api, 'Production'), repo: api, order: 1, name: 'Production', url: 'https://api.harbor.example', version: 'v2.40.2', sha: shaOf311, pullIds: [`${api}#311`], changeSetIds: ['cs-10'], state: 'healthy', deployedAt: ago(2 * days), needsApproval: true, deploy: { repo: api, workflow: 'deploy.yml', ref: 'main' }, by: 'person' },
+    { id: environmentId(api, 'Staging'), repo: api, order: 0, name: 'Staging', url: 'https://api.staging.wrenfield.example', version: 'v2.41.0', sha: shaOf318, pullIds: [`${api}#318`, `${api}#311`], changeSetIds: ['cs-11', 'cs-10'], state: 'healthy', deployedAt: ago(40), needsApproval: false, by: 'github' },
+    { id: environmentId(api, 'Production'), repo: api, order: 1, name: 'Production', url: 'https://api.wrenfield.example', version: 'v2.40.2', sha: shaOf311, pullIds: [`${api}#311`], changeSetIds: ['cs-10'], state: 'healthy', deployedAt: ago(2 * days), needsApproval: true, deploy: { repo: api, workflow: 'deploy.yml', ref: 'main' }, by: 'person' },
   ]
 
   // What Distill proposed from the note that people took: each is a card on the board now.
@@ -547,15 +547,15 @@ export function demoChanges(now = Date.now()): Change[] {
     { type: 'folder.put', folder: { id: 'plans', binderId: demoBinder.id, name: 'Plans' } },
     { type: 'folder.put', folder: { id: 'repo-docs', binderId: demoBinder.id, name: docsFolderName } },
     { type: 'folder.put', folder: { id: 'docs-web', binderId: demoBinder.id, name: web, parentId: 'repo-docs' } },
-    { type: 'folder.put', folder: { id: 'docs-harbor', binderId: demoBinder.id, name: demoBinder.repo, parentId: 'repo-docs' } },
+    { type: 'folder.put', folder: { id: 'docs-wrenfield', binderId: demoBinder.id, name: demoBinder.repo, parentId: 'repo-docs' } },
     { type: 'folder.put', folder: { id: 'docs-api', binderId: demoBinder.id, name: api, parentId: 'repo-docs' } },
-    { type: 'note.put', note: { id: demoIds.note, title: 'Annual plans', binderId: demoBinder.id, folderId: 'plans', commit: '3e1f9a2', path: 'harbor/plans/annual-plans.md', editedAt: ago(4 * days), editors: ['maya', 'priya'], text: noteText } },
-    { type: 'note.put', note: { id: 'renewal-terms', title: 'Renewal terms', binderId: demoBinder.id, folderId: 'plans', commit: 'b41d7e0', path: 'harbor/plans/renewal-terms.md', editedAt: ago(11 * days), editedBy: 'priya', editors: ['priya', 'maya'], text: termsText } },
+    { type: 'note.put', note: { id: demoIds.note, title: 'Annual plans', binderId: demoBinder.id, folderId: 'plans', commit: '3e1f9a2', path: 'wrenfield/plans/annual-plans.md', editedAt: ago(4 * days), editors: ['maya', 'priya'], text: noteText } },
+    { type: 'note.put', note: { id: 'renewal-terms', title: 'Renewal terms', binderId: demoBinder.id, folderId: 'plans', commit: 'b41d7e0', path: 'wrenfield/plans/renewal-terms.md', editedAt: ago(11 * days), editedBy: 'priya', editors: ['priya', 'maya'], text: termsText } },
     { type: 'note.lock', id: 'renewal-terms', locked: { by: 'priya', at: ago(11 * days) } },
     { type: 'noteProposal.put', proposal: { id: 'np-grace', noteId: 'renewal-terms', binderId: demoBinder.id, by: 'claude-api', at: ago(5), why: 'The retry job runs three times over two days, so “14 days” is counted from the last retry in the code. The note should say which.', base: termsText, text: termsProposed, state: 'open', comments: [{ by: 'priya', at: ago(3), text: 'Good catch. Say it plainly and I’ll accept it.' }] } },
     { type: 'note.put', note: { id: 'brief-web', title: 'Brief', binderId: demoBinder.id, folderId: 'docs-web', commit: 'a7c2d10', editedAt: ago(2 * days), editedBy: 'claude-web', editors: ['claude-web', 'maya'], text: briefNoteText(webBrief) } },
     { type: 'note.put', note: { id: 'brief-api', title: 'Brief', binderId: demoBinder.id, folderId: 'docs-api', commit: '5b08e4f', editedAt: ago(5 * days), editedBy: 'claude-api', editors: ['claude-api'], text: briefNoteText(apiBrief) } },
-    { type: 'note.put', note: { id: 'brief-harbor', title: 'Brief', binderId: demoBinder.id, folderId: 'docs-harbor', commit: 'e40f2c8', editedAt: ago(8 * days), editedBy: 'codex', editors: ['codex'], text: briefNoteText(harborBrief) } },
+    { type: 'note.put', note: { id: 'brief-wrenfield', title: 'Brief', binderId: demoBinder.id, folderId: 'docs-wrenfield', commit: 'e40f2c8', editedAt: ago(8 * days), editedBy: 'codex', editors: ['codex'], text: briefNoteText(wrenfieldBrief) } },
     { type: 'note.put', note: { id: 'deploying', title: 'Deploying', binderId: demoBinder.id, folderId: 'repo-docs', commit: 'c93a71b', editedAt: ago(9 * days), editedBy: 'priya', editors: ['priya'], text: deploying } },
     { type: 'brief.put', brief: { id: web, repo: web, noteId: 'brief-web', sha: '8c41e07d2b9a', writtenAt: ago(2 * days), writtenBy: 'claude-web', lessons: [
       { at: ago(20 * hours), by: 'claude-web', text: 'npm run e2e fails locally unless API_URL points at a preview API; the default is production and it refuses.' },
@@ -566,7 +566,7 @@ export function demoChanges(now = Date.now()): Change[] {
       { at: ago(6 * hours), by: 'priya', text: 'Never change a sent invoice, even in a migration. Issue a credit note.' },
     ] } },
     { type: 'brief.put', brief: { id: emails, repo: emails, ask: { agentId: 'claude-api', askedBy: 'maya', at: ago(4), state: 'writing', doing: 'Reading how the worker schedules jobs' } } },
-    { type: 'brief.put', brief: { id: demoBinder.repo, repo: demoBinder.repo, noteId: 'brief-harbor', sha: '77b2e1f04a3d', writtenAt: ago(8 * days), writtenBy: 'codex' } },
+    { type: 'brief.put', brief: { id: demoBinder.repo, repo: demoBinder.repo, noteId: 'brief-wrenfield', sha: '77b2e1f04a3d', writtenAt: ago(8 * days), writtenBy: 'codex' } },
     // A few more of the organization's repos, as briefs stand after a few weeks: written, asked for, and one that failed.
     { type: 'brief.put', brief: { id: 'example/billing', repo: 'example/billing', text: billingBrief, sha: '4be0c93d71a2', writtenAt: ago(3 * days), writtenBy: 'claude-api' } },
     { type: 'brief.put', brief: { id: 'example/checkout', repo: 'example/checkout', text: checkoutBrief, sha: '9d2f61a08c3e', writtenAt: ago(12 * days), writtenBy: 'claude-web' } },

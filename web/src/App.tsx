@@ -253,7 +253,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [onKey])
 
-  useEffect(() => (signedOut ? undefined : prefetchScreens()), [signedOut])
+  // The other screens are fetched once the hub has answered (or couldn't), so they don't hold up the Binder's state on
+  // the way in: on a hub reached over HTTP/1.1, six at a time is all a browser asks a host for.
+  const [answered, setAnswered] = useState(false)
+  if (!answered && connection !== 'connecting') setAnswered(true)
+  useEffect(() => (signedOut || !answered ? undefined : prefetchScreens()), [signedOut, answered])
 
   if (signedOut) {
     return (

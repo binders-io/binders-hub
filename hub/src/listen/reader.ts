@@ -77,7 +77,6 @@ interface Cursor {
 const cursorKey = (listener: string) => `feed-cursor:${listener}`
 
 export class FeedReader {
-  private hub: Hub
   private inbox: Inbox
   private kv: KV
   private reach: Reach
@@ -86,7 +85,6 @@ export class FeedReader {
   private reading = false
 
   constructor(options: { hub: Hub; inbox: Inbox; kv: KV; reach?: Reach; now?: () => number; get?: typeof getText }) {
-    this.hub = options.hub
     this.inbox = options.inbox
     this.kv = options.kv
     this.reach = options.reach ?? {}
@@ -103,12 +101,9 @@ export class FeedReader {
     }
   }
 
-  /** Says on the listener why it can't be read, or that it can again: only when that changes, so the log isn't written each look. */
-  private async say(listener: Listener, failing?: string) {
-    const now = this.inbox.listener(listener.id)
-    if (!now || (now.failing ?? '') === (failing ?? '')) return
-    const { failing: _was, ...rest } = now
-    await this.hub.record({ kind: 'hub' }, { type: 'listener.put', listener: failing ? { ...rest, failing } : rest })
+  /** Says on the listener why it can't be read, or that it can again: the inbox writes it only when it changes. */
+  private say(listener: Listener, failing?: string) {
+    return this.inbox.say(listener.id, { failing })
   }
 
   /** Reads every feed that's due, one after another. A look already under way is left to finish. */

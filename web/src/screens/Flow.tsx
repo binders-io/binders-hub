@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { LayoutGroup, motion, AnimatePresence } from 'motion/react'
+import { Component, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { LayoutGroup, motion, AnimatePresence, rootProjectionNode } from 'motion/react'
 import { ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPullRequest, ListFilter, MessageCircleQuestion, OctagonAlert, Plug, Plus, Sparkles, X } from 'lucide-react'
 import { stages, type Agent, type Card, type Proposal, type Stage } from '../data/model'
 import { asksOf, cardNumber, mayTake, meantForNow, shownStage, workModeOf } from '../../../shared/work.ts'
@@ -33,7 +33,74 @@ const filterKey = 'binders-board-filter'
 const sameLogin = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 
 /** Everything on its way from a note to production, one column per stage, with what's happening beside it. */
+/**
+ * Coming to the board and leaving it, its cards don't measure themselves. Arriving, motion measured every card and
+ * activity row as it was drawn, one at a time (137 on a busy board, a tenth of a second on a slow laptop), for nothing:
+ * a card measures itself when it's about to move. Leaving, a card's shared layoutId has it measure itself as it goes,
+ * and the LayoutGroup has every other card do it too, one layout of the page each, 131 on a busy board and most of the
+ * work of opening a card from it. Layout animations wait for the next frame, when the board is drawn or has gone.
+ * (React runs the board's own effects after its cards' as it comes, and its cleanup before theirs as it goes.)
+ */
+function useQuietComingAndGoing() {
+  useLayoutEffect(() => {
+    const quiet = () => {
+      const root = rootProjectionNode.current
+      if (!root) return
+      root.blockUpdate()
+      requestAnimationFrame(() => root.unblockUpdate())
+    }
+    quiet()
+    return quiet
+  }, [])
+}
+
+/**
+ * A change to which cards the board shows, drawn at once. Otherwise every card on the board measures itself before and
+ * after, to glide to where it lands: on a busy board a quarter of a second each time a filter is pressed, for cards that
+ * mostly come and go. A card moving column, or an agent's card coming in, still glides.
+ *
+ * The board follows the filters a moment behind (see Flow), so the gliding stays off until it has caught up: `quietly`
+ * makes the change, `QuietCommit` keeps it off for the commit that draws the board as chosen (motion lifts it after any
+ * commit, and the chip's own comes first), and `caughtUp` is called once that's drawn.
+ */
+function useQuietly() {
+  const waiting = useRef<number>(undefined)
+  const lift = useCallback(() => {
+    if (waiting.current === undefined) return
+    window.clearTimeout(waiting.current)
+    waiting.current = undefined
+    const root = rootProjectionNode.current
+    if (root) requestAnimationFrame(() => root.unblockUpdate())
+  }, [])
+  const quietly = useCallback((change: () => void) => {
+    const root = rootProjectionNode.current
+    if (root && waiting.current === undefined) {
+      root.blockUpdate()
+      // A choice that was already made draws nothing, so nothing would say the board has caught up.
+      waiting.current = window.setTimeout(lift, 1000)
+    }
+    change()
+  }, [lift])
+  const pending = useCallback(() => waiting.current !== undefined, [])
+  return { quietly, caughtUp: lift, pending }
+}
+
+/**
+ * Drawn just before the columns, so React asks it before them, in the same commit: when that commit changes what the
+ * board shows, it turns motion's gliding off again for it.
+ */
+class QuietCommit extends Component<{ view: string; pending: () => boolean }> {
+  getSnapshotBeforeUpdate(before: Readonly<{ view: string }>) {
+    if (before.view !== this.props.view && this.props.pending()) rootProjectionNode.current?.blockUpdate()
+    return null
+  }
+  componentDidUpdate() {}
+  render() { return null }
+}
+
 export function Flow() {
+  useQuietComingAndGoing()
+  const { quietly, caughtUp, pending } = useQuietly()
   const allCards = useHub((state) => state.cards)
   const allProposals = useHub((state) => state.proposals)
   const agents = useHub((state) => state.agents)
@@ -53,7 +120,7 @@ export function Flow() {
     try { return window.localStorage.getItem('binders-show-distilled') !== '0' } catch { return true }
   })
   const chooseDistilled = (next: boolean) => {
-    setShowDistilled(next)
+    quietly(() => setShowDistilled(next))
     try { window.localStorage.setItem('binders-show-distilled', next ? '1' : '0') } catch { /* only a convenience */ }
   }
   // Dragging a card to another column moves it there; agents take cards themselves, so "working" isn't a drop. Which
@@ -65,11 +132,18 @@ export function Flow() {
     try { return window.localStorage.getItem(filterKey) ?? '' } catch { return '' }
   })
   const choose = (next: string) => {
-    setPick(next)
+    quietly(() => setPick(next))
     try { if (next) window.localStorage.setItem(filterKey, next); else window.localStorage.removeItem(filterKey) } catch { /* only a convenience */ }
   }
   const [olderShown, setOlderShown] = useState(false)
-  const toggleOlder = useCallback(() => setOlderShown((now) => !now), [])
+  const toggleOlder = useCallback(() => quietly(() => setOlderShown((now) => !now)), [quietly])
+  // The board follows the filters a moment behind them: a press draws the chip pressed at once, and the board after it,
+  // which on a busy binder takes a few frames and would otherwise hold the press up until it's done.
+  const boardPick = useDeferredValue(pick)
+  const boardDistilled = useDeferredValue(showDistilled)
+  const boardOlder = useDeferredValue(olderShown)
+  const behind = boardPick !== pick || boardDistilled !== showDistilled || boardOlder !== olderShown
+  useLayoutEffect(() => { if (!behind) caughtUp() })
   const cards = useMemo(() => allCards.filter((c) => binder === 'all' || c.binderId === binder), [allCards, binder])
   // A card's parts are in it, not in the columns: by the card they're part of (one that's gone leaves them on their own).
   const partsOf = useMemo(() => {
@@ -81,22 +155,25 @@ export function Flow() {
   const mineAgents = useMemo(() => new Set(agents.filter((a) => sameLogin(a.owner, me)).map((a) => a.id)), [agents, me])
   const filterAgents = useMemo(() => agents.filter((a) => cards.some((c) => c.agentId === a.id || c.meantFor === a.id)), [agents, cards])
   // A choice that has nothing behind it any more (an agent whose cards are all gone) isn't applied.
-  const active = pick === 'mine' ? (me ? 'mine' : '') : filterAgents.some((a) => `agent:${a.id}` === pick) ? pick : ''
-  const agentOf = active.startsWith('agent:') ? active.slice(6) : undefined
+  const applied = (choice: string) => choice === 'mine' ? (me ? 'mine' : '') : filterAgents.some((a) => `agent:${a.id}` === choice) ? choice : ''
+  // What the chips show as chosen, and what the board is narrowed to (the same, once it has caught up).
+  const active = applied(pick)
+  const narrowed = applied(boardPick)
+  const agentOf = narrowed.startsWith('agent:') ? narrowed.slice(6) : undefined
   // Mine: cards I made, and what an agent I own holds or is meant for; a card with parts when one of them is. A proposal is mine when I or an agent of mine made it, or it's meant for one.
   const shownCards = useMemo(() => {
-    const fits = (c: Card) => !active || (agentOf ? c.agentId === agentOf || c.meantFor === agentOf : sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))
+    const fits = (c: Card) => !narrowed || (agentOf ? c.agentId === agentOf || c.meantFor === agentOf : sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))
     const parted = new Set([...partsOf.values()].flat().map((c) => c.id))
     return cards.filter((c) => !parted.has(c.id) && (fits(c) || (partsOf.get(c.id) ?? []).some(fits)))
-  }, [cards, partsOf, active, agentOf, me, mineAgents])
-  const proposals = useMemo(() => allProposals.filter((p) => p.state === 'new' && (binder === 'all' || p.binderId === binder) && (!active || (agentOf ? p.by === agentOf || p.meantFor === agentOf : sameLogin(p.by, me) || mineAgents.has(p.by) || mineAgents.has(p.meantFor ?? '')))), [allProposals, binder, active, agentOf, me, mineAgents])
+  }, [cards, partsOf, narrowed, agentOf, me, mineAgents])
+  const proposals = useMemo(() => allProposals.filter((p) => p.state === 'new' && (binder === 'all' || p.binderId === binder) && (!narrowed || (agentOf ? p.by === agentOf || p.meantFor === agentOf : sameLogin(p.by, me) || mineAgents.has(p.by) || mineAgents.has(p.meantFor ?? '')))), [allProposals, binder, narrowed, agentOf, me, mineAgents])
   // A note that's one card shows what was proposed from it as one item, the parts of that card.
   const notes = useHub((state) => state.notes)
   const noteWork = useHub((state) => state.noteWork)
   const folderRules = useHub((state) => state.folderRules)
   const folders = useHub((state) => state.folders)
   const proposalItems = useMemo((): ProposalItem[] => {
-    if (!showDistilled) return noItems
+    if (!boardDistilled) return noItems
     const ways = { noteWork, folderRules, folders }
     const byNote = new Map<string, Proposal[]>()
     for (const p of proposals) byNote.set(p.noteId, [...(byNote.get(p.noteId) ?? []), p])
@@ -107,24 +184,26 @@ export function Flow() {
       else items.push(...list.map((proposal): ProposalItem => ({ kind: 'one', proposal })))
     }
     return items
-  }, [proposals, showDistilled, notes, noteWork, folderRules, folders])
-  const shownProposals = showDistilled ? proposals : noProposals
+  }, [proposals, boardDistilled, notes, noteWork, folderRules, folders])
+  const shownProposals = boardDistilled ? proposals : noProposals
   const columns = useMemo(() => {
     const cutoff = doneCutoff()
     return stages.map((stage) => {
-      const all = shownCards.filter((c) => shownStage(c, partsOf.get(c.id) ?? []) === stage.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      // Newest first; but a card being built keeps its place from when its agent took it, so the column doesn't reshuffle with every step an agent takes.
+      const order = stage.id === 'working' ? takenAt : (c: Card) => c.updatedAt
+      const all = shownCards.filter((c) => shownStage(c, partsOf.get(c.id) ?? []) === stage.id).sort((a, b) => order(b).localeCompare(order(a)))
       if (stage.id !== 'live') return { stage, cards: all, older: 0 }
       // A time that can't be read counts as recent: better one too many than one lost.
       const recent = all.filter((c) => !(Date.parse(c.updatedAt) < cutoff))
-      return { stage, cards: olderShown ? all : recent, older: all.length - recent.length }
+      return { stage, cards: boardOlder ? all : recent, older: all.length - recent.length }
     })
-  }, [shownCards, partsOf, olderShown])
+  }, [shownCards, partsOf, boardOlder])
   // What waits on you, as Home lists it: one slim line over the board, and the list itself a press away.
   const attention = forAttention(useWaiting(binder))
   const board = useRef<HTMLDivElement>(null)
   const stageCounts = useMemo(() => columns.map(({ stage, cards: here }) => here.length + (stage.id === 'proposed' ? proposalItems.length : 0)), [columns, proposalItems])
   const filtering = cards.length > 0 && (!!me || filterAgents.length > 0)
-  const activeName = active === 'mine' ? 'Mine' : agentOf ? filterAgents.find((a) => a.id === agentOf)?.name ?? 'Everyone' : 'Everyone'
+  const activeName = active === 'mine' ? 'Mine' : filterAgents.find((a) => `agent:${a.id}` === active)?.name ?? 'Everyone'
 
   // Over the board, the activity panel closes on Escape, as anything else laid over it does.
   useEffect(() => {
@@ -185,8 +264,9 @@ export function Flow() {
 
         <LayoutGroup>
           <div className="columns" ref={board}>
+            <QuietCommit view={`${narrowed}|${boardDistilled}|${boardOlder}`} pending={pending} />
             {columns.map(({ stage, cards: here, older }) => (
-              <Column key={stage.id} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={olderShown} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
+              <Column key={stage.id} view={`${narrowed}|${boardDistilled}`} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={boardOlder} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
             ))}
           </div>
         </LayoutGroup>
@@ -296,6 +376,12 @@ interface ColumnProps {
   stage: (typeof stages)[number]
   cards: Card[]
   proposals: ProposalItem[]
+  /**
+   * Which of them the board shows (its filter, and whether what's proposed is), so a change to it draws the proposals
+   * at once: narrowed to one agent they're cards of their own, and together, grouped by note, and each that went would
+   * take its time going, then send every card under it gliding up.
+   */
+  view: string
   /** How many proposals are set aside, for saying why an empty column is empty. */
   hidden: number
   /** Done only: how many finished before the last month. */
@@ -310,11 +396,23 @@ interface ColumnProps {
   setDropOn: Dispatch<SetStateAction<Stage | undefined>>
 }
 
-/** One stage: drawn again when its cards change or a drag comes over it, not for what happens in the others. */
-const Column = memo(function Column({ stage, cards, proposals, hidden, older, olderShown, toggleOlder, agents, loaded, drop, dragging, setDropOn }: ColumnProps) {
+/**
+ * One stage: drawn again when its cards change or a drag comes over it, not for what happens in the others. Its lists
+ * are filtered afresh on every change to the board, so they're compared card by card.
+ */
+const Column = memo(function Column({ stage, cards, proposals, view, hidden, older, olderShown, toggleOlder, agents, loaded, drop, dragging, setDropOn }: ColumnProps) {
   const store = useActions()
   const may = useMayChangeBinder()
   const count = cards.length + proposals.length
+  // The newest cards first, a page at a time: a column of hundreds is drawn as it's scrolled, so a busy binder's board
+  // opens and moves as quickly as a new one's.
+  const [shown, setShown] = useState(cardsPerPage)
+  const drawn = cards.length > shown ? cards.slice(0, shown) : cards
+  const more = useCallback(() => setShown((n) => n + cardsPerPage), [])
+  // The cards it has when the board opens are drawn where they are; only a card that comes in while it's watched
+  // grows in. Every card growing in at once kept a busy board changing for half a second after it was drawn.
+  const [known, setKnown] = useState<ReadonlySet<string>>()
+  if (!known && loaded) setKnown(new Set(cards.map((c) => c.id)))
   // Only a card an agent holds, blocked, can go back to working.
   const pausedHere = (id: string) => store.current().cards.some((c) => c.id === id && c.stage === 'blocked' && !!c.agentId)
   // A drop can't ask first like the buttons do, so one that takes a card from its agent says so after.
@@ -340,7 +438,7 @@ const Column = memo(function Column({ stage, cards, proposals, hidden, older, ol
       <p className="sr-only" id={hint}>{stage.hint}</p>
       <div className="column-cards">
         {stage.id === 'proposed' && (
-          <AnimatePresence initial={false}>
+          <AnimatePresence initial={false} key={view}>
             {proposals.map((item) => {
               if (item.kind === 'note') return <ProposalGroup key={`note-${item.noteId}`} noteId={item.noteId} proposals={item.proposals} />
               const p = item.proposal
@@ -348,9 +446,9 @@ const Column = memo(function Column({ stage, cards, proposals, hidden, older, ol
             })}
           </AnimatePresence>
         )}
-        {cards.map((card) => (
+        {drawn.map((card) => (
           <div key={card.id} className="card-drag" draggable={may} onDragStart={(e) => { e.dataTransfer.setData('text/binders-card', card.id); e.dataTransfer.effectAllowed = 'move'; dragging.current = card.id }} onDragEnd={() => { dragging.current = undefined; setDropOn(undefined) }}>
-            <CardView card={card} stage={stage.id} />
+            <CardView card={card} stage={stage.id} appear={!!known && !known.has(card.id)} />
           </div>
         ))}
         {count === 0 && (!loaded
@@ -362,6 +460,7 @@ const Column = memo(function Column({ stage, cards, proposals, hidden, older, ol
             </div>
           )
           : <div className="column-empty">{hidden ? `${hidden} proposed hidden` : 'Nothing here'}</div>)}
+        {cards.length > shown && <MoreCards left={cards.length - shown} onMore={more} />}
         {older > 0 && (
           <div className="column-more">
             <button type="button" className="text-button" onClick={toggleOlder}>{olderShown ? 'Hide older' : 'Show older'}</button>
@@ -371,7 +470,34 @@ const Column = memo(function Column({ stage, cards, proposals, hidden, older, ol
       </div>
     </section>
   )
-})
+}, (before, after) => (Object.keys(after) as (keyof ColumnProps)[]).every((key) => (key === 'cards' || key === 'proposals' || key === 'agents' ? sameList(before[key] as unknown[], after[key] as unknown[]) : before[key] === after[key])))
+
+/** When its agent took a card: the last time it was claimed, or when it was made. */
+const takenAt = (card: Card) => card.activity.findLast((a) => a.kind === 'claimed')?.at ?? card.createdAt
+
+/**
+ * How many of a column's cards are drawn at first, and how many more each time it's scrolled near its end: a column
+ * shows about six, so sixteen reach past its bottom, and the next page is drawn before it's scrolled into sight.
+ */
+const cardsPerPage = 16
+
+/** The end of what a column has drawn: the next page comes as it's scrolled into sight, or when it's pressed. */
+function MoreCards({ left, onMore }: { left: number; onMore: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const element = ref.current
+    if (!element || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) onMore() }, { root: element.closest('.column-cards'), rootMargin: '0px 0px 600px 0px' })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [onMore, left])
+  return (
+    <div className="column-more">
+      <button ref={ref} type="button" className="text-button" onClick={onMore}>Show more</button>
+      <span className="faint num">{left} more</span>
+    </div>
+  )
+}
 
 const sizeNames: Record<Proposal['size'], string> = { S: 'Small', M: 'Medium', L: 'Large' }
 
@@ -404,7 +530,7 @@ function ProposalCard({ proposal: p, agent }: { proposal: Proposal; agent?: Agen
     if (made) openItem(made.id)
   }
   return (
-    <motion.div layout className="card proposal" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }} transition={spring}>
+    <motion.div layout layoutDependency={p.state} className="card proposal" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }} transition={spring}>
       <div className="card-top">
         <span className="card-facts">
           <span className="proposal-from"><Sparkles size={12} aria-hidden="true" />From a note</span>
@@ -462,7 +588,7 @@ function ProposalGroup({ noteId, proposals }: { noteId: string; proposals: Propo
     toast('Dismissed.', { action: { label: 'Undo', run: () => { for (const p of proposals) store.restoreProposal(p.id) } } })
   }
   return (
-    <motion.div layout className="card proposal proposal-group" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }} transition={spring}>
+    <motion.div layout layoutDependency={proposals.length} className="card proposal proposal-group" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.15 } }} transition={spring}>
       <div className="card-top">
         <span className="card-facts">
           <span className="proposal-from"><Sparkles size={12} aria-hidden="true" />From a note</span>
@@ -532,8 +658,8 @@ const Feed = memo(function Feed({ cards, agents, close }: { cards: Card[]; agent
       </header>
       <ol>
         <AnimatePresence initial={false}>
-          {feed.map((event) => (
-            <motion.li key={`${event.card.id}-${event.at}-${event.text}`} layout initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={spring} className={`feed-row ${event.kind === 'question' ? 'ship' : ''}`}>
+          {feed.map((event, index) => (
+            <motion.li key={`${event.card.id}-${event.at}-${event.text}`} layout layoutDependency={index} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={spring} className={`feed-row ${event.kind === 'question' ? 'ship' : ''}`}>
               <Who id={event.by} size={22} />
               <p>
                 <b>{nameFor({ agents }, event.by)}</b> {clip(afterName(nameFor({ agents }, event.by), event.text), 120)}
@@ -567,7 +693,7 @@ function cardFacts(state: State, card: Card) {
  * A card on the board: one quiet line of facts, its title, a line for what's happening when something is, and a foot
  * with who has it and its pull request. What it waits for is in its colour and its line, so it shows across the room.
  */
-const CardView = memo(function CardView({ card, stage }: { card: Card; stage: Stage }) {
+const CardView = memo(function CardView({ card, stage, appear }: { card: Card; stage: Stage; appear: boolean }) {
   const store = useActions()
   const { openItem, splitCard } = useUI()
   const may = useMayChangeBinder()
@@ -583,7 +709,9 @@ const CardView = memo(function CardView({ card, stage }: { card: Card; stage: St
 
   return (
     // The whole card opens it for a pointer, and its title's button for a keyboard or a screen reader: a button can't hold the card's others.
-    <motion.article layout layoutId={card.id} className={`card ${stage}${asks ? ' asks' : ''}${card.stopped || stoppedBlock(card) ? ' stopped' : ''}`} onClick={() => openItem(card.id)} onContextMenu={(e) => openMenu(e, cardMenuItems(card, store, openItem, split, may))} transition={spring} initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }}>
+    // Measured for a layout animation only when it moves column or starts or stops asking: every card on the board is
+    // measured each time, so measuring as its agent's steps came in kept a busy board's main thread full.
+    <motion.article layout layoutId={card.id} layoutDependency={`${stage}|${asks ? 'asks' : ''}`} className={`card ${stage}${asks ? ' asks' : ''}${card.stopped || stoppedBlock(card) ? ' stopped' : ''}`} onClick={() => openItem(card.id)} onContextMenu={(e) => openMenu(e, cardMenuItems(card, store, openItem, split, may))} transition={spring} initial={appear ? { opacity: 0, scale: 0.96 } : false} animate={{ opacity: 1, scale: 1 }}>
       <div className="card-top">
         <span className="card-facts">
           <span className="mono" title={card.jira ? `Its Jira issue: ${card.jira.key}` : card.issue ? `Its issue: #${card.issue.number} in ${card.issue.repo}` : undefined}>{cardNumber(card) ?? binder?.name}</span>

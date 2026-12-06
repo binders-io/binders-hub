@@ -160,12 +160,18 @@ export function Progress({ value, stalled = false }: { value: number; stalled?: 
   // Stalled: the work stopped where it got to (a blocked card), in grey rather than the colour of work going on.
   return (
     <span className={`progress${stalled ? ' stalled' : ''}`} role="progressbar" aria-label={stalled ? 'Progress, stopped' : 'Progress'} aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
-      <i style={{ width: `${Math.round(value * 100)}%` }} />
+      {/* Scaled rather than sized, so it eases to a new value on the compositor and not by laying the page out each frame. */}
+      <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, value)).toFixed(3)})` }} />
     </span>
   )
 }
 
 /** How long ago an ISO time was, briefly. */
+const dayOf = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+/** Whether a time was today, by the clock where you are: not by UTC’s, which turns over at seven in the evening in New
+ * York. What “today” means on every screen. */
+export const isToday = (iso: string) => !Number.isNaN(Date.parse(iso)) && dayOf(new Date(iso)) === dayOf(new Date())
+
 export function ago(iso?: string) {
   if (!iso || Number.isNaN(Date.parse(iso))) return iso ?? ''
   const seconds = Math.round((Date.now() - Date.parse(iso)) / 1000)

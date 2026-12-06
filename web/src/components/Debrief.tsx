@@ -2,7 +2,7 @@ import { useEffect, useState, type MouseEvent } from 'react'
 import { ReasoningPicker, reasoningWords } from './Reasoning'
 import { Check, CircleDashed, ClipboardList, Copy, FlaskConical, Square, Volume2, X } from 'lucide-react'
 import { Github } from './Github'
-import { debriefable, debriefSpeech, outOfDate, setChangeSet, setOfCard, testPlanMarkdown, testTally, testTextMost, type Debrief, type Mark, type TestCase, type TestOutcome } from '../../../shared/changeSet.ts'
+import { debriefable, debriefSpeech, outOfDate, setChangeSet, setOfCard, testPlanMarkdown, testsWords, testTally, testTextMost, type Debrief, type Mark, type TestCase, type TestOutcome } from '../../../shared/changeSet.ts'
 import type { Card, ChangeSet } from '../data/model'
 import { nameFor, useActions, useClock, useHub, useStore } from '../data/store'
 import { ago, quietWords, unpicked } from './bits'
@@ -217,7 +217,7 @@ export function TestPlan({ id, plan, title }: { id: string; plan: TestCase[]; ti
     <div className="test-plan" id="test-plan">
       <h3>
         <FlaskConical size={12} /> Functional test plan
-        <span className={`test-tally${failed ? ' failed' : passed === total ? ' passed' : ''}`}>Tests {passed} of {total} passed{failed ? `, ${failed} failed` : ''}</span>
+        <span className={`test-tally${failed ? ' failed' : passed === total ? ' passed' : ''}`}>{testsWords({ total, passed, failed })}</span>
         <button type="button" className="text-button" onClick={copy}><Copy size={12} /> Copy as Markdown</button>
       </h3>
       <ol className="tests">

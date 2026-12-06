@@ -5,6 +5,7 @@ import { agent, card, hubState, mount, standInHub } from './harness'
 import { Toast } from '../src/components/Toast'
 import type { Proposal } from '../src/data/model'
 import { Flow } from '../src/screens/Flow'
+import { rootProjectionNode } from 'motion/react'
 import { UIContext } from '../src/ui'
 
 // The board narrowed to what’s mine or one agent’s, Done keeping to the last month, what a card says of why it
@@ -52,6 +53,40 @@ describe('narrowing the board', () => {
     expect(within(filters()).getByRole('button', { name: 'Mine' }).getAttribute('aria-pressed')).toBe('true')
     for (const title of ['Made by me', 'Held by my agent', 'Meant for my agent']) expect(screen.getByText(title)).toBeTruthy()
     for (const title of ['Held by their agent', 'Nobody’s']) expect(screen.queryByText(title)).toBeNull()
+  })
+
+  it('draws its cards where they are as it opens, without each measuring itself', async () => {
+    await board()
+    cleanup()
+    const block = vi.spyOn(rootProjectionNode.current!, 'blockUpdate')
+    await board()
+    // Motion measured every card and activity row as the board was drawn, one at a time, 137 on a busy board.
+    expect(block).toHaveBeenCalledTimes(1)
+    block.mockRestore()
+  })
+
+  it('keeps the cards from gliding through the commit that narrows the board, which comes after the chip’s own', async () => {
+    await board()
+    const root = rootProjectionNode.current
+    expect(root).toBeTruthy()
+    const block = vi.spyOn(root!, 'blockUpdate')
+    press('Their agent')
+    // Once as it's pressed, and again for the board catching up: motion lifts it after the chip's commit.
+    expect(block).toHaveBeenCalledTimes(2)
+    expect(within(filters()).getByRole('button', { name: 'Their agent' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText('Nobody’s')).toBeNull()
+    block.mockRestore()
+  })
+
+  it('draws the proposals at once as it narrows and widens, with none staying to fade out first', async () => {
+    await board()
+    press('Mine')
+    // Going, each would hold its place for an animation, then send everything under it gliding up.
+    expect(screen.queryByText('Theirs proposed')).toBeNull()
+    expect(screen.getByText('Mine proposed')).toBeTruthy()
+    press('Mine')
+    expect(screen.getByText('Theirs proposed')).toBeTruthy()
+    expect(screen.getAllByText('Mine proposed')).toHaveLength(1)
   })
 
   it('narrows proposals the same way, by who made them or who they’re for', async () => {

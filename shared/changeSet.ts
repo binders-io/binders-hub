@@ -203,6 +203,13 @@ export function testTally(plan: TestCase[] | undefined) {
   return { total: tests.length, passed: tests.filter((t) => t.result?.outcome === 'passed').length, failed: tests.filter((t) => t.result?.outcome === 'failed').length }
 }
 
+/** How a functional test plan stands, in words that say what's left: "2 passed, 4 to run", "1 failed, 2 passed", "all 6 passed". */
+export function testsWords({ total, passed, failed }: { total: number; passed: number; failed: number }) {
+  if (total && passed === total) return total === 1 ? 'passed' : `all ${total} passed`
+  const left = total - passed - failed
+  return [failed && `${failed} failed`, passed && `${passed} passed`, left && `${left} to run`].filter(Boolean).join(', ')
+}
+
 /** A plan as Markdown, to paste into an issue, a doc or a QA tool. */
 export function testPlanMarkdown(plan: TestCase[], title?: string) {
   const lines = [`## Functional test plan${title ? `: ${title}` : ''}`, '']

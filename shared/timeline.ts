@@ -1,5 +1,5 @@
 import type { HubState } from './state.ts'
-import { repoEnvironments, shownStage, type Card, type ChangeSet, type Environment, type PullRequest } from './work.ts'
+import { promotion, repoEnvironments, shownStage, type Card, type ChangeSet, type Environment, type PullRequest } from './work.ts'
 
 // The timeline: every card on its way to production, as rows of stages over time (web/src/screens/Timeline.tsx). Built
 // from what the hub keeps (cards' activity, pull requests' checks with their times, change sets' and environments'
@@ -31,8 +31,6 @@ export interface Row {
   lane: LaneId
   segments: Segment[]
   markers: Marker[]
-  /** When its agent (or its parts' agents) took steps: the thin line under the rail. */
-  steps: number[]
   pulls: PullRequest[]
   set?: ChangeSet
   /** Who has it: its agent's name, or its parts' agents'. */
@@ -194,16 +192,27 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
   const rows: Row[] = []
   const timeWent: Partial<Record<Phase, number>> = {}
   const cards = state.cards.filter((c) => !c.parent && (!options.binder || options.binder === 'all' || c.binderId === options.binder))
+  // A card's parts, its open pull requests and the change set a pull request is in, found once for all of them: looked
+  // for card by card, a binder of a few hundred cards took most of a frame each time anything changed.
+  const partsOf = new Map<string, Card[]>()
+  for (const c of state.cards) if (c.parent) partsOf.set(c.parent, [...(partsOf.get(c.parent) ?? []), c])
+  const pullsOf = new Map<string, PullRequest[]>()
+  for (const p of state.pulls) if (p.cardId && p.state !== 'closed') pullsOf.set(p.cardId, [...(pullsOf.get(p.cardId) ?? []), p])
+  const setOf = new Map<string, { set: ChangeSet; index: number }>()
+  state.changeSets.forEach((set, index) => { for (const id of set.prIds) if (!setOf.has(id)) setOf.set(id, { set, index }) })
   for (const card of cards) {
-    const parts = state.cards.filter((c) => c.parent === card.id)
-    const lines = [...(card.activity ?? []), ...parts.flatMap((p) => p.activity ?? [])].filter((a) => a.at).sort((a, b) => t(a.at) - t(b.at))
-    const lastAt = Math.max(t(card.updatedAt), ...lines.map((a) => t(a.at)).filter(ok))
-    const pulls = state.pulls.filter((p) => p.cardId === card.id && p.state !== 'closed')
-    const set = state.changeSets.find((s) => s.prIds.some((id) => pulls.some((p) => p.id === id)))
+    const parts = partsOf.get(card.id) ?? []
+    const pulls = pullsOf.get(card.id) ?? []
     const stage = shownStage(card, parts)
+    // When it last moved, from its lines as they are: most cards are long done, and need no more than this.
+    let lastAt = t(card.updatedAt)
+    if (ok(lastAt)) for (const one of [card, ...parts]) for (const a of one.activity ?? []) if (a.at) { const at = t(a.at); if (at > lastAt) lastAt = at }
     // Long gone and quiet: not on the timeline at all.
     if (lastAt < start && stage === 'live') continue
     if (stage === 'proposed' && !pulls.length) continue
+    const lines = [...(card.activity ?? []), ...parts.flatMap((p) => p.activity ?? [])].filter((a) => a.at).sort((a, b) => t(a.at) - t(b.at))
+    // The first change set, in the hub's order, holding any of its pull requests.
+    const set = pulls.map((p) => setOf.get(p.id)).reduce<{ set: ChangeSet; index: number } | undefined>((first, one) => (one && (!first || one.index < first.index) ? one : first), undefined)?.set
     const segments: Segment[] = []
     const markers: Marker[] = []
     // The agent's work, and each part's agent's in a tree, each on its own: from taking it, or a person's answer, to
@@ -261,7 +270,10 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
       checksEnd = Math.max(checksEnd ?? 0, live.length ? now : done)
     }
     // Waiting for a person's approval, then the merge train, then each environment.
-    const greenAt = !running && !failing && checksEnd !== undefined ? checksEnd : undefined
+    // Checks that passed without saying when (a CI that sends no times, and the demo hub's): green as of its last move,
+    // or a card whose change set waits for approval read as an agent still at work on it.
+    const passedUntimed = checksEnd === undefined && pulls.length > 0 && pulls.every((p) => p.checks.length > 0 && p.checks.every((c) => c.state === 'passed'))
+    const greenAt = !running && !failing && checksEnd !== undefined ? checksEnd : passedUntimed ? lastAt : undefined
     if (set) {
       const reviewFrom = Math.max(greenAt ?? t(set.reviewAt), t(set.reviewAt) || 0)
       if (set.approvedAt) {
@@ -282,22 +294,43 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
     if (ok(mergedAt)) markers.push({ at: mergedAt, kind: 'merged', label: 'Merged' })
     // Environments of its repos, in the order work goes through them.
     const envs = [...new Set(pulls.map((p) => p.repo))].flatMap((repo) => repoEnvironments(state, repo))
+    const pullIds = new Set(pulls.map((p) => p.id))
     let liveAt: number | undefined
     let shipping = false
+    // On one environment and held before the next for a person: Promote here, or an approval on GitHub.
+    let held: { env: string; onGitHub: boolean } | undefined
     let landedAll = envs.length > 0
     if (ok(mergedAt) && envs.length) {
       let from = mergedAt
       let forecastFrom = now
+      let landedOn: Environment | undefined
       for (const env of envs) {
         const landed = lines.filter((a) => a.kind === 'deployed' && deployedOn(a.text)?.toLowerCase() === env.name.toLowerCase()).map((a) => t(a.at))
+        // The environment says its pull requests are on it, as Delivery shows, though the card has no line for it (one from
+        // before the hub wrote those): there since the first deploy that named one, else since it was last deployed.
+        if (!landed.length && env.pullIds?.some((id) => pullIds.has(id))) {
+          const named = (env.deploys ?? []).filter((d) => d.pullIds?.some((id) => pullIds.has(id))).map((d) => t(d.at)).filter(ok)
+          const at = named.length ? Math.min(...named) : t(env.deployedAt)
+          if (ok(at)) landed.push(Math.max(at, from))
+        }
         if (landed.length) {
           const at = Math.max(...landed)
           segments.push({ phase: 'deploying', from, to: at, label: `${env.name} ${lengthWords(at - from)}` })
           markers.push({ at, kind: 'deployed', label: `On ${env.name}` })
           from = at
+          landedOn = env
           continue
         }
         landedAll = false
+        // What it landed on waits for someone to press Promote (the version on it is what would go), or GitHub holds the
+        // deploy for an approval: that's waiting on a person, not deploying, however long it has been.
+        const promote = promotion(state, env)
+        const forPromote = !!promote && env.needsApproval && !!landedOn && promote.from.id === landedOn.id
+        if (forPromote || (env.state === 'waiting' && landedOn)) {
+          held = { env: env.name, onGitHub: !forPromote }
+          segments.push({ phase: 'approval', from, to: now, open: true, label: `Waiting on you · ${lengthWords(now - from)} so far` })
+          break
+        }
         shipping = true
         const since = env.state === 'deploying' && env.deployingSince ? Math.max(from, t(env.deployingSince)) : from
         segments.push({ phase: 'deploying', from: since, to: now, open: true, label: `${env.name} · ${lengthWords(now - since)} so far` })
@@ -321,7 +354,8 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
     const shown = merged(segments, now).filter((s) => s.to >= start)
     // Where the time went in the last day.
     for (const s of shown) if (!s.forecast) timeWent[s.phase] = (timeWent[s.phase] ?? 0) + Math.max(0, Math.min(s.to, now) - Math.max(s.from, now - 24 * 3600_000))
-    const lane: LaneId = shipping ? 'shipping'
+    const lane: LaneId = held ? 'you'
+      : shipping ? 'shipping'
       : set?.state === 'merging' ? 'merging'
       : card.needsYou || card.permission || stage === 'blocked' || (set && (set.state === 'review' || set.state === 'assembling') && greenAt !== undefined) || (failing && stage !== 'working') ? 'you'
       : running ? 'checks'
@@ -331,20 +365,22 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
       : stage === 'live' || landedAll ? (lastAt >= now - 24 * 3600_000 ? 'shipped' : 'quiet')
       : lastAt < now - 24 * 3600_000 ? 'quiet' : 'working'
     const who = [...new Set([card.agentId, ...parts.map((p) => p.agentId)].filter((id): id is string => !!id).map((id) => agents.get(id) ?? id))]
-    const steps = lines.filter((a) => a.kind === 'step' || a.kind === 'progress').map((a) => t(a.at)).filter((at) => at >= start)
     const next = lane === 'shipping' ? (liveAt ? `live in ${lengthWords(liveAt - now)}` : 'deploying')
       : lane === 'merging' ? (set?.waiting?.[0]?.why ?? 'merging')
-      : lane === 'you' ? (card.needsYou ? 'answer its question' : card.permission ? 'allow or refuse what it asks' : failing ? 'checks failed: nobody on it' : 'approve its change set')
+      : lane === 'you' ? (held ? (held.onGitHub ? `approve it for ${held.env} on GitHub` : `promote it to ${held.env}`) : card.needsYou ? 'answer its question' : card.permission ? 'allow or refuse what it asks' : failing ? 'checks failed: nobody on it' : 'approve its change set')
       : lane === 'checks' ? (checksLiveAt ? `checks done in ${lengthWords(Math.max(0, checksLiveAt - now))}` : 'checks running')
       : lane === 'failing' ? 'an agent is fixing it'
       : lane === 'working' ? (card.doing ?? 'agent working')
       : lane === 'ready' ? 'waiting for an agent'
       : lane === 'shipped' ? 'live'
       : ''
-    rows.push({ card, lane, segments: shown, markers: markers.filter((m) => ok(m.at) && m.at >= start), steps, pulls, set, who, next, liveAt, lastAt })
+    rows.push({ card, lane, segments: shown, markers: markers.filter((m) => ok(m.at) && m.at >= start), pulls, set, who, next, liveAt, lastAt })
   }
   const lanes: Lane[] = laneOrder.map((id) => {
-    const inLane = rows.filter((r) => r.lane === id).sort((a, b) => b.lastAt - a.lastAt)
+    // Latest first; but a card being built keeps its place from when its agent took it, or the lane would reshuffle with
+    // every step an agent takes.
+    const order = id === 'working' ? (r: Row) => t(r.card.activity?.findLast((a) => a.kind === 'claimed')?.at ?? r.card.createdAt) : (r: Row) => r.lastAt
+    const inLane = rows.filter((r) => r.lane === id).sort((a, b) => order(b) - order(a))
     const lives = inLane.map((r) => r.liveAt).filter((x): x is number => x !== undefined)
     const waits = inLane.map((r) => r.segments.filter((s) => (s.phase === 'approval' || s.phase === 'asking') && s.open).map((s) => now - s.from)).flat()
     const summary = id === 'shipping' && lives.length === inLane.length && lives.length ? `all live in ${lengthWords(Math.max(...lives) - now)}`

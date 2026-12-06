@@ -36,6 +36,8 @@ export interface GuidedStep {
   footer?: ReactNode | ((nav: GuidedNav) => ReactNode)
   /** For a step with typing or a wait that would be lost: only Close and Back leave it, not Escape or a tap outside. */
   closeOnlyFromButton?: boolean
+  /** For a step after something was made: Back would lead to making it again, so there's none. */
+  noBack?: boolean
 }
 
 /**
@@ -101,7 +103,7 @@ export function Guided({ title, question, lead, options, steps, onClose, start, 
   const where = step ? (counted ? `Step ${index + 1} of ${line.length}: ${step.title}` : step.title) : question
 
   return (
-    <Dialog title={title} onClose={onClose} onBack={choice ? nav.back : undefined} footer={footer} size={size} closeOnlyFromButton={!!step?.closeOnlyFromButton}>
+    <Dialog title={title} onClose={onClose} onBack={choice && !step?.noBack ? nav.back : undefined} footer={footer} size={size} closeOnlyFromButton={!!step?.closeOnlyFromButton}>
       <div className="guided">
         {/* Said once each step comes, after the heading itself is read. */}
         <p className="sr-only" role="status">{where}</p>

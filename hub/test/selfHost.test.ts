@@ -10,10 +10,10 @@ describe('a hub on someone’s own server', () => {
     assert.equal(await firstSpaceIn(kv), undefined)
     await kv.set('spaces', JSON.stringify([
       { id: '~sam', name: 'Notes', createdAt: '', createdBy: 'sam', members: [], personal: 'sam' },
-      { id: 'harbor', name: 'Harbor', createdAt: '', createdBy: 'hub', members: [] },
+      { id: 'wrenfield', name: 'Wrenfield', createdAt: '', createdBy: 'hub', members: [] },
       { id: 'mobile', name: 'Mobile', createdAt: '', createdBy: 'sam', members: [] },
     ]))
-    assert.equal(await firstSpaceIn(kv), 'harbor')
+    assert.equal(await firstSpaceIn(kv), 'wrenfield')
   })
 
   it('believes forwarded addresses only from proxies on the machine or a private network', () => {

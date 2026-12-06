@@ -8,7 +8,7 @@
 .card.proposal .proposal-from { white-space: nowrap; }
 
 /* What comes next for a row on the timeline: cut short with an ellipsis before the board's edge, never cut off by it. */
-.tl-next { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.tl-next { overflow: hidden; text-overflow: ellipsis; }
 
 /* The Brain's answer to a question on Home: joined to the question it answers, the same width, not floating off it. */
 .home-waiting ul.waiting li:has(> .first) > button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }

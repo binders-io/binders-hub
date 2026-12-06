@@ -49,10 +49,11 @@ describe('Home: what waits on you', () => {
     await mount(<UIContext.Provider value={ui()}><Home /></UIContext.Provider>)
     const tile = screen.getByRole('button', { name: /Waiting on you/ })
     expect(within(tile).getByText('3')).toBeTruthy()
-    expect(within(tile).getByText('1 question · 1 to approve · 1 proposed')).toBeTruthy()
+    expect(within(tile).getByText('1 question · 1 to approve · 1 to accept')).toBeTruthy()
   })
 
-  // The number counts rows, so the line adds up to it: a note's nine proposed cards are one row, and the line says so.
+  // The number counts rows, so the line adds up to it: a note's nine proposed cards are one row, one to accept; the line
+  // at length, on hover, says how many it holds.
   it('says a note’s proposed cards are one thing, so the line adds up to the number', async () => {
     cleanup()
     const proposal = (n: number) => ({ id: `p${n}`, binderId: 'b1', noteId: 'n1', title: `Card ${n}`, quote: '', brief: '', doneWhen: '', size: 'S' as const, by: 'a1', state: 'new' as const })
@@ -61,7 +62,7 @@ describe('Home: what waits on you', () => {
     await mount(<UIContext.Provider value={ui()}><Home /></UIContext.Provider>)
     const tile = screen.getByRole('button', { name: /Waiting on you/ })
     expect(within(tile).getByText('8')).toBeTruthy()
-    expect(within(tile).getByText('6 questions · 1 to approve · 1 spec with 9 proposed')).toBeTruthy()
+    expect(within(tile).getByText('6 questions · 1 to approve · 1 to accept').getAttribute('title')).toBe('6 questions · 1 to approve · 1 spec with 9 proposed')
   })
 
   it('says how many a card’s findings are, as one card', async () => {
@@ -72,7 +73,7 @@ describe('Home: what waits on you', () => {
     await mount(<UIContext.Provider value={ui()}><Home /></UIContext.Provider>)
     const tile = screen.getByRole('button', { name: /Waiting on you/ })
     expect(within(tile).getByText('1')).toBeTruthy()
-    expect(within(tile).getByText('1 card with 3 to look at')).toBeTruthy()
+    expect(within(tile).getByText('1 to look at').getAttribute('title')).toBe('1 card with 3 to look at')
   })
 
   it('lists it in groups: for you, for anyone here, and what’s on others folded away with its count', async () => {

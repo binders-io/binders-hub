@@ -111,7 +111,7 @@ export function Delivery() {
                   const run = webAddress(env.logUrl)
                   return (
                     <Fragment key={env.id}>
-                      <motion.section layout className={`env ${env.state}`} transition={spring}>
+                      <motion.section layout layoutDependency={`${env.state}|${index}`} className={`env ${env.state}`} transition={spring}>
                         <header>
                           <h3>{env.name}</h3>
                           <Status tone={stateTone[env.state]}>{stateWords[env.state]}</Status>

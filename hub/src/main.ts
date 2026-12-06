@@ -46,6 +46,8 @@ import { VectorFiles, vectorBranch } from './brain/vectorFiles.ts'
 import type { Binder } from '../../shared/notes.ts'
 import { Inbox } from './listen/inbox.ts'
 import { FeedReader } from './listen/reader.ts'
+import { Askers } from './listen/askers.ts'
+import './listen/kinds.ts'
 import { FirstAnswers } from './brain/first.ts'
 import { EndpointAgents } from './agent/endpoint.ts'
 import { SharedTrees } from './sharedTrees.ts'
@@ -323,8 +325,10 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   // What comes in from outside: its listeners, what each hears, and the feeds read on the timer for a hub nothing reaches.
   const inbox = new Inbox({ hub, kv: ownKv, sealer, member: (login) => !!spaces.roleOf(id, login) })
   const feeds = new FeedReader({ hub, inbox, kv: ownKv })
+  const askers = new Askers({ inbox, kv: ownKv })
   webhooks.inbox = inbox
   scheduler.feeds = feeds
+  scheduler.askers = askers
   scheduler.start()
   // Agents that are a model at an address, with no machine: the hub runs them, each as an agent like any other.
   const modelAgents = new EndpointAgents({ hub, actions, kv: ownKv, sealer, brain: brainSettings, binder: id, jira })
@@ -333,12 +337,13 @@ async function startSpace(id: string, info: SpaceInfo): Promise<Space> {
   const cloud = new CloudRuns({ hub, kv: ownKv, auth, space: id, backends: cloudBackends, hubUrl: cloudHubUrl, relays: cloudRelays, historyKv: kv, image: env.BINDERS_MACHINE_IMAGE, barred: (agentId) => actions.barred(agentId), release: (agentId, cardId, why) => actions.releaseUnheard(agentId, cardId, why) })
   void cloud.start().catch((error: unknown) => console.warn(`${id}: cloud runs didn’t start: ${(error as Error).message}`))
   const running: Space = {
-    id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, first: firstAnswers, endpoints: modelAgents, cloud,
+    id, hub, actions, webhooks, github, notes, poller, issues, jira, jiraIssues, tell, filesDir: join(notesDir, 'files'), brain, copies, inbox, feeds, askers, first: firstAnswers, endpoints: modelAgents, cloud,
     stop: async () => {
       // First: the rest of stopping can take longer than a server gives it.
       await stateFile?.save().catch(() => undefined)
       await cloud.stop()
       scheduler.stop()
+      askers.stop()
       await copies.stop()
       tell.stop()
       void modelAgents.stop()

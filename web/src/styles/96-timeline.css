@@ -59,8 +59,6 @@
 .tl-mark-deployed { border-color: var(--blue); background: var(--blue-wash); }
 .tl-mark-sentBack { border-color: var(--red); }
 .tl-mark-asked { border-color: var(--amber); }
-.tl-steps { position: absolute; left: 0; right: 0; top: 32px; height: 2px; }
-.tl-steps i { position: absolute; width: 2px; height: 2px; background: var(--muted); border-radius: 1px; opacity: .45; }
 .tl-next { position: absolute; top: 12px; margin-left: 8px; font-size: 12px; white-space: nowrap; color: var(--muted); }
 .tl-next-shipping { color: var(--blue); }
 .tl-next-you { color: var(--amber); }

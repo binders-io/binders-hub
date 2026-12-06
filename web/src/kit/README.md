@@ -36,7 +36,7 @@ the line, as wide as the screen, on a phone (600px and under). Every screen star
 | `title` | The screen's name. An `h2` under the top bar's `h1` (`level={1}` for a page without the top bar). |
 | `lead?` | One line: what the screen is for. |
 | `action?` | The one primary action, usually `<button className="button primary">`. |
-| `eyebrow?` | A rare small-capitals line over the title ("This binder · Harbor"). |
+| `eyebrow?` | A rare small-capitals line over the title ("This binder · Wrenfield"). |
 | `level?`, `id?` | The heading's level and id. |
 
 ```tsx

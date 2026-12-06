@@ -20,3 +20,11 @@ if (total > budget) {
   console.error(`Over budget by ${((total - budget) / 1000).toFixed(1)} KB.`)
   process.exit(1)
 }
+// And in few files: a browser asks a hub reached over HTTP/1.1 for six at a time, so a start cut into many small ones
+// waits on them in turns (vite.config.ts keeps it whole).
+const mostFiles = 6
+console.log(`${String(files.length).padStart(8)}     files on opening the app, of ${mostFiles}`)
+if (files.length > mostFiles) {
+  console.error(`${files.length - mostFiles} files too many: ${files.join(' ')}`)
+  process.exit(1)
+}

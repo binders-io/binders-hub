@@ -93,26 +93,26 @@ describe('starting a spec with nothing to say', () => {
 
   it('opens the blank one you never wrote in rather than make another', () => {
     const store = fake()
-    const first = newSpec(store, 'harbor')
-    expect(newSpec(store, 'harbor')).toBe(first)
+    const first = newSpec(store, 'wrenfield')
+    expect(newSpec(store, 'wrenfield')).toBe(first)
     expect(store.state.notes).toHaveLength(1)
   })
 
   it('makes a new one once the blank one has words, or when it starts from some', () => {
     const store = fake()
-    const first = newSpec(store, 'harbor')
+    const first = newSpec(store, 'wrenfield')
     store.state.notes[0].text = store.state.notes[0].text.replace('New spec', 'Annual plans')
-    const second = newSpec(store, 'harbor')
+    const second = newSpec(store, 'wrenfield')
     expect(second).not.toBe(first)
-    expect(newSpec(store, 'harbor', 'Dark mode')).not.toBe(second)
+    expect(newSpec(store, 'wrenfield', 'Dark mode')).not.toBe(second)
     expect(store.state.folders).toHaveLength(1)
   })
 
   it('leaves a teammate’s blank one theirs', () => {
     const store = fake()
-    newSpec(store, 'harbor')
+    newSpec(store, 'wrenfield')
     store.state.notes[0].editedBy = 'priya'
-    newSpec(store, 'harbor')
+    newSpec(store, 'wrenfield')
     expect(store.state.notes).toHaveLength(2)
   })
 })
