@@ -63,6 +63,7 @@
 .tl-next-shipping { color: var(--blue); }
 .tl-next-you { color: var(--amber); }
 .tl-next-failing { color: var(--red); }
+.tl-side-next { display: none; }
 
 .tl-panel { position: fixed; right: 16px; top: 80px; bottom: 16px; width: min(380px, calc(100vw - 32px)); overflow: auto; z-index: 20; background: var(--pop-bg); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .tl-panel header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -75,6 +76,21 @@
 .tl-lines { list-style: none; margin: 0; padding: 0; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 
 @media (max-width: 760px) {
-  .page.timeline { --tl-side: 140px; }
   .tl-zoom { margin-left: 0; }
+}
+
+/* On a phone or a narrow window, a row is lines across the width: the card and its pull request, what comes next, then
+   its rail. Side by side, the title had 140px and the rail what was left, a dozen letters of each. The titles sit over
+   the line for now, so it doesn't run through their words. */
+@media (max-width: 760px) {
+  .page.timeline { --tl-side: 0px; }
+  .tl-axis .tl-side { display: none; }
+  .tl-lanes .tl-row { flex-wrap: wrap; height: auto; }
+  .tl-row .tl-side { flex: 1 0 100%; padding: 8px 12px 0; position: relative; z-index: 3; background: var(--panel); }
+  .tl-row:hover .tl-side, .tl-row.picked .tl-side { background: none; }
+  .tl-track { flex: 1 0 100%; height: 32px; }
+  .tl-seg { top: 7px; }
+  .tl-mark { top: 12px; }
+  .tl-track .tl-next { display: none; }
+  .tl-side-next { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

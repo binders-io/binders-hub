@@ -48,6 +48,14 @@ describe('the debrief and Challenge tabs', () => {
   })
 })
 
+describe('the Challenge tab, once it’s done', () => {
+  it('says what it found as the Challenge does: findings, how many are high, and what was removed but is still used', async () => {
+    const finding = (severity: 'high' | 'medium') => ({ id: severity, severity, title: 'A thing', detail: '', file: 'a.ts', line: 1 })
+    await open([set({ challenge: { state: 'done', askedBy: 'you', askedAt: hoursAgo(1), agentId: 'a1', picked: 'hub', authors: [], findings: [finding('high'), finding('medium')], blast: { stillUsed: 1 } } as unknown as ChangeSet['challenge'] })])
+    expect(tab('Challenge').getByText('2 findings, 1 high, 1 removed but still used')).toBeTruthy()
+  })
+})
+
 describe('a link to a change set that’s gone', () => {
   it('says so, with the way to the list, instead of opening the first one', async () => {
     await open([set()], 'set-99')

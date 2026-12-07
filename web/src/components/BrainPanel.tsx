@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { AudioLines, Copy, Download as DownloadIcon, Laptop, LoaderCircle, Plus, Search, Server, ShieldCheck, Sparkles, TriangleAlert, Volume2, Check, X } from 'lucide-react'
 import { call } from '../data/api'
+import { heardHubModel } from '../data/hubModel'
 import { LoadFailed, failedFrom, type Failed } from './LoadFailed'
 import { attempt, failure, toast } from './Toast'
 import { href } from '../route'
@@ -442,6 +443,8 @@ export function BrainPanel({ manager = false }: { manager?: boolean }) {
   useEffect(() => {
     void load()
   }, [])
+  // What answers a note's chat: the hub's model or not, as these settings now say (data/hubModel.ts).
+  useEffect(() => { if (brain) heardHubModel(!!brain.inUse) }, [brain])
 
   // Your machines, an admin's: looked at again now and then, so one just set up shows as linked, and often while a model
   // downloads. A finished download changes what the brain uses, so the brain is read again then too.

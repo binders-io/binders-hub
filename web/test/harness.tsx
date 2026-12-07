@@ -5,6 +5,8 @@ import { emptyState, type Change, type Entry, type HubState } from '../../shared
 import type { Agent, Card } from '../src/data/model'
 import { StoreProvider, useHub } from '../src/data/store'
 import { forgetSendTargets } from '../src/components/sendTargets'
+import { forgetHubModel } from '../src/data/hubModel'
+import { forgetFirst } from '../src/data/first'
 
 // A test that starts the app afresh (vi.resetModules) gets this file afresh too, and its own copy of the testing
 // library, so the longer wait test/setup.ts gives is given again here.
@@ -46,6 +48,8 @@ export function standInHub(state: () => HubState = hubState, you: unknown = me, 
   let version = 0
   window.localStorage.clear()
   forgetSendTargets()
+  forgetHubModel()
+  forgetFirst()
   FakeSocket.open = []
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

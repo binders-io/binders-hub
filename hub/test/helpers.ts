@@ -104,6 +104,8 @@ export async function fakeGitHub(options: {
     compares: {} as Record<string, { status?: 'ahead' | 'behind' | 'identical' | 'diverged'; commits: { sha: string; commit: { message: string; author?: { name?: string; date?: string } } }[]; files?: { filename: string; additions: number; deletions: number; patch?: string }[]; additions?: number; deletions?: number }>,
     /** The branch each pull request is aimed at, by number (main unless set). */
     bases: {} as Record<number, string>,
+    /** How long GitHub takes to answer for a pull request, in ms. */
+    pullDelayMs: 0,
     /** Whether each pull request merges, by number: GitHub's mergeable_state (clean unless set). */
     mergeable: {} as Record<number, 'clean' | 'behind' | 'dirty'>,
     /** Pull requests whose repo's rules want an approving review: GitHub says "blocked", and won't merge, until one comes. */
@@ -217,6 +219,7 @@ export async function fakeGitHub(options: {
   })
   app.get('/repos/:owner/:repo/pulls/:n', async (request) => {
     const { owner, repo, n } = request.params as { owner: string; repo: string; n: string }
+    if (world.pullDelayMs) await new Promise((done) => setTimeout(done, world.pullDelayMs))
     const merging = world.needsReview[Number(n)] && !world.approvals[Number(n)]?.length ? 'blocked' : world.mergeable[Number(n)] ?? 'clean'
     return { number: Number(n), title: `Pull ${n}`, body: '', head: { ref: `agent/${n}-work`, sha: world.heads[Number(n)] ?? `sha${n}` }, html_url: `https://github.test/${owner}/${repo}/pull/${n}`, state: world.mergedPulls[Number(n)] ? 'closed' : 'open', merged: !!world.mergedPulls[Number(n)], merge_commit_sha: world.mergedPulls[Number(n)] ?? null, additions: 12, deletions: 3, mergeable: merging !== 'dirty', mergeable_state: merging, base: { ref: world.bases[Number(n)] ?? 'main' } }
   })

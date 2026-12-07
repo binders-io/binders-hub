@@ -81,3 +81,29 @@ describe('MCP connections', () => {
     expect(screen.getByRole('heading', { name: 'Your account' })).toBeTruthy()
   })
 })
+
+describe('the binders command', () => {
+  const origin = window.location.origin
+
+  it('has a section of its own: one line that installs it and signs you in, for a Mac or Linux, or Windows', async () => {
+    withTokens()
+    await mount(<Account />)
+    const section = (await screen.findByRole('heading', { name: 'The binders command' })).closest('section')!
+    expect(section.querySelector('.value-box .mono')!.textContent).toBe(`curl -fsSL ${origin}/install | sh -s -- login`)
+    expect(within(section).getByRole('button', { name: 'Copy the command' })).toBeTruthy()
+    fireEvent.click(within(section).getByRole('radio', { name: 'Windows' }))
+    expect(section.querySelector('.value-box .mono')!.textContent).toBe(`& ([scriptblock]::Create((irm ${origin}/install.ps1))) login`)
+    expect(section.textContent).toContain('Paste this in PowerShell')
+    expect(section.textContent).toContain('binders help')
+  })
+
+  it('is one of the ways to connect a client', async () => {
+    withTokens()
+    await mount(<Account />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect a client' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Connect a client' })
+    fireEvent.click(within(dialog).getByRole('button', { name: /^The binders command/ }))
+    expect(within(dialog).getByRole('heading', { name: 'Install the binders command' })).toBeTruthy()
+    expect(dialog.querySelector('.value-box .mono')!.textContent).toBe(`curl -fsSL ${origin}/install | sh -s -- login`)
+  })
+})

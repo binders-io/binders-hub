@@ -614,6 +614,21 @@ describe('the list of places a card can move to', () => {
     expect(menu).toContain('Agents working (carry on)')
     expect(menu).toEqual(expect.arrayContaining(['Proposed', 'Ready', 'In review', 'Done']))
   })
+
+  it('shows a card an agent is working on as Working, which the menu doesn’t offer', async () => {
+    const c = card('c1', 'working', { agentId: 'a1' })
+    standInHub(() => hubState({ cards: [c] }))
+    const menu = await inMenu()
+    cleanup()
+    standInHub(() => hubState({ cards: [c] }))
+    await page('c1')
+    const buttons = within(screen.getByRole('group', { name: 'Move to' })).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual(['Proposed', 'Ready', 'Working', 'Blocked', 'In review', 'Done'])
+    const here = screen.getByRole('button', { name: 'Working' })
+    expect(here.getAttribute('aria-pressed')).toBe('true')
+    expect((here as HTMLButtonElement).disabled).toBe(true)
+    expect(menu.some((item) => item.startsWith('Agents working'))).toBe(false)
+  })
 })
 
 describe('Copy link on the card’s page', () => {

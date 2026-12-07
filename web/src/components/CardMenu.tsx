@@ -24,8 +24,16 @@ export const stageMoves: Move[] = [
 /** Only a blocked card an agent holds goes back to its agent working. */
 const carryOn: Move = { stage: 'working', title: 'Carry on', menu: 'Agents working (carry on)' }
 
-/** The moves a card has, the one it's in included: a page greys that one out, a menu leaves it off. */
-export const movesOf = (card: Pick<Card, 'stage' | 'agentId'>): Move[] => [...stageMoves, ...(card.stage === 'blocked' && card.agentId ? [carryOn] : [])]
+/** Where an agent's card is while it works on it: never a move, but the page shows it as the one the card is in. */
+const working: Move = { stage: 'working', title: 'Working' }
+
+/**
+ * The moves a card has, the one it's in included: a page greys that one out, a menu leaves it off. A card an agent is
+ * working on is in Agents working, which only an agent moves it to, so it's there for that card alone, in its column's place.
+ */
+export const movesOf = (card: Pick<Card, 'stage' | 'agentId'>): Move[] => card.stage === 'working'
+  ? [...stageMoves.slice(0, 2), working, ...stageMoves.slice(2)]
+  : [...stageMoves, ...(card.stage === 'blocked' && card.agentId ? [carryOn] : [])]
 
 /** What to ask before a move that takes a card from the agent holding it and stops its run, or nothing when it doesn't. */
 export function moveAsk(card: Pick<Card, 'stage' | 'agentId'>, stage: Card['stage'], holder?: string) {

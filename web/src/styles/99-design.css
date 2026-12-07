@@ -137,13 +137,13 @@ ul.waiting li > button:hover { border-color: var(--line-strong); }
 .inbox-pop .home-waiting { gap: var(--space-12); }
 @keyframes inbox-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 
-/* Going from one screen to another: the screen crossfades and settles, the frame and the sidebar hold still. */
-.screen { view-transition-name: screen; }
-::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-::view-transition-old(screen) { animation: 110ms ease-out both screen-out; }
-::view-transition-new(screen) { animation: 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both screen-in; }
-@keyframes screen-out { to { opacity: 0; } }
-@keyframes screen-in { from { opacity: 0; transform: translateY(6px); } }
+/* Going from one screen to another: the new screen fades in, the frame and the sidebar hold still. It's the screen's own
+   element that fades, so a note to a note, or a card to a card, just changes. This was a View Transition, which restyled
+   the whole page as it began and again as it ended: half the style and layout work of every change of screen. Opacity
+   only, as a transform would move what's fixed inside the screen (a dialog, the phone's New button) while it ran. */
+:where(.screen) > * { animation: 200ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards screen-in; }
+@media (prefers-reduced-motion: reduce) { :where(.screen) > * { animation: none; } }
+@keyframes screen-in { from { opacity: 0; } }
 
 /* Over a spec: its sections, ticked as they're written, and Distill once it's ready. */
 .spec-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 4px auto 6px; padding: 8px 10px 8px 12px; border-radius: 12px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.03); font-size: var(--font-12); }
@@ -264,7 +264,8 @@ ul.waiting li > button:hover { border-color: var(--line-strong); }
 
 /* Who reviewed a Challenge: short pieces on one line, a dot between, and that it was blind to the author's log last. */
 .challenge-by { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; margin: 0 0 var(--space-8); font-size: var(--font-12); color: var(--faint); }
-.challenge-by > span + span::before { content: "·"; margin: 0 7px; color: var(--line-strong); }
+/* The dot goes after each but the last: where the row wraps, it ends a line instead of starting the next. */
+.challenge-by > span:not(:last-child)::after { content: "·"; margin: 0 7px; color: var(--line-strong); }
 .challenge-by b { font-weight: 600; color: var(--muted); }
 .challenge-blind { display: inline-flex; align-items: center; gap: 4px; cursor: help; }
 .challenge-blind svg { margin-left: 1px; }

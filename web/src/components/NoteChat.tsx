@@ -3,6 +3,7 @@ import { ArrowUp, LoaderCircle, Trash2 } from 'lucide-react'
 import type { Agent } from '../data/model'
 import type { Note } from '../../../shared/notes.ts'
 import { call } from '../data/api'
+import { askHubModel, knownHubModel } from '../data/hubModel'
 import { isListening, nameFor, useActions, useHub, usePresence } from '../data/store'
 import { AgentAvatar, Who, ago } from './bits'
 import { attempt } from './Toast'
@@ -66,9 +67,11 @@ export function NoteChat({ note, agents: given, initial, onFocusChange }: { note
   usePresence()
   const [picked, setPicked] = useState<string>()
   // Whether the hub has a model of its own to answer with: not known until it has said.
-  const [model, setModel] = useState<boolean>()
+  const [model, setModel] = useState<boolean | undefined>(knownHubModel)
   useEffect(() => {
-    void call<{ brain?: { inUse?: string } }>('GET', '/api/brain').then((r) => setModel(!!r?.brain?.inUse)).catch(() => setModel(false))
+    let gone = false
+    void askHubModel().then((inUse) => { if (!gone) setModel(inUse) })
+    return () => { gone = true }
   }, [])
   const anyListening = agents.some((a) => isListening(a))
   // The hub answers when it's chosen, or when nothing was chosen and no agent is listening.
@@ -95,6 +98,12 @@ export function NoteChat({ note, agents: given, initial, onFocusChange }: { note
   useLayoutEffect(() => {
     const field = box.current
     if (!field) return
+    // Empty, it's its rows' height, which needs no measuring: measuring made the browser lay out the whole page while
+    // the screen was still being drawn.
+    if (!text) {
+      field.style.height = ''
+      return
+    }
     field.style.height = 'auto'
     const style = window.getComputedStyle(field)
     const line = parseFloat(style.lineHeight) || 20

@@ -4,6 +4,7 @@ import { ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, GitPu
 import { stages, type Agent, type Card, type Proposal, type Stage } from '../data/model'
 import { asksOf, cardNumber, mayTake, meantForNow, shownStage, workModeOf } from '../../../shared/work.ts'
 import { nameFor, sameList, sameValues, useActions, useClock, useHub, type State } from '../data/store'
+import { preloadOn } from '../components/preload'
 import { forAttention, type Waiting } from '../../../shared/waiting.ts'
 import { useWaiting } from '../data/notify'
 import { useFirst } from '../data/first'
@@ -12,6 +13,8 @@ import { AgentAvatar, CheckGlyph, Progress, RepoTag, Who, afterName, ago, clip, 
 import { useMayChangeBinder } from './settings/access'
 import { DebriefButton } from '../components/Debrief'
 import { CardMenu, cardMenuItems } from '../components/CardMenu'
+import { BoardFilters, type AgentOnBoard } from '../components/BoardFilters'
+import { keptFilter, noFilter, readFilter, searchFits, searchWords, type BoardFilter } from '../components/boardFilter'
 import { openMenu, openMenuUnder, type MenuItem } from '../components/ContextMenu'
 import { attempt, toast } from '../components/Toast'
 import { WaitingItems } from '../components/Waiting'
@@ -127,22 +130,30 @@ export function Flow() {
   // card is only asked during the drag, so it's kept where changing it draws nothing.
   const dragging = useRef<string>(undefined)
   const [dropOn, setDropOn] = useState<Stage>()
-  // The board can be narrowed to what's mine, or to one agent's. This browser remembers which.
-  const [pick, setPick] = useState(() => {
-    try { return window.localStorage.getItem(filterKey) ?? '' } catch { return '' }
+  // The board can be narrowed: to what's mine, to some agents' cards, and by a search. This browser remembers who, and
+  // not what was searched for.
+  const [filter, setFilter] = useState(() => {
+    try { return readFilter(window.localStorage.getItem(filterKey)) } catch { return noFilter }
   })
-  const choose = (next: string) => {
-    quietly(() => setPick(next))
-    try { if (next) window.localStorage.setItem(filterKey, next); else window.localStorage.removeItem(filterKey) } catch { /* only a convenience */ }
+  const chooseFilter = (next: BoardFilter) => {
+    quietly(() => setFilter(next))
+    try {
+      const kept = keptFilter(next)
+      if (kept) window.localStorage.setItem(filterKey, kept)
+      else window.localStorage.removeItem(filterKey)
+    } catch { /* only a convenience */ }
   }
+  const [search, setSearch] = useState('')
+  const chooseSearch = (next: string) => quietly(() => setSearch(next))
   const [olderShown, setOlderShown] = useState(false)
   const toggleOlder = useCallback(() => quietly(() => setOlderShown((now) => !now)), [quietly])
   // The board follows the filters a moment behind them: a press draws the chip pressed at once, and the board after it,
   // which on a busy binder takes a few frames and would otherwise hold the press up until it's done.
-  const boardPick = useDeferredValue(pick)
+  const boardFilter = useDeferredValue(filter)
+  const boardSearch = useDeferredValue(search)
   const boardDistilled = useDeferredValue(showDistilled)
   const boardOlder = useDeferredValue(olderShown)
-  const behind = boardPick !== pick || boardDistilled !== showDistilled || boardOlder !== olderShown
+  const behind = boardFilter !== filter || boardSearch !== search || boardDistilled !== showDistilled || boardOlder !== olderShown
   useLayoutEffect(() => { if (!behind) caughtUp() })
   const cards = useMemo(() => allCards.filter((c) => binder === 'all' || c.binderId === binder), [allCards, binder])
   // A card's parts are in it, not in the columns: by the card they're part of (one that's gone leaves them on their own).
@@ -153,20 +164,53 @@ export function Flow() {
     return parts
   }, [cards])
   const mineAgents = useMemo(() => new Set(agents.filter((a) => sameLogin(a.owner, me)).map((a) => a.id)), [agents, me])
-  const filterAgents = useMemo(() => agents.filter((a) => cards.some((c) => c.agentId === a.id || c.meantFor === a.id)), [agents, cards])
-  // A choice that has nothing behind it any more (an agent whose cards are all gone) isn't applied.
-  const applied = (choice: string) => choice === 'mine' ? (me ? 'mine' : '') : filterAgents.some((a) => `agent:${a.id}` === choice) ? choice : ''
-  // What the chips show as chosen, and what the board is narrowed to (the same, once it has caught up).
-  const active = applied(pick)
-  const narrowed = applied(boardPick)
-  const agentOf = narrowed.startsWith('agent:') ? narrowed.slice(6) : undefined
-  // Mine: cards I made, and what an agent I own holds or is meant for; a card with parts when one of them is. A proposal is mine when I or an agent of mine made it, or it's meant for one.
-  const shownCards = useMemo(() => {
-    const fits = (c: Card) => !narrowed || (agentOf ? c.agentId === agentOf || c.meantFor === agentOf : sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))
+  // The agents the board can be narrowed to: those with cards on it now (a card's parts count for it), and proposals.
+  // Not one that was removed, nor one whose cards have all gone, or are older than Done shows.
+  const agentsOnBoard = useMemo((): AgentOnBoard[] => {
+    const cutoff = doneCutoff()
     const parted = new Set([...partsOf.values()].flat().map((c) => c.id))
-    return cards.filter((c) => !parted.has(c.id) && (fits(c) || (partsOf.get(c.id) ?? []).some(fits)))
-  }, [cards, partsOf, narrowed, agentOf, me, mineAgents])
-  const proposals = useMemo(() => allProposals.filter((p) => p.state === 'new' && (binder === 'all' || p.binderId === binder) && (!narrowed || (agentOf ? p.by === agentOf || p.meantFor === agentOf : sameLogin(p.by, me) || mineAgents.has(p.by) || mineAgents.has(p.meantFor ?? '')))), [allProposals, binder, narrowed, agentOf, me, mineAgents])
+    const counts = new Map<string, number>()
+    const count = (ids: (string | undefined)[]) => { for (const id of new Set(ids)) if (id) counts.set(id, (counts.get(id) ?? 0) + 1) }
+    for (const c of cards) {
+      if (parted.has(c.id)) continue
+      const parts = partsOf.get(c.id) ?? []
+      if (!boardOlder && shownStage(c, parts) === 'live' && Date.parse(c.updatedAt) < cutoff) continue
+      count([c, ...parts].flatMap((x) => [x.agentId, x.meantFor]))
+    }
+    for (const p of allProposals) if (p.state === 'new' && (binder === 'all' || p.binderId === binder)) count([p.by, p.meantFor])
+    return agents.filter((a) => !a.revoked && counts.has(a.id))
+      .map((agent) => ({ agent, cards: counts.get(agent.id) ?? 0, yours: mineAgents.has(agent.id) }))
+      .sort((a, b) => b.cards - a.cards || a.agent.name.localeCompare(b.agent.name))
+  }, [agents, cards, partsOf, allProposals, binder, boardOlder, mineAgents])
+  // A choice that has nothing behind it any more (an agent whose cards are all gone) isn't applied.
+  const onBoard = useMemo(() => new Set(agentsOnBoard.map(({ agent }) => agent.id)), [agentsOnBoard])
+  // What the filters show as chosen, and what the board is narrowed to (the same, once it has caught up).
+  const active = useMemo(() => ({ mine: filter.mine && !!me, agents: filter.agents.filter((id) => onBoard.has(id)) }), [filter, me, onBoard])
+  const narrowed = useMemo(() => ({ mine: boardFilter.mine && !!me, agents: boardFilter.agents.filter((id) => onBoard.has(id)) }), [boardFilter, me, onBoard])
+  const words = useMemo(() => searchWords(boardSearch), [boardSearch])
+  const view = `${narrowed.mine}|${narrowed.agents.join(',')}|${words.join(' ')}`
+  // Mine: cards I made, and what an agent I own holds or is meant for. An agent's: what it holds or is meant for. A card
+  // with parts shows when one of them is; and when its title, number or one of its parts' is what's searched for.
+  const shownCards = useMemo(() => {
+    const chosen = new Set(narrowed.agents)
+    const fitsWho = (c: Card) => (!narrowed.mine || sameLogin(c.createdBy, me) || mineAgents.has(c.agentId ?? '') || mineAgents.has(c.meantFor ?? ''))
+      && (!chosen.size || chosen.has(c.agentId ?? '') || chosen.has(c.meantFor ?? ''))
+    const fitsWords = (c: Card) => searchFits(words, c)
+    const parted = new Set([...partsOf.values()].flat().map((c) => c.id))
+    return cards.filter((c) => {
+      if (parted.has(c.id)) return false
+      const parts = partsOf.get(c.id) ?? []
+      return (fitsWho(c) || parts.some(fitsWho)) && (fitsWords(c) || parts.some(fitsWords))
+    })
+  }, [cards, partsOf, narrowed, words, me, mineAgents])
+  // A proposal is mine when I or an agent of mine made it, or it's meant for one; an agent's when it made it or it's for it.
+  const proposals = useMemo(() => {
+    const chosen = new Set(narrowed.agents)
+    return allProposals.filter((p) => p.state === 'new' && (binder === 'all' || p.binderId === binder)
+      && (!narrowed.mine || sameLogin(p.by, me) || mineAgents.has(p.by) || mineAgents.has(p.meantFor ?? ''))
+      && (!chosen.size || chosen.has(p.by) || chosen.has(p.meantFor ?? ''))
+      && searchFits(words, p))
+  }, [allProposals, binder, narrowed, words, me, mineAgents])
   // A note that's one card shows what was proposed from it as one item, the parts of that card.
   const notes = useHub((state) => state.notes)
   const noteWork = useHub((state) => state.noteWork)
@@ -202,8 +246,13 @@ export function Flow() {
   const attention = forAttention(useWaiting(binder))
   const board = useRef<HTMLDivElement>(null)
   const stageCounts = useMemo(() => columns.map(({ stage, cards: here }) => here.length + (stage.id === 'proposed' ? proposalItems.length : 0)), [columns, proposalItems])
-  const filtering = cards.length > 0 && (!!me || filterAgents.length > 0)
-  const activeName = active === 'mine' ? 'Mine' : filterAgents.find((a) => `agent:${a.id}` === active)?.name ?? 'Everyone'
+  const filtering = cards.length > 0 || allProposals.length > 0
+  const nameOf = (id: string) => agentsOnBoard.find(({ agent }) => agent.id === id)?.agent.name ?? 'An agent'
+  const anyActive = active.mine || active.agents.length > 0
+  // Narrowed to nothing: one line says so, where every column would only say Nothing here.
+  const nothingFits = (!!words.length || narrowed.mine || narrowed.agents.length > 0) && !shownCards.length && !proposals.length
+  const onlyAgent = !active.mine && active.agents.length === 1 ? active.agents[0] : undefined
+  const activeName = !anyActive ? 'Everyone' : active.mine && !active.agents.length ? 'Mine' : onlyAgent ? nameOf(onlyAgent) : 'Some agents'
 
   // Over the board, the activity panel closes on Escape, as anything else laid over it does.
   useEffect(() => {
@@ -219,9 +268,9 @@ export function Flow() {
   const viewItems = (): MenuItem[] => {
     const tick = (on: boolean) => (on ? <Check size={14} /> : <span className="menu-tick-space" />)
     return [
-      { label: 'Everyone', icon: tick(!active), onSelect: () => choose('') },
-      ...(me ? [{ label: 'Mine', icon: tick(active === 'mine'), onSelect: () => choose('mine') }] : []),
-      ...filterAgents.map((a) => ({ label: a.name, icon: tick(active === `agent:${a.id}`), onSelect: () => choose(`agent:${a.id}`) })),
+      { label: 'Everyone', icon: tick(!anyActive), onSelect: () => chooseFilter(noFilter) },
+      ...(me ? [{ label: 'Mine', icon: tick(active.mine && !active.agents.length), onSelect: () => chooseFilter({ mine: true, agents: [] }) }] : []),
+      ...agentsOnBoard.map(({ agent }) => ({ label: agent.name, icon: tick(onlyAgent === agent.id), onSelect: () => chooseFilter({ mine: false, agents: [agent.id] }) })),
     ]
   }
 
@@ -229,22 +278,16 @@ export function Flow() {
     <div className={`flow${feedOpen ? ' feed-open' : ''}`}>
       <div className="flow-main">
         <div className="board-bar">
-          {attention.length > 0 && <WaitingStrip rows={attention} onOpen={() => setWaitingOpen(true)} />}
           <div className="board-tools">
             {filtering && (
               <>
-                <div className="board-filters" role="group" aria-label="Show only">
-                  {me && <button type="button" aria-pressed={active === 'mine'} onClick={() => choose(active === 'mine' ? '' : 'mine')}>Mine</button>}
-                  {filterAgents.map((a) => {
-                    const key = `agent:${a.id}`
-                    return <button key={a.id} type="button" aria-pressed={active === key} onClick={() => choose(active === key ? '' : key)}><AgentAvatar agent={a} size={16} /> {a.name}</button>
-                  })}
-                </div>
-                <button type="button" className={`button small board-view${active ? ' on' : ''}`} aria-haspopup="menu" aria-expanded={viewOpen} aria-label={`Show only: ${activeName}`} onClick={(event) => { if (openMenuUnder(event, viewItems(), { onClose: () => setViewOpen(false) })) setViewOpen(true) }}>
+                <BoardFilters search={search} onSearch={chooseSearch} filter={active} onFilter={chooseFilter} agents={agentsOnBoard} me={!!me} />
+                <button type="button" className={`button small board-view${anyActive ? ' on' : ''}`} aria-haspopup="menu" aria-expanded={viewOpen} aria-label={`Show only: ${activeName}`} onClick={(event) => { if (openMenuUnder(event, viewItems(), { onClose: () => setViewOpen(false) })) setViewOpen(true) }}>
                   <ListFilter size={14} aria-hidden="true" /><span>{activeName}</span><ChevronDown size={14} aria-hidden="true" />
                 </button>
               </>
             )}
+            {attention.length > 0 && <WaitingStrip rows={attention} onOpen={() => setWaitingOpen(true)} />}
             <div className="board-tools-end">
               {proposals.length > 0 && (
                 <button type="button" className="button quiet small distilled-toggle" onClick={() => chooseDistilled(!showDistilled)}>
@@ -260,13 +303,19 @@ export function Flow() {
           </div>
         </div>
 
+        {nothingFits && (
+          <p className="board-none" role="status">
+            No cards match these filters.
+            <button type="button" className="text-button" onClick={() => { chooseSearch(''); chooseFilter(noFilter) }}>Clear filters</button>
+          </p>
+        )}
         <StageSwitch counts={stageCounts} board={board} />
 
         <LayoutGroup>
           <div className="columns" ref={board}>
-            <QuietCommit view={`${narrowed}|${boardDistilled}|${boardOlder}`} pending={pending} />
+            <QuietCommit view={`${view}|${boardDistilled}|${boardOlder}`} pending={pending} />
             {columns.map(({ stage, cards: here, older }) => (
-              <Column key={stage.id} view={`${narrowed}|${boardDistilled}`} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={boardOlder} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
+              <Column key={stage.id} view={`${view}|${boardDistilled}`} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={boardOlder} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
             ))}
           </div>
         </LayoutGroup>
@@ -709,9 +758,10 @@ const CardView = memo(function CardView({ card, stage, appear }: { card: Card; s
 
   return (
     // The whole card opens it for a pointer, and its title's button for a keyboard or a screen reader: a button can't hold the card's others.
+    // Its older activity, when the state left some out, is asked for as it's about to be opened (components/preload.ts).
     // Measured for a layout animation only when it moves column or starts or stops asking: every card on the board is
     // measured each time, so measuring as its agent's steps came in kept a busy board's main thread full.
-    <motion.article layout layoutId={card.id} layoutDependency={`${stage}|${asks ? 'asks' : ''}`} className={`card ${stage}${asks ? ' asks' : ''}${card.stopped || stoppedBlock(card) ? ' stopped' : ''}`} onClick={() => openItem(card.id)} onContextMenu={(e) => openMenu(e, cardMenuItems(card, store, openItem, split, may))} transition={spring} initial={appear ? { opacity: 0, scale: 0.96 } : false} animate={{ opacity: 1, scale: 1 }}>
+    <motion.article layout layoutId={card.id} layoutDependency={`${stage}|${asks ? 'asks' : ''}`} className={`card ${stage}${asks ? ' asks' : ''}${card.stopped || stoppedBlock(card) ? ' stopped' : ''}`} {...preloadOn(() => store.histories.preload(card))} onClick={() => openItem(card.id)} onContextMenu={(e) => openMenu(e, cardMenuItems(card, store, openItem, split, may))} transition={spring} initial={appear ? { opacity: 0, scale: 0.96 } : false} animate={{ opacity: 1, scale: 1 }}>
       <div className="card-top">
         <span className="card-facts">
           <span className="mono" title={card.jira ? `Its Jira issue: ${card.jira.key}` : card.issue ? `Its issue: #${card.issue.number} in ${card.issue.repo}` : undefined}>{cardNumber(card) ?? binder?.name}</span>

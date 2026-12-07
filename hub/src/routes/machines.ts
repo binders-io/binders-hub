@@ -167,6 +167,7 @@ export async function machineRoutes(app: FastifyInstance, context: Context) {
 export function windowsInstaller(publicUrl: string) {
   const hub = publicUrl.replace(/\/$/, '').replace(/[^\w:/.@%+~-]/g, '')
   return `# Binders: installs (or updates) the runner and its binders command for ${hub}, then runs binders with what was passed.
+#   & ([scriptblock]::Create((irm ${hub}/install.ps1))) login       (your binders in a terminal, signed in as you)
 #   & ([scriptblock]::Create((irm ${hub}/install.ps1))) add --token bnd_... --workspace C:\\code\\app
 #   & ([scriptblock]::Create((irm ${hub}/install.ps1))) join bnj_...
 $ErrorActionPreference = 'Stop'
@@ -187,6 +188,7 @@ if (($UserPath -split ';') -notcontains $Bin) { [Environment]::SetEnvironmentVar
 if (($env:Path -split ';') -notcontains $Bin) { $env:Path = "$Bin;$env:Path" }
 Write-Host 'Done: binders is installed. A new window has it on its PATH.'
 if ($args.Count -gt 0) { & $Command @args; if ($LASTEXITCODE) { throw "binders stopped with $LASTEXITCODE" } }
+else { Write-Host "Next: binders login, to sign in to $Hub as you. Then binders help lists what it does." }
 `
 }
 
@@ -200,6 +202,7 @@ export function installer(publicUrl: string, runnerUrl?: string) {
   const runner = runnerUrl ? runnerUrl.replace(/[^\w:/.@%+~-]/g, '') : '$HUB/runner/binders-runner.mjs'
   return `#!/bin/sh
 # Binders: installs (or updates) the runner and its \`binders\` command for ${hub}, then runs binders with what was passed.
+#   curl -fsSL ${hub}/install | sh -s -- login        (your binders in a terminal, signed in as you)
 #   curl -fsSL ${hub}/install | sh -s -- add --token bnd_… --workspace ~/code/app
 #   curl -fsSL ${hub}/install | sh -s -- join bnj_…
 set -e
@@ -221,5 +224,6 @@ for d in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin /opt/homebrew/bin; do
 done
 if [ -n "$LINKED" ]; then echo "✓ binders is installed ($LINKED/binders)"; else echo "✓ binders is installed in ~/.binders/bin. To type just binders: echo 'export PATH=\\"\\$HOME/.binders/bin:\\$PATH\\"' >> ~/.zshrc"; fi
 if [ $# -gt 0 ]; then exec "$DIR/bin/binders" "$@"; fi
+echo "Next: binders login, to sign in to $HUB as you. Then binders help lists what it does."
 `
 }

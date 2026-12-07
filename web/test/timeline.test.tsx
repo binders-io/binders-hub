@@ -37,8 +37,9 @@ describe('The timeline', () => {
     await mount(<UIContext.Provider value={ui}><Timeline /></UIContext.Provider>)
     const lanes = [...document.querySelectorAll('.tl-lane')].map((l) => l.getAttribute('aria-label'))
     expect(lanes).toEqual(['Waiting on you', 'Agents working'])
-    expect(screen.getByText('approve its change set')).toBeTruthy()
-    expect(screen.getByText('running the tests')).toBeTruthy()
+    // What comes next is on the rail, and under the card's title for a phone, where the rail has no room for it.
+    expect(screen.getAllByText('approve its change set').map((e) => e.className)).toEqual(['tl-side-next tl-next-you', 'tl-next tl-next-you'])
+    expect(screen.getAllByText('running the tests')).toHaveLength(2)
     expect(document.querySelector('.tl-chip-you')!.textContent).toContain('1 waiting on you')
     expect(document.querySelector('.tl-row .tl-seg.tl-approval.open')).toBeTruthy()
   })

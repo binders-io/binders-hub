@@ -1,32 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
-import { call } from '../../data/api'
-import type { SpaceView } from '../../data/model'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { space } from '../../data/space'
-import { useHub, useStore } from '../../data/store'
+import type { SpacesView } from '../../data/spaces'
+import { useActions, useHub, useStore } from '../../data/store'
 import { attempt } from '../../components/Toast'
 
 // What the sections of this binder's group have in common: the binder as the hub lists it, who may change it, and when a
 // change was just kept. The parts of them that are on screen are in shared.tsx.
 
-export interface SpacesView {
-  spaces: SpaceView[]
-  mayCreate: boolean
-}
+export type { SpacesView }
 
-/** The binder you're in, as the hub lists it, and what comes of changing it. */
+/**
+ * The binder you're in, as the hub lists it, and what comes of changing it. The list is the store's (data/spaces.ts): it
+ * shows what's known at once and asks the hub again as it mounts, one request however many sections ask.
+ */
 export function useSpaces() {
   const { state } = useStore()
-  const [view, setView] = useState<SpacesView>()
-  const refresh = () => void call<SpacesView>('GET', '/api/spaces').then((found) => { if (Array.isArray(found?.spaces)) setView(found) }).catch(() => {})
-  useEffect(refresh, [])
+  const list = useActions().spaces
+  const view = useSyncExternalStore(list.subscribe, list.get)
+  useEffect(() => void list.ask(), [list])
   const here = view?.spaces.find((s) => s.id === (state.me?.space ?? space))
-  /** Does something to the binders, and keeps the list it answers with. */
+  /** Does something to the binders, and keeps the list it answers with, for every section showing it. */
   const change = async <T extends Partial<SpacesView>>(work: () => Promise<T>) => {
     const done = await attempt(work)
-    if (done && Array.isArray(done.spaces)) setView(done as SpacesView)
+    if (done && Array.isArray(done.spaces)) list.set(done as SpacesView)
     return done
   }
-  return { view, here, change, refresh }
+  return { view, here, change, refresh: list.again }
 }
 
 /**

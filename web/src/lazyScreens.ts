@@ -23,6 +23,8 @@ export function lazyScreen<K extends string, P extends object>(load: () => Promi
   }
   /** Fetches its code ahead, so it's drawn at once when it's opened. */
   Screen.preload = fetch
+  /** Whether its code is here, so opening it draws it at once. */
+  Screen.here = () => here !== undefined
   return Screen
 }
 
@@ -45,7 +47,7 @@ export const Account = screen(() => import('./screens/Account'), 'Account')
 export const BrainScreen = screen(() => import('./screens/Brain'), 'BrainScreen')
 export const Network = screen(() => import('./screens/Network').then((m) => ({ Network: m.Network })), 'Network')
 
-const byScreen: Partial<Record<Route['screen'], { preload: () => Promise<unknown> }>> = {
+const byScreen: Partial<Record<Route['screen'], { preload: () => Promise<unknown>; here: () => boolean }>> = {
   home: Home, flow: Flow, notes: Notes, changes: ChangeSets, delivery: Delivery, timeline: Timeline, work: Work,
   agents: Agents, settings: Settings, account: Account, brain: BrainScreen, network: Network,
 }
@@ -55,6 +57,9 @@ export function preloadScreen(screen: Route['screen']) {
   // One that fails is tried again as it's drawn, and says so then.
   void byScreen[screen]?.preload().catch(() => undefined)
 }
+
+/** Whether a screen's code is here: going to it then draws it at once, where one still on its way keeps the last. */
+export const screenIsHere = (screen: Route['screen']) => !!byScreen[screen]?.here()
 
 /** The style guide, for whoever looks for it: never fetched ahead with the screens. */
 export const KitPage = lazy(() => import('./kit/KitPage').then((module) => ({ default: module.KitPage })))
@@ -68,14 +73,18 @@ export function prefetchScreens() {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
   if (connection?.saveData) return () => {}
   let stopped = false
+  const idle = window.requestIdleCallback ?? ((work: () => void) => window.setTimeout(work, 1500))
   const run = async () => {
     for (const load of [...loaders, loadDocs]) {
       if (stopped) return
       // One that fails is tried again when it's opened, and says so then.
       await load().catch(() => undefined)
     }
+    // Then, quiet again, the first note's editor and document are made once where no one sees them (editor/warm.tsx).
+    const quiet = () => new Promise((done) => idle(done))
+    await quiet()
+    if (!stopped) await import('./editor/warm').then((module) => module.warmNotes(quiet)).catch(() => undefined)
   }
-  const idle = window.requestIdleCallback ?? ((work: () => void) => window.setTimeout(work, 1500))
   idle(() => void run())
   return () => { stopped = true }
 }

@@ -333,6 +333,9 @@ describe('adding a machine with one line', () => {
 
       assert.match(installer('http://hub.test'), /exec "\$DIR\/bin\/binders" "\$@"/)
       assert.match(windowsInstaller('http://hub.test'), /& \$Command @args/)
+      // Run with nothing after it, it's the person's own binders command: it says how to sign in.
+      assert.match(installer('http://hub.test'), /Next: binders login, to sign in to \$HUB as you/)
+      assert.match(windowsInstaller('http://hub.test'), /Next: binders login, to sign in to \$Hub as you/)
     } finally {
       await set.close()
     }

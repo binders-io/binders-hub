@@ -35,3 +35,20 @@
 .agent-card > header h3 { grid-column: 2; grid-row: 1; min-width: 0; }
 .agent-card > header .agent-pulse { grid-column: 3; grid-row: 1; margin-left: 0; }
 .agent-card > header .agent-meta { grid-column: 2 / 4; grid-row: 2; }
+
+/* Agents not heard from in two weeks: folded under the rest, their cards as they are, a little quieter. Styles of its
+   own: the Revoked list's reach every summary, paragraph and list inside it, which here would be the cards'. */
+.agents-quiet { margin-top: var(--space-24); }
+.agents-quiet > summary { display: flex; align-items: center; gap: 4px; padding: 6px 0; list-style: none; cursor: pointer; font: 600 var(--font-13)/1.4 var(--body); color: var(--muted); }
+.agents-quiet > summary::-webkit-details-marker { display: none; }
+.agents-quiet > summary::before { content: ""; width: 5px; height: 5px; margin: 0 6px 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--dur-fast); }
+.agents-quiet[open] > summary::before { transform: rotate(45deg); }
+.agents-quiet > summary .count { margin-left: 6px; }
+.agents-quiet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 6px 0 14px; }
+.agents-quiet-head p { margin: 0; max-width: 68ch; font-size: var(--font-12); }
+.agents-quiet-head .confirm-button { flex: none; }
+.agents-quiet .agent-grid .agent-card { opacity: 0.82; }
+.agents-quiet .agent-grid .agent-card:hover, .agents-quiet .agent-grid .agent-card:focus-within { opacity: 1; }
+@media (max-width: 640px) {
+  .agents-quiet-head { flex-direction: column; }
+}

@@ -166,6 +166,12 @@ export function cronPreset(cron: string): Preset {
   return days === '*' ? { kind: 'daily', time } : days === '1-5' ? { kind: 'weekdays', time } : { kind: 'weekly', day: Number(days), time }
 }
 
+/**
+ * When a schedule runs, in its time zone and the 24-hour clock its rule is said in ("Every day at 09:00"): the next run
+ * beside it said "09:00 AM".
+ */
+export const runAt = (at: Date, tz: string) => at.toLocaleString(undefined, { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
 /** When it runs, in words: "Weekdays at 09:00", "Every hour at :15", or the cron itself. */
 export function describeCron(cron: string): string {
   const p = cronPreset(cron)

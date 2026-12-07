@@ -44,10 +44,10 @@ export function ReasoningPicker() {
     <label className="reasoning-pick" title="How hard the agent reasons over it. Auto: low for a small change, medium for a mid-sized one, high for a big one. Codex and Claude Code follow it.">
       <Brain size={13} aria-hidden />
       <select id="reasoning-level" aria-label="Reasoning" value={level} onChange={(e) => pick(e.target.value as Reasoning)}>
-        <option value="auto">Auto</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High</option>
+        <option value="auto">Auto reasoning</option>
+        <option value="low">Low reasoning</option>
+        <option value="medium">Medium reasoning</option>
+        <option value="high">High reasoning</option>
       </select>
     </label>
   )

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from 'react'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agent, card, entry, hear, hubState, me, mount, standInHub, standInRoute } from './harness'
@@ -159,6 +160,15 @@ describe('cards that ask the same thing', () => {
     expect(window.location.hash).toBe('#/work/c2')
   })
 
+  it('are one row from the list’s first frame, before the hub has said so', async () => {
+    setup(3, asked)
+    // The hub hasn't answered yet: the page works the groups out from its own state, as the hub does.
+    standInRoute('GET', '/api/brain/first', () => new Promise(() => {}))
+    await mount(home())
+    expect(screen.getByRole('region', { name: 'Waiting on you' }).querySelector('ul.waiting')!.children).toHaveLength(1)
+    expect(screen.getByText('3 cards ask the same thing')).toBeTruthy()
+  })
+
   it('has one draft for all of them, which Send to all 3 puts to every card', async () => {
     const { sent } = setup(3, { ...asked, drafts: [draft({ card: 'c2' })] })
     await mount(home())
@@ -234,6 +244,41 @@ describe('keeping the drafts fresh', () => {
     const before = loads.length
     await hear({ type: 'entries', entries: [entry(2, { type: 'card.update', id: 'c2', fields: { needsYou: 'Which name?', stage: 'blocked', agentId: 'a1' } })] })
     await waitFor(() => expect(loads.length).toBe(before + 1))
+  })
+})
+
+describe('going back to Home', () => {
+  /** Home that a button takes away and brings back, in a store that stays. */
+  function Away() {
+    const [on, setOn] = useState(true)
+    return <><button type="button" onClick={() => setOn(!on)}>Away</button>{on && home()}</>
+  }
+  const topRows = () => screen.getByRole('region', { name: 'Waiting on you' }).querySelector('ul.waiting')!.children.length
+
+  it('draws cards that ask the same thing as one row from its first frame, without asking again', async () => {
+    const { loads } = setup(3, { gathered: [group()] })
+    await mount(<Away />)
+    expect(await screen.findByText('3 cards ask the same thing')).toBeTruthy()
+    const asked = loads.length
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    // Before any answer could come: the group is there, and there was no ask to answer.
+    expect(topRows()).toBe(1)
+    expect(screen.getByText('3 cards ask the same thing')).toBeTruthy()
+    expect(loads.length).toBe(asked)
+  })
+
+  it('asks again once the answer is a minute old', async () => {
+    const { loads } = setup(3, { gathered: [group()] })
+    await mount(<Away />)
+    await screen.findByText('3 cards ask the same thing')
+    const asked = loads.length
+    const now = Date.now()
+    const later = vi.spyOn(Date, 'now').mockReturnValue(now + 61_000)
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    await waitFor(() => expect(loads.length).toBe(asked + 1))
+    later.mockRestore()
   })
 })
 

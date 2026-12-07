@@ -14,8 +14,12 @@ import { Toast } from './components/Toast'
 import { SideAgents } from './components/SideAgents'
 import { InboxButton } from './components/InboxButton'
 import { openRow, useNotifications, useWaiting, waitingFor } from './data/notify'
-import { Account, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Network, Notes, prefetchScreens, Settings, Timeline, Work } from './lazyScreens'
+import { Account, Agents, BrainScreen, ChangeSets, Delivery, Flow, Home, KitPage, Network, Notes, prefetchScreens, screenIsHere, Settings, Timeline, Work } from './lazyScreens'
 import { newSpec } from './data/specs'
+import { sidebarNote } from './data/lastNote'
+import { preloadOn } from './components/preload'
+import { preloadBrain } from './data/brain'
+import { preloadAccess } from './components/noteAccess'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { UIContext, type UI } from './ui'
 import { SignIn } from './screens/SignIn'
@@ -151,7 +155,7 @@ const countTitle = (screen: Route['screen'], n: number) => (screen === 'agents' 
 const inMenu = (counts: Partial<Record<Route['screen'], number>>) => nav.filter((n) => n.route.screen !== 'agents' && !tabs.some((t) => t.screen === n.route.screen)).reduce((sum, n) => sum + (counts[n.route.screen] ?? 0), 0)
 
 export default function App() {
-  const [route, moving] = useRoute()
+  const [route, moving] = useRoute(screenIsHere)
   const store = useActions()
   const binders = useHub((state) => state.binders)
   const signedOut = useHub((state) => state.signedOut)
@@ -181,6 +185,17 @@ export default function App() {
   useNotifications(waitingAll, openRow)
   usePageTitle(route, signedOut, forAttention(waitingAll).length)
   const [binder, setBinder] = useBinder(useMemo(() => binders.map((b) => b.id), [binders]))
+  // Pointing at Specs in the sidebar starts loading the note it opens, as pointing at a note in the list does.
+  const notesPreload = preloadOn(() => {
+    const note = sidebarNote(store.current(), binder)
+    if (!note) return
+    store.preloadNote(note.id)
+    preloadAccess(note)
+  })
+  // And pointing at Brain asks for who answers, the models and the conversation, so it's drawn with them. On a phone's tab
+  // bar, a finger on either does the same, a moment before the tap.
+  const brainPreload = preloadOn(() => preloadBrain(store.brain))
+  const preloads: Partial<Record<Route['screen'], ReturnType<typeof preloadOn>>> = { notes: notesPreload, brain: brainPreload }
   const [splitting, setSplitting] = useState<string>()
   const [claudeCode, setClaudeCode] = useState(false)
   // What ⌘K asked, for the Brain to answer: not in the address, so a question stays out of the browser's history.
@@ -321,7 +336,7 @@ export default function App() {
                   const on = n.route.screen === route.screen
                   const count = counts[n.route.screen]
                   return (
-                    <a key={n.label} href={href(n.route)} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined} title={rail ? (count ? `${n.label} · ${countTitle(n.route.screen, count)}` : n.label) : undefined}>
+                    <a key={n.label} href={href(n.route)} {...(on ? undefined : preloads[n.route.screen])} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined} title={rail ? (count ? `${n.label} · ${countTitle(n.route.screen, count)}` : n.label) : undefined}>
                       <Icon size={16} strokeWidth={2.2} />
                       <span>{n.label}</span>
                       {count ? <em className={`count count-${n.route.screen}`} title={countTitle(n.route.screen, count)}>{count}</em> : n.key ? <Kbd>{n.key}</Kbd> : null}
@@ -405,7 +420,7 @@ export default function App() {
             const Icon = item.icon
             const on = route.screen === t.screen || (t.screen === 'flow' && route.screen === 'work')
             return (
-              <a key={t.screen} href={href(item.route)} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined}>
+              <a key={t.screen} href={href(item.route)} {...(on ? undefined : preloads[t.screen])} className={on ? 'on' : undefined} aria-current={on ? 'page' : undefined}>
                 <i className="tab-icon" aria-hidden="true"><Icon size={20} strokeWidth={on ? 2.3 : 2} /></i>
                 <span>{t.label}</span>
                 {counts[t.screen] ? <em className={`count count-${t.screen}`} title={countTitle(t.screen, counts[t.screen]!)}>{counts[t.screen]}</em> : null}

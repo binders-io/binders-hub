@@ -1,7 +1,7 @@
 import { applyChange as apply, type Change, type Entry, type HubState, type Outgoing } from '../../../shared/state.ts'
 import { forWire, isOld, leftCard, type Activity, type Card, type Presence } from '../../../shared/work.ts'
 import { lightNote, type Note } from '../../../shared/notes.ts'
-import { firstEvent } from './first'
+import { firstEvent } from './firstEvent'
 import { heardEvent } from './listen'
 import { space, spaceHeaders } from './space'
 

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BrainPanel } from '../src/components/BrainPanel'
 import { HubOptionsPanel } from '../src/components/HubOptionsPanel'
 import { me, mount, standInHub } from './harness'
+import { forgetHubModel, knownHubModel } from '../src/data/hubModel'
 
 // Settings → Inference providers, Agents and Who gets in: sections of rows, each saying how it stands, pressed (by an admin) to change it
 // in a dialog; switches for what's on or off; everyone else sees the same rows as they are.
@@ -38,6 +39,16 @@ function brainHub(admin = true, brain: object = { provider: 'machine', summarize
 }
 
 describe('Settings → Inference providers', () => {
+  it('tells a note’s chat whether the hub has a model to answer with, as it reads it', async () => {
+    forgetHubModel()
+    brainHub()
+    await waitFor(() => expect(knownHubModel()).toBe(true))
+    cleanup()
+    forgetHubModel()
+    brainHub(true, { provider: 'off' })
+    await waitFor(() => expect(knownHubModel()).toBe(false))
+  })
+
   it('lists your machines as a table, each saying what it serves and whether it’s linked, and opens one to remove it', async () => {
     const sent = brainHub()
     const table = await screen.findByRole('table', { name: 'Your machines' })

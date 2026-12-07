@@ -136,6 +136,24 @@ describe('talking with the hub about a note', () => {
     expect(asked[1]).toEqual({ question: 'and the second?', turns: [{ role: 'user', text: 'What is open?' }, { role: 'assistant', text: 'About What is open?. It is open.' }] })
   })
 
+  it('asks the hub once whether it has a model, for the notes opened in the minute after, and asks again after that', async () => {
+    await open()
+    await waitFor(() => expect(picker().value).toBe('hub'))
+    const asks = () => harness.calledOn().filter((c) => c === 'GET /api/brain').length
+    expect(asks()).toBe(1)
+    // Another note opened: the hub isn't asked, and its chat is with the hub from the start.
+    cleanup()
+    await harness.mount(<NoteChat note={{ id: 'n2' }} agents={[agent()]} />)
+    expect(picker().value).toBe('hub')
+    expect(asks()).toBe(1)
+    cleanup()
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now + 61_000)
+    await harness.mount(<NoteChat note={{ id: 'n3' }} agents={[agent()]} />)
+    await waitFor(() => expect(asks()).toBe(2))
+    vi.restoreAllMocks()
+  })
+
   it('keeps the chat for the visit: closing the panel and coming back finds it, until it’s cleared', async () => {
     await open()
     await waitFor(() => expect(picker().value).toBe('hub'))
@@ -178,5 +196,23 @@ describe('talking with the hub about a note', () => {
     await say('tighten the second section')
     await waitFor(() => expect(sent).toEqual([{ agentId: 'a2', text: 'tighten the second section' }]))
     expect(asked).toEqual([])
+  })
+})
+
+describe('the box to type in', () => {
+  it('is its two rows’ height while empty, without measuring the page, and grows with what’s typed', async () => {
+    const measured = vi.spyOn(window, 'getComputedStyle')
+    await open()
+    // Found without asking for its role, which measures it too.
+    const box = document.getElementById('chat-text') as HTMLTextAreaElement
+    // Measuring it as the note opened laid out the whole page while it was still being drawn.
+    expect(measured.mock.calls.filter(([element]) => element === box)).toEqual([])
+    expect(box.style.height).toBe('')
+    fireEvent.change(box, { target: { value: 'A question' } })
+    expect(measured.mock.calls.some(([element]) => element === box)).toBe(true)
+    expect(box.style.height).toBe('40px')
+    fireEvent.change(box, { target: { value: '' } })
+    expect(box.style.height).toBe('')
+    measured.mockRestore()
   })
 })

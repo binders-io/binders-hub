@@ -2160,6 +2160,41 @@ describe('GitHub’s webhooks', () => {
     await github.close()
   })
 
+  it('asks GitHub about a set’s pull requests side by side as it’s opened, and not again for a while', async () => {
+    const github = await fakeGitHub()
+    const { url, hub, actions, close } = await setUp({ github })
+    const you = api(url, await signIn(url))
+    await you('POST', '/api/changes', { client: 'tab-1234', changes: [{ id: 'r', change: { type: 'binder.put', binder: { id: 'b1', name: 'Server', repo: 'acme/web' } } }] })
+    const made = await you('POST', '/api/agents', { name: 'Builder' })
+    const builder = await agentClient(url, made.body.token)
+    for (const n of [7, 8, 9]) {
+      const card = await you('POST', '/api/cards', { binderId: 'b1', title: `Card ${n}`, meantFor: made.body.agent.id })
+      await builder.call('claim_task', { id: card.body.id })
+      await builder.call('complete_task', { id: card.body.id, summary: 'Done.', pull_request: `acme/web#${n}` })
+    }
+    const set = hub.state.changeSets.find((s) => s.prIds.includes('acme/web#9'))!
+    const asked = () => github.calls.filter((c) => c.method === 'GET' && /^\/repos\/acme\/web\/pulls\/\d+$/.test(c.path)).length
+    github.world.mergeable[8] = 'dirty'
+    github.world.pullDelayMs = 200
+    const before = asked()
+    const started = Date.now()
+    const checked = await you('POST', `/api/sets/${set.id}/check`)
+    assert.equal(checked.status, 200, JSON.stringify(checked.body))
+    assert.ok(Date.now() - started < 450, `three at 200 ms each, side by side: ${Date.now() - started} ms`)
+    assert.equal(asked() - before, 3)
+    assert.equal(hub.state.pulls.find((p) => p.id === 'acme/web#8')!.mergeable, 'conflicts')
+    // Opened again, or by someone else, within the half minute: GitHub isn't asked again.
+    await you('POST', `/api/sets/${set.id}/check`)
+    assert.equal(asked() - before, 3)
+    // After it, it is.
+    actions.lookAgainMs = 0
+    await you('POST', `/api/sets/${set.id}/check`)
+    assert.equal(asked() - before, 6)
+    await builder.client.close()
+    await close()
+    await github.close()
+  })
+
   it('sends GitHub the approver’s own approval as they approve, so repos whose rules want a review merge', async () => {
     const github = await fakeGitHub()
     const { url, hub, actions, close } = await setUp({ github })

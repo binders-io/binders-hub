@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { agent, card, hubState, me, settle } from './harness'
 import { phoneQuery } from '../src/components/bits'
@@ -53,7 +54,7 @@ async function load(state = busy, over: { hold?: boolean; answer?: (question: st
     return (over.answer ?? ((question: string) => ({ answer: { text: '', parts: [{ text: `The answer to ${question}`, sources: [] }] }, sources: [], searchedBy: 'words' })))((body as { question: string }).question)
   }) as { question: string; everywhere: boolean }[]
   const show = (provide: UI = ui()) => harness.mount(<UIContext.Provider value={provide}><BrainScreen /></UIContext.Provider>)
-  return { ...harness, show, asked, release }
+  return { ...harness, show, asked, release, BrainScreen, UIContext }
 }
 const box = () => screen.getByRole('textbox', { name: 'Ask or tell the Brain' }) as HTMLTextAreaElement
 const rail = () => within(screen.getByRole('complementary', { name: 'Now' }))
@@ -427,6 +428,29 @@ describe('who answers', () => {
     fireEvent.change(menu(), { target: { value: 'hub' } })
     await waitFor(() => expect(chosen).toEqual([{ choice: 'hub' }]))
     await waitFor(() => expect(menu().value).toBe('hub'))
+  })
+
+  it('is there as the Brain comes back, with the conversation so far, before the hub has answered again', async () => {
+    const { mount, standInRoute, BrainScreen, UIContext } = await load()
+    standInRoute('GET', '/api/brain/mine', () => mine())
+    const result = { answer: { text: '', parts: [{ text: 'Sam books it.', sources: [] }] }, sources: [], searchedBy: 'words' }
+    standInRoute('GET', '/api/brain/conversation', () => ({ turns: [{ question: 'Who books it?', result, everywhere: true }] }))
+    function Away() {
+      const [here, setHere] = useState(true)
+      return <UIContext.Provider value={ui()}>{here && <BrainScreen />}<button type="button" onClick={() => setHere((was) => !was)}>Away</button></UIContext.Provider>
+    }
+    await mount(<Away />)
+    await waitFor(() => expect(menu()).toBeTruthy())
+    await screen.findByText('Sam books it.')
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    expect(screen.queryByRole('textbox', { name: 'Ask or tell the Brain' })).toBeNull()
+    // The hub is slow to answer this time: what was known is drawn meanwhile, the scope it was asked with too.
+    standInRoute('GET', '/api/brain/mine', () => new Promise(() => {}))
+    standInRoute('GET', '/api/brain/conversation', () => new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    expect(menu().value).toBe('auto')
+    expect(screen.getByText('Sam books it.')).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: 'Every binder I’m in' }) as HTMLInputElement).checked).toBe(true)
   })
 
   it('is the menu of models alone on a hub that doesn’t say who answers', async () => {

@@ -9,6 +9,7 @@ import { GitHubConnection } from '../hub/src/githubConnection.ts'
 import { Hub } from '../hub/src/hub.ts'
 import { MemoryKV } from '../hub/src/kv.ts'
 import { MemoryLog } from '../hub/src/log.ts'
+import { OptionsStore } from '../hub/src/options.ts'
 import { Sealer } from '../hub/src/secrets.ts'
 import { buildServer } from '../hub/src/server.ts'
 import { Spaces, type Space, type SpaceInfo } from '../hub/src/spaces.ts'
@@ -152,7 +153,9 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   // Maya has connected her GitHub to Wrenfield's app, so the screens read as hers would: the word is a stand-in, never sent
   // anywhere that answers.
   await auth.githubFor(demoPeople[0], demoBinder.space, 'demo')
-  const app = await buildServer(spaces, { auth, brain: brains }, { publicUrl: url, webDir })
+  // The hub's options at their defaults, as a new hub has them: without them, Who gets in and Agents in Settings couldn't load.
+  const hubOptions = await new OptionsStore(new MemoryKV()).load()
+  const app = await buildServer(spaces, { auth, options: hubOptions, brain: brains }, { publicUrl: url, webDir })
   await app.listen({ port, host: '127.0.0.1' })
 
   // The agents show as listening, as they would with their runners on, for as long as this runs.

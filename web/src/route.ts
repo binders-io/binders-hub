@@ -1,5 +1,4 @@
 import { useEffect, useState, useTransition } from 'react'
-import { flushSync } from 'react-dom'
 
 export type Route =
   | { screen: 'home' }
@@ -44,23 +43,23 @@ export function go(route: Route) {
   window.location.hash = href(route)
 }
 
-/** The route, and whether the next screen is still on its way: until it's here, the one you're on stays. */
-export function useRoute() {
+/**
+ * The route, and whether the next screen is still on its way: until its code is here, the one you're on stays. A screen
+ * whose code is here (`drawnAtOnce`) is drawn in the task the address changed in: going through a transition cost it
+ * React's interruptible rendering, a third more script, and twice the time until it stopped changing.
+ */
+export function useRoute(drawnAtOnce: (screen: Route['screen']) => boolean = () => false) {
   const [route, setRoute] = useState(() => parse(window.location.hash))
   const [moving, startMoving] = useTransition()
   useEffect(() => {
+    // A screen fades in by its own style (99-design.css).
     const changed = () => {
       const next = parse(window.location.hash)
-      // Going to another screen crossfades it in, where the browser can and motion is welcome; a note to a note, or a
-      // card to a card, is the same screen and just changes.
-      const crossing = next.screen !== current.screen && 'startViewTransition' in document && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      current = next
-      if (crossing) (document as Document & { startViewTransition: (update: () => void) => unknown }).startViewTransition(() => flushSync(() => setRoute(next)))
+      if (drawnAtOnce(next.screen)) setRoute(next)
       else startMoving(() => setRoute(next))
     }
-    let current = parse(window.location.hash)
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
-  }, [])
+  }, [drawnAtOnce])
   return [route, moving] as const
 }

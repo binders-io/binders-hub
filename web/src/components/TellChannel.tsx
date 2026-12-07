@@ -4,7 +4,7 @@ import { Megaphone } from 'lucide-react'
 import { call } from '../data/api'
 import { attempt } from './Toast'
 import { ConfirmButton } from './ConfirmButton'
-import { ago } from './bits'
+import { askedWords } from './bits'
 import { Saved } from '../screens/settings/shared'
 import { useSaved } from '../screens/settings/access'
 import { Dialog, Row, Rows, Section, Status } from '../kit'
@@ -21,7 +21,7 @@ interface TellStatus {
 function lastLine(status: TellStatus) {
   const last = status.last
   if (!last) return undefined
-  const said = `${last.ok ? 'The last post worked' : 'The last post didn’t work'} ${ago(last.at) === 'now' ? 'just now' : `${ago(last.at)} ago`}. ${last.answered}`
+  const said = `${last.ok ? 'The last post worked' : 'The last post didn’t work'} ${askedWords(last.at)}. ${last.answered}`
   return !last.ok && status.retryAt ? `${said} It tries again at ${new Date(status.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}; what’s waiting is posted then.` : said
 }
 

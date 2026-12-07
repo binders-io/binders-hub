@@ -6,6 +6,10 @@ import type { Activity, Agent, Card, Environment, Me, Note, Provider } from './m
 import { distillAsk, distillRoster, handMove, isOld, workModeOf, type Presence, type RunnerSettings } from '../../../shared/work.ts'
 import type { BlastRadius, BlastSymbol, TestOutcome } from '../../../shared/changeSet.ts'
 import { call } from './api'
+import { CardHistories } from './cardHistory'
+import { spacesCopy, type SpacesView } from './spaces'
+import { HubCopy } from './hubCopy'
+import { brainCopies, type BrainCopies } from './brain'
 import { askedReasoning } from '../components/Reasoning'
 import { attempt, failure, toast } from '../components/Toast'
 import { clientId, HubConnection, hold, holdCard as takeCard, keptCards, keptTexts, queue, receive, rememberCache, rememberOutbox, settled, shown, snapshot, startingSync, withHistory, type Connection, type Sync } from './sync'
@@ -134,6 +138,14 @@ export interface Actions {
   noteOpened: (noteId: string) => void
   /** A note's text from the hub, with its `editedAt`: one request at a time for each note, shared by whoever asks while it's out. */
   askForText: (noteId: string) => Promise<{ text: string; editedAt: string }>
+  /** Cards' whole activity, kept for the visit (cardHistory.ts). */
+  histories: CardHistories
+  /** The binders as the hub lists them, kept for the visit and shared by the screens that show them (spaces.ts). */
+  spaces: HubCopy<SpacesView>
+  /** What the Brain shows from the hub besides the state, kept for the visit (brain.ts). */
+  brain: BrainCopies
+  /** A note about to be opened (pointed at in a list): its text is asked for now and kept, if the state hasn't it. */
+  preloadNote: (noteId: string) => void
   /**
    * A finished card's detail, as the hub sent it (the card as the hub has it, whole), taken in here and never sent to the
    * hub. False when it wasn't taken: the card changed meanwhile (the feed is behind, or ahead), or it already has its detail.
@@ -284,6 +296,9 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
   const [recent] = useState(() => new Opened(held.get().sync.confirmed.notes.filter((n) => !n.left).map((n) => n.id)))
   // The same for old cards, whose detail the copy keeps for the last ones opened: to start with, those it had.
   const [askingCards] = useState(() => new Map<string, { at: number; answer: Promise<Card> }>())
+  const [histories] = useState(() => new CardHistories())
+  const [spaces] = useState(spacesCopy)
+  const [brain] = useState(brainCopies)
   const [recentCards] = useState(() => {
     const now = Date.now()
     return new Opened(held.get().sync.confirmed.cards.filter((c) => !c.left && isOld(c, now)).map((c) => c.id), keptCards)
@@ -456,7 +471,7 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
       })
       if (done) toast('Put back.')
     }
-    return {
+    const all: Actions = {
       current: now,
       addNote: (binderId, folderId, text = '# ') => {
         const id = newId('note')
@@ -541,6 +556,15 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
           })
         asking.set(noteId, { at: Date.now(), answer })
         return answer
+      },
+      histories,
+      spaces,
+      brain,
+      preloadNote: (noteId) => {
+        const note = now().notes.find((n) => n.id === noteId)
+        if (!note?.left || now().sync.connection === 'offline') return
+        // Its screen asks for the same text when it opens, and shares this request while it's out.
+        all.askForText(noteId).then((answer) => { all.holdNote(noteId, answer.text, answer.editedAt) }, () => undefined)
       },
       holdCard: (card) => {
         let took = false
@@ -708,7 +732,8 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
         if (await loadMe()) await hub.current?.start()
       },
     }
-  }, [held, change, flush, loadMe, recent, asking, recentCards, askingCards])
+    return all
+  }, [held, change, flush, loadMe, recent, asking, recentCards, askingCards, histories, spaces, brain])
 
   // A card held without its detail that isn't Done any more (it was moved back, or an agent took it up) is back on the
   // board and wanted whole wherever it's shown: asked for here, once for each card, and not again for a version of it
@@ -981,18 +1006,26 @@ export function useActions() {
  * after them. Until they're here, or if they don't come, it's what the state has.
  */
 export function useCardHistory(card: Card | undefined) {
+  const { histories } = useActions()
   const id = card?.id
-  const left = (card?.activityMore ?? 0) > 0
+  const more = card?.activityMore ?? 0
+  const left = more > 0
   const [got, setGot] = useState<{ id: string; activity: Activity[] }>()
   const [failed, setFailed] = useState(false)
   const [tries, setTries] = useState(0)
+  // Once it has the card's whole activity, it keeps it while the card is open, as lines drop out of the state.
+  const had = useRef<string>(undefined)
   useEffect(() => {
-    if (!id || !left) return
+    if (!id || !left || had.current === id) return
     let gone = false
     setFailed(false)
-    call<{ activity: Activity[] }>('GET', `/api/cards/${encodeURIComponent(id)}/activity`).then(
-      ({ activity }) => {
-        if (!gone) setGot({ id, activity })
+    // Kept from before (cardHistory.ts): shown at once below, and held here.
+    const before = histories.known(id, more)
+    void (before ? Promise.resolve(before) : histories.ask(id, more)).then(
+      (activity) => {
+        if (gone) return
+        had.current = id
+        setGot({ id, activity })
       },
       () => {
         if (!gone) setFailed(true)
@@ -1001,8 +1034,8 @@ export function useCardHistory(card: Card | undefined) {
     return () => {
       gone = true
     }
-  }, [id, left, tries])
-  const whole = got && got.id === id ? got.activity : undefined
+  }, [histories, id, left, more, tries])
+  const whole = got && got.id === id ? got.activity : id && left ? histories.known(id, more) : undefined
   const held = card?.activity
   const activity = useMemo(() => (held && whole ? withHistory(held, whole) : held ?? []), [held, whole])
   const again = useCallback(() => setTries((n) => n + 1), [])

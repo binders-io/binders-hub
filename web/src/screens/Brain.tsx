@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { ArrowUp, ArrowUpRight, Bot, Brain, Check, ChevronDown, Eye, FileText, Hand, LoaderCircle, MessageSquarePlus, Network, ScrollText, SquareKanban, Zap, type LucideIcon } from 'lucide-react'
 import { call } from '../data/api'
+import type { KeptTurn } from '../data/brain'
 import { useActions, useHub } from '../data/store'
 import { useMayChangeBinder } from './settings/access'
 import { attempt } from '../components/Toast'
@@ -17,7 +18,6 @@ import { space } from '../data/space'
 import { go } from '../route'
 import { useUI } from '../ui'
 import { readView, viewOffers } from '../../../shared/view.ts'
-import type { CatalogueModel } from '../../../shared/inference.ts'
 
 // The Brain: where the hub's questions and its doings meet. Ask it about this binder's notes and cards, or every
 // binder you're in, and it answers with the notes and cards the answer rests on numbered under it, and from how the work
@@ -101,27 +101,6 @@ let lastAsked = 0
 /** The model the conversation is asked of, while the page is open: '' for the hub's own. */
 let askModel = ''
 
-/**
- * Who answers this person's questions in this Binder (the hub's /api/brain/mine): what they chose ('auto', 'hub' or one
- * of their own agents), their own agents and whether each can answer now, the hub's model when it has one, and who
- * that comes to.
- */
-interface MyBrain {
-  choice: string
-  agents: { id: string; name: string; able: boolean; why?: string }[]
-  hub: { label: string } | null
-  using: { kind: 'agent'; id: string; name: string; able: boolean; why?: string } | { kind: 'hub'; label: string } | { kind: 'none' }
-}
-/** The conversation as this tab last had it, oldest first: shown at once when you come back, while the hub's is read again. */
-let history: Turn[] = []
-
-/** What the hub keeps of a turn: its question and what came of it. */
-interface Kept {
-  question: string
-  result: Result
-  everywhere: boolean
-}
-
 /** How many questions, with their answers, go along with a new one: the hub takes the last six. */
 const taken = 6
 /** The most of any one question or answer that goes along. */
@@ -159,7 +138,7 @@ function bySource(sources: Source[]) {
 const answerText = (parts: { text: string; sources: number[] }[]) => parts.map((part) => part.text).join('').trim()
 
 /** The conversation so far, as the hub takes it with a new question: what was asked and what was answered, the latest few. */
-const earlier = (list: Turn[]) => list.slice(-taken).flatMap((t) => [
+const earlier = (list: KeptTurn<Result>[]) => list.slice(-taken).flatMap((t) => [
   { role: 'user', text: t.question.slice(0, cutAt) },
   ...(t.result.answer ? [{ role: 'assistant', text: answerText(t.result.answer.parts).slice(0, cutAt) }] : []),
 ])
@@ -353,20 +332,23 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   const { binder } = useUI()
   const fresh = fromPalette && lastAsked !== fromPalette.at
   const [question, setQuestion] = useState(fresh ? fromPalette.question : '')
-  const [everywhere, setEverywhere] = useState(history.at(-1)?.everywhere ?? false)
+  // Who answers, the models it may ask and the conversation so far: the store's, kept for the visit (data/brain.ts), so
+  // the screen is drawn with what was known and asks again.
+  const kept = store.brain
+  const conversation = useSyncExternalStore(kept.conversation.subscribe, kept.conversation.get) as KeptTurn<Result>[] | undefined
+  const turns = useMemo(() => (conversation ?? []).map((t, i): Turn => ({ id: i + 1, question: t.question, result: t.result, everywhere: t.everywhere })), [conversation])
+  const [everywhere, setEverywhere] = useState(() => conversation?.at(-1)?.everywhere ?? false)
   // The model this conversation is asked of: the hub's, or any chat model the Binder may use, chosen here.
   const [model, setModel] = useState(askModel)
-  const [chatModels, setChatModels] = useState<CatalogueModel[]>([])
-  useEffect(() => {
-    void call<{ models?: CatalogueModel[] }>('GET', '/api/inference').then((r) => setChatModels(Array.isArray(r?.models) ? r.models.filter((m) => !m.hidden && m.jobs.includes('chat')) : []), () => undefined)
-  }, [])
+  const catalogue = useSyncExternalStore(kept.models.subscribe, kept.models.get)
+  const chatModels = useMemo(() => (catalogue ?? []).filter((m) => !m.hidden && m.jobs.includes('chat')), [catalogue])
   // Who answers: one of this person's own agents, on their machine, or the hub's model. Theirs to choose, kept by the
   // hub under their name. A hub from before this has none of it, and the menu is the models alone, as it was.
-  const [mine, setMine] = useState<MyBrain>()
-  const loadMine = useCallback(() => call<MyBrain>('GET', '/api/brain/mine').then((got) => { if (Array.isArray(got?.agents)) setMine(got) }, () => undefined), [])
+  const mine = useSyncExternalStore(kept.mine.subscribe, kept.mine.get)
   useEffect(() => {
-    void loadMine()
-  }, [loadMine])
+    void kept.models.ask()
+    void kept.mine.ask()
+  }, [kept])
   const answersWith = (value: string) => {
     // A model from the hub's catalogue is for this visit, as before; anything else is kept as who answers.
     if (value.startsWith('model:')) {
@@ -376,13 +358,12 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
     }
     askModel = ''
     setModel('')
-    void attempt(() => call('PUT', '/api/brain/mine', { choice: value })).then(() => loadMine())
+    void attempt(() => call('PUT', '/api/brain/mine', { choice: value })).then(() => kept.mine.again())
   }
   // Who a question goes to now, for saying so while it's on its way: an agent takes longer than a model the hub calls.
   const asksAgent = !model && mine?.using.kind === 'agent' ? mine.using : undefined
   // The question on its way, shown where its answer will be.
   const [pending, setPending] = useState<string>()
-  const [turns, setTurns] = useState(history)
   // On a narrow screen, which of the two is showing; the conversation stays where it was while the other does.
   const [tab, setTab] = useState<'talk' | 'now'>('talk')
   const [typing, setTyping] = useState(false)
@@ -402,39 +383,37 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   const reading = useRef<Promise<void>>(Promise.resolve())
   useEffect(() => {
     let current = true
-    reading.current = call<{ turns?: Kept[] }>('GET', '/api/brain/conversation').then((kept) => {
-      // Something answered meanwhile is the newest word: the hub's list will have it next time.
-      if (!current || changed.current || !kept?.turns) return
-      history = kept.turns.map((t, i) => ({ id: i + 1, question: t.question, result: t.result, everywhere: t.everywhere }))
-      setTurns(history)
-      if (history.length) setEverywhere(history.at(-1)!.everywhere)
-    }).catch(() => {})
+    reading.current = kept.conversation.ask().then(() => {
+      // The scope it was last asked with, unless something has been asked here meanwhile.
+      const last = kept.conversation.get()?.at(-1)
+      if (current && !changed.current && last) setEverywhere(last.everywhere)
+    })
     return () => { current = false }
-  }, [])
+  }, [kept])
 
   /** Sends a question. What's typed in the box is cleared once it's answered, unless the question didn't come from the box. */
   const send = useCallback(async (q: string, all: boolean, clear = true) => {
     const mine = ++asks.current
     setPending(q)
     await reading.current
-    const result = await attempt(() => call<Result>('POST', '/api/brain/ask', { question: q, everywhere: all, turns: earlier(history), ...(askModel ? { model: askModel } : {}) }))
+    const before = (kept.conversation.get() ?? []) as KeptTurn<Result>[]
+    const result = await attempt(() => call<Result>('POST', '/api/brain/ask', { question: q, everywhere: all, turns: earlier(before), ...(askModel ? { model: askModel } : {}) }))
     if (mine !== asks.current) return
     setPending(undefined)
     if (result) {
       changed.current = true
-      history = [...history, { id: (history.at(-1)?.id ?? 0) + 1, question: q, result, everywhere: all }]
-      setTurns(history)
+      // What the hub keeps too: it's there when you come back, before the hub has been asked again.
+      kept.conversation.set([...((kept.conversation.get() ?? []) as KeptTurn<Result>[]), { question: q, result, everywhere: all }])
       if (clear) setQuestion('')
     }
-  }, [])
+  }, [kept])
 
   // The hub forgets it, and so does this page.
   const startOver = async () => {
     if (!(await attempt(() => call('DELETE', '/api/brain/conversation')))) return
     asks.current++
     changed.current = true
-    history = []
-    setTurns(history)
+    kept.conversation.set([])
     setQuestion('')
   }
 
@@ -471,6 +450,12 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   useLayoutEffect(() => {
     const field = box.current
     if (!field) return
+    // Empty, it's its rows' height, which needs no measuring: measuring made the browser lay out the whole page while
+    // the screen was still being drawn.
+    if (!question) {
+      field.style.height = ''
+      return
+    }
     field.style.height = 'auto'
     const style = window.getComputedStyle(field)
     const line = parseFloat(style.lineHeight) || 22
@@ -480,9 +465,10 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
 
   // Coming back to the questions asked before, the latest is what's wanted; a new answer or a question on its way is
   // brought into view, as the box stays at the bottom and the page above it grows.
+  const cameBack = useRef(turns.length > 0)
   useEffect(() => {
     const column = scroller.current
-    if (column && history.length) column.scrollTop = column.scrollHeight
+    if (column && cameBack.current) column.scrollTop = column.scrollHeight
   }, [])
   const last = useRef({ turns: turns.length, pending })
   useEffect(() => {

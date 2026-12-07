@@ -35,12 +35,6 @@ export async function loadListeners(): Promise<ListenView> {
   return { listeners: Array.isArray(found?.listeners) ? found.listeners : [], mayManage: found?.mayManage === true }
 }
 
-/** What came in, newest first. */
-export async function loadFeed(): Promise<Outcome[]> {
-  const found = await call<{ rows?: Outcome[] } | undefined>('GET', '/api/listen/feed')
-  return Array.isArray(found?.rows) ? found.rows : []
-}
-
 /** Takes back what a row says was filed as a note, and gives the row as it is now. */
 export async function undoRow(id: string): Promise<Outcome> {
   const done = await call<{ row: Outcome }>('POST', `/api/listen/feed/${encodeURIComponent(id)}/undo`)

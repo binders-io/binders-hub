@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Entry } from '../../../shared/state.ts'
 import type { Card } from '../../../shared/work.ts'
+import { gather, waitsOnPerson, type Gathered } from '../../../shared/gather.ts'
 import type { Hub } from '../hub.ts'
 import type { KV } from '../kv.ts'
 import { log } from '../logger.ts'
@@ -27,15 +28,6 @@ export interface Draft {
   model?: string
 }
 
-/** Cards that wait on a person for the same thing: the same question, or work from one note. */
-export interface Gathered {
-  key: string
-  why: 'question' | 'note'
-  /** The question they share, or the note they came from. */
-  title: string
-  cards: string[]
-}
-
 /** How many drafts a Binder's model is asked for in an hour, and at one look. */
 export const draftsPerHour = 40
 export const draftsPerLook = 6
@@ -51,8 +43,6 @@ const clip = (text: string, most: number) => {
   return one.length > most ? `${one.slice(0, most - 1)}…` : one
 }
 
-/** Whether a card waits on a person for something the Brain can look at: an agent's question, or a stop. */
-export const waitsOnPerson = (card: Card) => !!card.needsYou || (!!card.stopped && card.stage === 'blocked')
 
 /** What a card is waiting for, as one string: a draft is for exactly this. */
 export const askOf = (card: Card) => short(`${card.needsYou ?? ''}\u0000${card.needsYou ? '' : `${card.stopped?.why ?? ''}\u0000${card.stopped?.times ?? 0}`}`)
@@ -84,33 +74,8 @@ export function readDraft(text: string): { kind: 'answer' | 'yours'; words: stri
   return { kind: found[1].toUpperCase() === 'FACT' ? 'answer' : 'yours', words: words.slice(0, 2000) }
 }
 
-const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-
-/**
- * The cards that wait for the same thing. First those asking the same question, word for word once case and
- * punctuation are set aside; then, among the rest, three or more that came from one note. A card is in one group.
- */
-export function gather(state: { cards: Card[]; notes: { id: string; title: string }[] }, waiting: Card[] = state.cards.filter(waitsOnPerson)): Gathered[] {
-  const groups: Gathered[] = []
-  const taken = new Set<string>()
-  const byQuestion = new Map<string, Card[]>()
-  for (const card of waiting) {
-    const asked = card.needsYou ? plain(card.needsYou) : ''
-    if (asked.length >= 8) byQuestion.set(asked, [...(byQuestion.get(asked) ?? []), card])
-  }
-  for (const [asked, cards] of byQuestion) {
-    if (cards.length < 2) continue
-    groups.push({ key: `question:${short(asked)}`, why: 'question', title: clip(cards[0].needsYou!, 200), cards: cards.map((c) => c.id) })
-    for (const card of cards) taken.add(card.id)
-  }
-  const byNote = new Map<string, Card[]>()
-  for (const card of waiting) if (card.noteId && !taken.has(card.id)) byNote.set(card.noteId, [...(byNote.get(card.noteId) ?? []), card])
-  for (const [noteId, cards] of byNote) {
-    if (cards.length < 3) continue
-    groups.push({ key: `note:${noteId}`, why: 'note', title: clip(state.notes.find((n) => n.id === noteId)?.title || 'One note', 200), cards: cards.map((c) => c.id) })
-  }
-  return groups
-}
+// Worked out in shared/gather.ts, which a browser uses too; named here as before.
+export { gather, waitsOnPerson, type Gathered }
 
 export class FirstAnswers {
   private hub: Hub

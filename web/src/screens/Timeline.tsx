@@ -179,6 +179,8 @@ function RowView({ row, now, at, span, picked, onPick }: { row: Row; now: number
           {pr ? `${pr.repo.split('/')[1]}#${pr.number}${row.pulls.length > 1 ? ` +${row.pulls.length - 1}` : ''}` : 'no pull request yet'}
           {row.who.length ? ` · ${row.who.join(', ')}` : ''}
         </span>
+        {/* On a phone, what comes next is a line of its own here: right of now on the rail it had a few letters. */}
+        {row.next && <span className={`tl-side-next tl-next-${row.lane}`}>{row.next}</span>}
       </div>
       <div className="tl-track">
         {rail.map((s, i) => <SegmentView key={i} segment={s} at={at} roomy={s.to - s.from >= span * 0.07} marked={row.markers.some((m) => Math.abs(m.at - s.from) <= span * 0.01)} />)}

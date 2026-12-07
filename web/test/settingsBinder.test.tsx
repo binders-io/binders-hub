@@ -293,6 +293,21 @@ describe('People', () => {
     expect(sent).toEqual([{ method: 'PUT', url: '/api/spaces/acme/members/bob', body: { role: 'admin' } }])
   })
 
+  it('asks the hub for the binders once as the settings open, and a change in one part reaches the others', async () => {
+    // A binder with no owner yet, for one of the hub's admins: the note at the top says so, from the same list People has.
+    const noOwner = { managers: [{ login: 'you', role: 'admin' }], members: [{ login: 'you', role: 'admin' }, bob] }
+    const owned = space({ role: 'admin', managers: [{ login: 'you', role: 'admin' }, { login: 'bob', role: 'owner' }], members: [{ login: 'you', role: 'admin' }, { ...bob, role: 'owner' }] })
+    const { sent } = hub({ section: 'people', role: 'admin', hubAdmin: true, spaceOver: noOwner, answers: { PUT: () => ({ spaces: [owned], mayCreate: true }) } })
+    const asked = vi.mocked(globalThis.fetch)
+    await mount(<Settings />)
+    await screen.findByText(/This binder has no owner yet/)
+    expect(asked.mock.calls.filter(([url]) => url === '/api/spaces')).toHaveLength(1)
+    fireEvent.change(await screen.findByLabelText('bob’s role'), { target: { value: 'owner' } })
+    await screen.findByText('Saved')
+    expect(sent).toEqual([{ method: 'PUT', url: '/api/spaces/acme/members/bob', body: { role: 'owner' } }])
+    await waitFor(() => expect(screen.queryByText(/This binder has no owner yet/)).toBeNull())
+  })
+
   it('adds people from one button in the header, and a dialog with the role they get', async () => {
     const said = toasts()
     const { sent } = hub({ section: 'people' })

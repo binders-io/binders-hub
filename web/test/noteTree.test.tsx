@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { lightNote } from '../../shared/notes.ts'
 import { hubState, mount, note, settle, standInHub, standInRoute } from './harness'
 import { ContextMenuHost } from '../src/components/ContextMenu'
 import { NoteTree, savedWords } from '../src/components/NoteTree'
@@ -28,6 +29,29 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+})
+
+describe('a note about to be opened', () => {
+  it('has its text, and whether you may change it when it’s locked, asked for once the mouse rests on it or it’s pressed', async () => {
+    cleanup()
+    standInHub(() => hubState({ notes: [note('n1', 'words'), lightNote({ ...note('terms', '# Terms'), locked: { by: 'priya', at: 'then' } })], cards: [] }))
+    const text = standInRoute('GET', '/api/notes/terms/text', () => ({ text: '# Terms', editedAt: 'then' }))
+    const access = standInRoute('GET', '/api/notes/terms/access', () => ({ mayChange: true }))
+    await opened()
+    const row = screen.getByRole('link', { name: /terms/ })
+    // Passed over on the way somewhere else: nothing.
+    fireEvent.pointerEnter(row, { pointerType: 'mouse' })
+    fireEvent.pointerLeave(row, { pointerType: 'mouse' })
+    await settle(120)
+    expect([text.length, access.length]).toEqual([0, 0])
+    fireEvent.pointerEnter(row, { pointerType: 'mouse' })
+    await settle(120)
+    expect([text.length, access.length]).toEqual([1, 1])
+    // Its text is held and the hub's answer kept: pressing it asks nothing again.
+    fireEvent.pointerDown(row)
+    await settle(20)
+    expect([text.length, access.length]).toEqual([1, 1])
+  })
 })
 
 describe('the notes tree without a right-click', () => {

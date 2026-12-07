@@ -4,6 +4,8 @@ import { createElement, useEffect, useRef, useState, type DragEvent, type ReactN
 import { ArrowUpRight, BookPlus, CheckSquare, ChevronRight, CloudUpload, FilePlus, LoaderCircle, FileText, BookMarked, Lock, Folder as FolderIcon, FolderOpen, FolderCog, FolderInput, FolderPlus, Link2, Pencil, Search, Settings2, Trash2, X } from 'lucide-react'
 import { MenuButton } from '../kit'
 import { copyNoteLink, sendAndSumItems, useSendTargets } from './NoteControls'
+import { preloadAccess } from './noteAccess'
+import { preloadOn } from './preload'
 import { openMenu, openMenuUnder, type MenuItem } from './ContextMenu'
 import { ConfirmButton } from './ConfirmButton'
 import { FolderRuleDialog } from './FolderRules'
@@ -320,6 +322,13 @@ export function NoteTree({ currentId }: { currentId: string }) {
   /** A row's ⋯: its right-click menu, on hover with a mouse and always there for a finger or a keyboard. */
   const more = (name: string, items: () => MenuItem[]) => <MenuButton className="tree-more" label={`Actions for ${name}`} items={items} />
 
+  // A note about to be opened (components/preload.ts): its text, and whether you may change it if it's locked, are
+  // asked for then, so it opens with them.
+  const preloading = (note: Note) => preloadOn(() => {
+    store.preloadNote(note.id)
+    preloadAccess(note)
+  })
+
   const noteRow = (note: Note, depth: number, path?: string) => {
     drawn.push(note.id)
     const isSelected = selected.has(note.id)
@@ -347,6 +356,7 @@ export function NoteTree({ currentId }: { currentId: string }) {
         onDragEnd={() => { setDropOn(undefined); letGo() }}
         {...dropProps(`in-${note.id}`, note.binderId, note.folderId)}
         onContextMenu={(event) => openMenu(event, noteMenu(note))}
+        {...preloading(note)}
       >
         {guides.has(note.id) ? <BookMarked size={16} className="tree-icon" aria-label="The binder’s guide" /> : standing ? <SpecRing written={standing.written} ready={standing.ready} /> : <FileText size={16} className="tree-icon" />}
         <span className="tree-label">

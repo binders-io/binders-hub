@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { CalendarClock, FileText, Pause, Play, Trash2, TriangleAlert, Zap } from 'lucide-react'
-import { cronPreset, defaultStaleHours, describeCron, nextRun, presetCron, weekdays, type Preset, type Schedule } from '../../../shared/schedule.ts'
+import { cronPreset, defaultStaleHours, describeCron, nextRun, presetCron, runAt, weekdays, type Preset, type Schedule } from '../../../shared/schedule.ts'
 import { call } from '../data/api'
 import { nameFor, useStore } from '../data/store'
 import { href } from '../route'
@@ -12,14 +12,14 @@ import { attempt, toast } from './Toast'
 import { ago } from './bits'
 import { useMayChangeBinder } from '../screens/settings/access'
 
-// Scheduled runs: a note run as a card on a timer, for an agent. Set from the note (its Schedule button), and listed
-// with every other schedule on the Agents page.
+// Scheduled runs: a note run as a card on a timer, for an agent. Set from the note's settings, and listed with every
+// other schedule on the Agents page.
 
 const stageWords: Record<string, string> = { proposed: 'Proposed', ready: 'Waiting for an agent', working: 'Running', blocked: 'Blocked', review: 'In review' }
 
 const here = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
-const when = (at: Date, tz: string) => at.toLocaleString(undefined, { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+const when = runAt
 
 /** The next few times a rule fires, or why it can't. */
 function upcoming(cron: string, tz: string, count = 3): { times: Date[]; error?: string } {

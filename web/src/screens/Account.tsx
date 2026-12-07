@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { AppWindow, KeyRound, Link2, LogOut, Plug, SquareTerminal, TriangleAlert } from 'lucide-react'
+import { AppWindow, KeyRound, Link2, LogOut, Plug, SquareTerminal, Terminal, TriangleAlert } from 'lucide-react'
 import { call } from '../data/api'
 import { useStore } from '../data/store'
 import { Dialog, EmptyState, Guided, PageHeader, Row, Rows, Section, Skeleton } from '../kit'
@@ -12,6 +12,7 @@ import { NotifySwitch } from '../components/NotifySwitch'
 import { SettingsLink } from '../components/SettingsLink'
 import { claudeCodeCommand, claudeCodeName } from '../components/ClaudeCode'
 import { CopyButton } from './settings/shared'
+import { BindersCommand } from '../components/BindersCommand'
 
 /**
  * You, wherever you are on the hub: who you're signed in as, your notifications, where your captures go, your GitHub
@@ -44,6 +45,9 @@ export function Account() {
         <CaptureHome />
         <YourGitHub />
         <Apps tokens={tokens} />
+        <Section title="The binders command" lead="Your binders in a terminal: ask them, read and write notes, take and finish cards. One line installs it and signs you in.">
+          <BindersCommand />
+        </Section>
         <McpConnections tokens={tokens} />
       </div>
     </div>
@@ -161,10 +165,17 @@ function McpConnections({ tokens: { tokens, revoke, refresh } }: { tokens: Token
           <Guided key="connect" title="Connect a client" question="Which client?" onClose={() => setConnecting(false)}
             options={[
               { id: 'claude', icon: <SquareTerminal size={18} />, name: 'Claude Code', line: 'One command to paste. It signs in through the browser.', recommended: true },
+              { id: 'cli', icon: <Terminal size={18} />, name: 'The binders command', line: 'Your binders in a terminal. One line installs it and signs you in.' },
               { id: 'other', icon: <Link2 size={18} />, name: 'Another MCP client', line: 'Give it the hub’s address. It signs in through the browser.' },
               { id: 'token', icon: <KeyRound size={18} />, name: 'A client that can’t sign in', line: 'A token of your own, for its MCP config.', disabled: !here },
             ]}
-            steps={(id) => id === 'claude'
+            steps={(id) => id === 'cli'
+              ? [{
+                title: 'Install the binders command',
+                content: <BindersCommand />,
+                footer: (nav) => <button type="button" className="button primary" onClick={nav.close}>Done</button>,
+              }]
+              : id === 'claude'
               ? [{
                 title: 'Paste this in a terminal',
                 content: (

@@ -32,6 +32,23 @@ const opened = async (text: string) => {
   return live
 }
 
+describe('a locked note', () => {
+  it('opens to read, and takes typing in the same editor once you may change it', () => {
+    const ref = createRef<EditorHandle>()
+    const props = { text: '# Terms', onChange: () => {}, links, marks, raw: false, noteId: 'n1' }
+    const { rerender } = render(<MarkdownEditor ref={ref} {...props} readOnly />)
+    const view = ref.current!.view()!
+    expect(view.state.readOnly).toBe(true)
+    expect(view.contentDOM.getAttribute('contenteditable')).toBe('false')
+    rerender(<MarkdownEditor ref={ref} {...props} readOnly={false} />)
+    expect(ref.current!.view()).toBe(view)
+    expect(view.state.readOnly).toBe(false)
+    expect(view.contentDOM.getAttribute('contenteditable')).toBe('true')
+    rerender(<MarkdownEditor ref={ref} {...props} readOnly />)
+    expect(view.state.readOnly).toBe(true)
+  })
+})
+
 describe('a note’s lists', () => {
   it('hangs each item’s wrapped lines under its words, a step in for each level, whatever the note has for spaces', () => {
     const view = open('- top\n    - inner\n        - deepest\n\n1. one\n10. ten\n\n- [ ] a task\n\nwords', () => {})

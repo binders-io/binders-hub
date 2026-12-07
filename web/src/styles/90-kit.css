@@ -18,6 +18,8 @@
 .section-text { display: grid; gap: 2px; min-width: 0; }
 .section-title { margin: 0; font: 700 var(--font-16)/var(--leading-16) var(--display); letter-spacing: -0.005em; overflow-wrap: anywhere; }
 .section-lead { margin: 0; max-width: 62ch; font-size: var(--font-13); line-height: var(--leading-13); color: var(--muted); }
+/* A link in a section's opening, as in a row's line: the browser's own blue stood out on its own. */
+.section-lead a { color: var(--text-2); text-underline-offset: 2px; }
 .section-action { flex: none; display: flex; gap: var(--space-8); }
 .section > .disclosure { margin-top: calc(-1 * var(--space-4)); }
 /* One frame, clipped to its corners without becoming a scroller, so a table's header can still stick to the page. */

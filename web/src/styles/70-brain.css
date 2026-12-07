@@ -108,8 +108,10 @@
 /* Nothing to send yet: a quiet grey, never a pale tint of the main colour. */
 .ask-send:disabled { background: var(--fill-2); color: var(--faint); cursor: default; }
 .ask-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4) var(--space-16); min-height: 28px; }
-.ask-scope { justify-self: start; font-size: var(--font-13); color: var(--muted); }
-.ask-follows { margin: 0; font-size: var(--font-12); line-height: var(--leading-12); color: var(--faint); }
+/* As tall as the menu of who answers beside it, so the row is the same height before the menu comes and after. */
+.ask-scope { justify-self: start; min-height: 30px; font-size: var(--font-13); color: var(--muted); }
+/* A line of its own, whether the menu of who answers is there yet or not: when it came, it used to push this down a line and the box above it up. */
+.ask-follows { flex-basis: 100%; margin: 0; font-size: var(--font-12); line-height: var(--leading-12); color: var(--faint); }
 .ask-new { margin-right: calc(-1 * var(--space-8)); }
 
 /* The rail, Now: three sections of the kit's, each a title with its count and one card of rows. */

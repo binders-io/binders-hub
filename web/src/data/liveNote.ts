@@ -186,9 +186,16 @@ export class LiveNote {
   }
 }
 
-/** The notes open in editors in this tab, kept in step with the live feed. */
+/**
+ * How long a note's document is kept once no editor has it, still following the live feed, so going back to the note
+ * fetches nothing; and how many are kept so. Before, each visit to a note fetched its whole document again.
+ */
+export const restMs = 5 * 60_000
+export const restingAtMost = 4
+
+/** The notes open in editors in this tab, and the last few closed, kept in step with the live feed. */
 export class LiveNotes {
-  private open = new Map<string, { live: LiveNote; users: number }>()
+  private open = new Map<string, { live: LiveNote; users: number; resting?: ReturnType<typeof setTimeout> }>()
   private source: Source
 
   constructor(source: Source) {
@@ -199,6 +206,8 @@ export class LiveNotes {
   take(noteId: string) {
     const known = this.open.get(noteId)
     if (known) {
+      clearTimeout(known.resting)
+      known.resting = undefined
       known.users++
       return known.live
     }
@@ -211,8 +220,21 @@ export class LiveNotes {
   release(live: LiveNote) {
     const known = this.open.get(live.noteId)
     if (!known || known.live !== live || --known.users > 0) return
+    // Kept a while, last in the map, so the longest resting are first: past the most kept, they go.
+    known.resting = setTimeout(() => this.drop(live.noteId), restMs)
     this.open.delete(live.noteId)
-    live.close()
+    this.open.set(live.noteId, known)
+    const resting = [...this.open].filter(([, k]) => k.resting)
+    for (const [id] of resting.slice(0, Math.max(0, resting.length - restingAtMost))) this.drop(id)
+  }
+
+  /** A note no editor has: its document goes. */
+  private drop(noteId: string) {
+    const known = this.open.get(noteId)
+    if (!known || known.users > 0) return
+    clearTimeout(known.resting)
+    this.open.delete(noteId)
+    known.live.close()
   }
 
   get(noteId: string) {
@@ -229,9 +251,12 @@ export class LiveNotes {
     }
   }
 
-  /** After a snapshot of the hub's state, when the feed between was missed. */
+  /** After a snapshot of the hub's state, when the feed between was missed: kept ones no editor has go, rather than be fetched. */
   refresh() {
-    for (const { live } of this.open.values()) void live.refresh()
+    for (const [id, { live, users }] of [...this.open]) {
+      if (users > 0) void live.refresh()
+      else this.drop(id)
+    }
   }
 
   reset(noteIds: Iterable<string>) {

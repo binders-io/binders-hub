@@ -69,11 +69,15 @@ describe('Settings → Listeners', () => {
     await mount(<Settings />)
     await screen.findByText('Support form')
     expect(row('Support form').textContent).toContain('An address to post to')
-    expect(row('Support form').textContent).toContain('Notes go to Inbox')
+    // Only one that's On files notes; one in Watch says it files nothing yet.
+    expect(row('Support form').textContent).toContain('Files nothing yet, would file in Inbox')
     expect(row('Support form').textContent).toContain('Watch')
     expect(row('Release notes').textContent).toContain('A feed the hub reads')
+    expect(row('Release notes').textContent).toContain('Notes go to')
     expect(row('Release notes').textContent).toContain('On')
     expect(row('Repo issues').textContent).toContain('GitHub issues')
+    expect(row('Repo issues').textContent).toContain('Would file in')
+    expect(row('Repo issues').textContent).not.toContain('Notes go to')
     expect(row('Repo issues').textContent).toContain('Off')
     // A new one starts in Watch, and the opening says so.
     expect(screen.getByText(/starts in Watch/)).toBeTruthy()

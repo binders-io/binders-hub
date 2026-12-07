@@ -1,0 +1,54 @@
+/* The board's filters, as a tracker's board has them (components/BoardFilters.tsx): a search, Only mine, and the
+   agents in a list to tick under one button. One row, with what waits on you beside it when there's room. */
+.board-filters { flex-wrap: nowrap; gap: var(--space-8); }
+.board-filters > button,
+.board-agents > button { flex: none; }
+
+.board-search { flex: none; display: inline-flex; align-items: center; gap: 6px; width: 220px; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--muted); background: transparent; transition: border-color var(--dur-fast), width var(--dur-fast) var(--ease-out); cursor: text; }
+.board-search:hover { border-color: var(--line-strong); }
+.board-search:focus-within,
+.board-search.on { width: 260px; border-color: var(--line-strong); color: var(--text); }
+.board-search:focus-within { outline: var(--focus-ring); outline-offset: 0; }
+.board-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; font: 500 var(--font-12)/1 var(--body); color: var(--text); }
+.board-search input::placeholder { color: var(--muted); }
+
+.board-filters .board-chip.on { border-color: var(--line-strong); background: var(--selected); color: var(--text); box-shadow: var(--selected-shadow); font-weight: 600; }
+.board-chip-label { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-chip-faces { display: inline-flex; }
+.board-chip-faces .avatar + .avatar { margin-left: -5px; box-shadow: 0 0 0 2px var(--panel); }
+.board-filters .board-clear { height: 28px; padding: 0 6px; border: 0; border-radius: var(--r-sm); color: var(--muted); }
+.board-filters .board-clear:hover { color: var(--text); }
+
+.board-agents { position: relative; flex: none; }
+.board-pop { position: absolute; z-index: var(--z-popover); top: calc(100% + 6px); left: 0; width: 300px; max-height: min(440px, 60vh); display: flex; flex-direction: column; padding: var(--space-4); border-radius: var(--r); background: var(--pop-bg); box-shadow: var(--shadow-pop); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.board-pop-find { display: flex; align-items: center; gap: 6px; height: 32px; margin: 2px 2px 4px; padding: 0 10px; border-radius: var(--r-sm); border: 1px solid var(--line); color: var(--muted); }
+.board-pop-find:focus-within { border-color: var(--line-strong); color: var(--text); }
+.board-pop-find input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; padding: 0; font: 500 var(--font-13)/1 var(--body); color: var(--text); }
+.board-pop ul { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
+.board-pop li label { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: var(--r-sm); font-size: var(--font-13); color: var(--text); cursor: pointer; }
+.board-pop li label:hover { background: var(--hover); }
+.board-pop li input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; }
+.board-pop li label:focus-within { outline: var(--focus-ring); outline-offset: -2px; }
+.board-pop-tick { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--surface); }
+.board-pop li label.on .board-pop-tick { border-color: var(--accent); background: var(--accent); }
+.board-pop .avatar { flex: none; border-radius: 5px; }
+.board-pop-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-pop-name em { font-style: normal; color: var(--muted); }
+.board-pop-count { flex: none; min-width: 20px; text-align: right; font-size: var(--font-12); font-variant-numeric: tabular-nums; color: var(--muted); }
+.board-pop-none { padding: var(--space-8) 10px; font-size: var(--font-13); color: var(--muted); }
+.board-pop footer { display: flex; justify-content: flex-end; padding: var(--space-4) 6px 2px; margin-top: var(--space-4); border-top: 1px solid var(--line); }
+.board-pop footer .text-button { display: inline-flex; align-items: center; gap: 4px; font-size: var(--font-12); }
+
+/* Narrower: the search gives way first. */
+@media (max-width: 1200px) { .board-search { width: 170px; } .board-search:focus-within, .board-search.on { width: 210px; } }
+
+/* One row: the filters, what waits on you, then Activity at the end. What waits takes the room left, and goes to a
+   line of its own first on a narrow window. */
+.board-bar .board-tools { flex-wrap: wrap; row-gap: var(--space-8); }
+.board-tools .waiting-strip { order: 0; flex: 1 1 280px; max-width: 460px; }
+@media (max-width: 900px) { .board-tools .waiting-strip { order: -1; flex: 1 1 100%; max-width: 100%; } }
+
+.board-none { flex: none; display: flex; align-items: center; gap: var(--space-8); margin: var(--space-12) var(--space-24) 0; font-size: var(--font-13); color: var(--muted); }
+.board-filters .board-pop footer .text-button { height: auto; padding: 4px 6px; border: 0; border-radius: var(--r-sm); }
+.board-pop li label:focus-within { outline: none; }
+.board-pop li label:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: -2px; }

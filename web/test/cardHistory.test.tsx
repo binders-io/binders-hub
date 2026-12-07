@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { calledOn, card, entry, hear, hubState, mount, standInHub, standInRoute } from './harness'
+import { calledOn, card, entry, hear, hubState, mount, settle, standInHub, standInRoute } from './harness'
+import { useActions } from '../src/data/store'
+import { CardHistories } from '../src/data/cardHistory'
 import { Work } from '../src/screens/Work'
 import { withHistory } from '../src/data/sync'
 import { UIContext } from '../src/ui'
@@ -20,6 +23,14 @@ const comments = () => Array.from(document.querySelectorAll('.conversation li p'
 /** A card with its two newest lines and five left out, as the hub sends it. */
 const trimmed = () => hubState({ cards: [card('c1', 'review', { activity: [said(4), said(5)], activityMore: 3 })] })
 const whole = [1, 2, 3, 4, 5].map((n) => said(n))
+
+/** The card's page opened and closed again in the same page, as going to the board and back does, and pointed at first. */
+function OpenAndClose() {
+  const store = useActions()
+  const [open, setOpen] = useState(false)
+  const point = () => store.histories.preload(store.current().cards.find((c) => c.id === 'c1')!)
+  return <>{open ? <><button onClick={() => setOpen(false)}>close</button><Work id="c1" /></> : <><button onClick={point}>point</button><button onClick={() => setOpen(true)}>open</button></>}</>
+}
 
 beforeEach(() => {
   window.location.hash = ''
@@ -88,6 +99,43 @@ describe('a card’s page', () => {
     await waitFor(() => expect(comments()).toHaveLength(5))
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     expect(asked()).toBe(2)
+  })
+
+  it('shows all of it at once when the card is opened again, without asking again', async () => {
+    standInHub(trimmed)
+    standInRoute('GET', '/api/cards/c1/activity', () => ({ activity: whole }))
+    await mount(<UIContext.Provider value={ui}><OpenAndClose /></UIContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    await waitFor(() => expect(comments()).toHaveLength(5))
+    fireEvent.click(screen.getByRole('button', { name: 'close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    expect(comments()).toHaveLength(5)
+    await settle(50)
+    expect(asked()).toBe(1)
+  })
+
+  it('has it already when the card was pointed at before it opened', async () => {
+    standInHub(trimmed)
+    standInRoute('GET', '/api/cards/c1/activity', () => ({ activity: whole }))
+    await mount(<UIContext.Provider value={ui}><OpenAndClose /></UIContext.Provider>)
+    fireEvent.click(screen.getByRole('button', { name: 'point' }))
+    fireEvent.click(screen.getByRole('button', { name: 'point' }))
+    await waitFor(() => expect(asked()).toBe(1))
+    await settle(20)
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    expect(comments()).toEqual(['comment 1', 'comment 2', 'comment 3', 'comment 4', 'comment 5'])
+    await settle(50)
+    expect(asked()).toBe(1)
+  })
+
+  it('keeps what the hub sent only while it covers the lines the state leaves out', async () => {
+    standInRoute('GET', '/api/cards/c1/activity', () => ({ activity: whole }))
+    const histories = new CardHistories()
+    expect(histories.known('c1', 3)).toBeUndefined()
+    await histories.ask('c1', 3)
+    expect(histories.known('c1', 3)).toEqual(whole)
+    // Two more lines dropped out of the state since: they'd be in neither.
+    expect(histories.known('c1', 5)).toBeUndefined()
   })
 
   it('asks for nothing when the state left nothing out, as one from before this, or a short card’s, doesn’t', async () => {

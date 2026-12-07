@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Agent, Card } from '../data/model'
 import type { Chat } from '../../../shared/work.ts'
 import { AgentAvatar } from './bits'
@@ -32,6 +32,9 @@ const duration = (ms: number) => {
   const minutes = Math.round(ms / 60_000)
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`
 }
+
+/** The chart's width when it was last drawn: Home drawn again starts at it, so there's nothing to change once measured. */
+let lastWidth = 800
 
 /** Where the numbers come from, for their tooltip. */
 const usageHelp = 'What each run reported when it ended: Claude Code and Codex say how many tokens a run used, and Claude Code what it would cost at API list prices. That isn’t what a Claude subscription bills. Runners before 0.4 don’t send tokens.'
@@ -102,11 +105,21 @@ export function AgentActivity({ agents, cards, chats }: { agents: Agent[]; cards
   }, [agents, cards, chats, now])
 
   const box = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(800)
-  useEffect(() => {
-    if (!box.current) return
-    const watch = new ResizeObserver(([entry]) => setWidth(Math.max(240, Math.round(entry.contentRect.width))))
-    watch.observe(box.current)
+  const [width, setWidth] = useState(() => lastWidth)
+  // Measured before it's painted, and as it's resized: it was drawn at a width of its own and stretched to the panel's
+  // when it was first measured, a moment after Home showed, every time Home opened.
+  useLayoutEffect(() => {
+    const element = box.current
+    if (!element) return
+    const measure = (now: number) => {
+      if (now <= 0) return
+      lastWidth = Math.max(240, Math.round(now))
+      setWidth(lastWidth)
+    }
+    measure(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(([entry]) => measure(entry.contentRect.width))
+    watch.observe(element)
     return () => watch.disconnect()
   }, [])
 

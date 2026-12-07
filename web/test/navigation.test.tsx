@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { card, hubState, me, mount, settle, standInHub, standInRoute } from './harness'
+import { card, hubState, me, mount, note, settle, standInHub, standInRoute } from './harness'
+import { lightNote } from '../../shared/notes.ts'
 import App from '../src/App'
 import { phoneQuery } from '../src/components/bits'
 import { Palette } from '../src/components/Palette'
@@ -93,6 +94,53 @@ describe('the sidebar', () => {
     cleanup()
     await open('#/brain')
     expect(sidebar().getByRole('link', { name: /^Brain/ }).getAttribute('aria-current')).toBe('page')
+  })
+})
+
+describe('Specs in the sidebar', () => {
+  it('starts loading the note it opens once the mouse rests on it: the one you were last on in the binder', async () => {
+    cleanup()
+    const notes = [lightNote({ ...note('first', '# First'), binderId: 'b1' }), lightNote({ ...note('plans', '# Plans'), binderId: 'b1' })]
+    standInHub(() => hubState({ binders: [{ id: 'b1', name: 'Binder' }], notes, cards: [] }), spaces)
+    window.localStorage.setItem('binders-last-note:b1', 'plans')
+    const plans = standInRoute('GET', '/api/notes/plans/text', () => ({ text: '# Plans', editedAt: 'then' }))
+    const first = standInRoute('GET', '/api/notes/first/text', () => ({ text: '# First', editedAt: 'then' }))
+    await open('#/home')
+    const specs = sidebar().getByRole('link', { name: /^Specs/ })
+    // Passed over on the way somewhere else: nothing.
+    fireEvent.pointerEnter(specs, { pointerType: 'mouse' })
+    fireEvent.pointerLeave(specs, { pointerType: 'mouse' })
+    await settle(120)
+    expect([plans.length, first.length]).toEqual([0, 0])
+    fireEvent.pointerEnter(specs, { pointerType: 'mouse' })
+    await settle(120)
+    expect([plans.length, first.length]).toEqual([1, 0])
+    window.localStorage.removeItem('binders-last-note:b1')
+  })
+})
+
+describe('Brain in the sidebar', () => {
+  it('asks for who answers, the models, the conversation and what came in once the mouse rests on it, so the Brain is drawn with them', async () => {
+    const mine = standInRoute('GET', '/api/brain/mine', () => ({ choice: 'auto', agents: [{ id: 'a1', name: 'Agent', able: true }], hub: { label: 'hub-model' }, using: { kind: 'agent', id: 'a1', name: 'Agent', able: true } }))
+    const models = standInRoute('GET', '/api/inference', () => ({ models: [] }))
+    const conversation = standInRoute('GET', '/api/brain/conversation', () => ({ turns: [] }))
+    const feed = standInRoute('GET', '/api/listen/feed', () => ({ rows: [] }))
+    await open('#/home')
+    const brain = sidebar().getByRole('link', { name: /^Brain/ })
+    fireEvent.pointerEnter(brain, { pointerType: 'mouse' })
+    fireEvent.pointerLeave(brain, { pointerType: 'mouse' })
+    await settle(120)
+    expect([mine.length, models.length, conversation.length, feed.length]).toEqual([0, 0, 0, 0])
+    fireEvent.pointerEnter(brain, { pointerType: 'mouse' })
+    await settle(120)
+    expect([mine.length, models.length, conversation.length, feed.length]).toEqual([1, 1, 1, 1])
+    // Opened a moment later, it asks for none of them again, and the menu of who answers is there as it's drawn.
+    fireEvent.pointerDown(brain)
+    act(() => { window.location.hash = '#/brain' })
+    await screen.findByRole('textbox', { name: 'Ask or tell the Brain' })
+    expect(screen.getByRole('combobox', { name: 'Who answers' })).toBeTruthy()
+    await settle(50)
+    expect([mine.length, models.length, conversation.length, feed.length]).toEqual([1, 1, 1, 1])
   })
 })
 

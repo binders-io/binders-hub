@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hear, hubState, me, mount, standInHub } from './harness'
 import { CameIn } from '../src/brain/rail/CameIn'
@@ -126,6 +127,38 @@ describe('Came in, on the Brain’s rail', () => {
     expect(await screen.findByText(/Nothing has come in\./)).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Settings → Listeners' }).getAttribute('href')).toBe('#/settings/listeners')
     expect(screen.getByRole('heading', { name: /Came in/ }).textContent).toContain('0')
+  })
+
+  it('says when it couldn’t load what came in, and tries again when asked', async () => {
+    let fails = true
+    feedHub(() => [row('r1', { title: 'Printer is on fire' })])
+    const stand = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => (fails && String(url).startsWith('/api/listen/feed') ? new Response('{}', { status: 500 }) : stand(url, init))))
+    await mount(<CameIn />)
+    expect(await screen.findByText('Couldn’t load what came in.')).toBeTruthy()
+    fails = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Printer is on fire')).toBeTruthy()
+    expect(screen.queryByText('Couldn’t load what came in.')).toBeNull()
+  })
+
+  it('is there as the Brain comes back, before the hub has answered again', async () => {
+    let rows = [row('r1', { title: 'Printer is on fire' })]
+    const { state } = feedHub(() => rows)
+    function Away() {
+      const [here, setHere] = useState(true)
+      return <>{here && <CameIn />}<button type="button" onClick={() => setHere((was) => !was)}>Away</button></>
+    }
+    await mount(<Away />)
+    await screen.findByText('Printer is on fire')
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    expect(screen.queryByText('Printer is on fire')).toBeNull()
+    rows = [row('r2', { title: 'Second' }), ...rows]
+    fireEvent.click(screen.getByRole('button', { name: 'Away' }))
+    // No “Loading” between: what was known, at once.
+    expect(screen.getByText('Printer is on fire')).toBeTruthy()
+    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
+    expect(state.feeds).toBe(1)
   })
 
   it('gives a member the same line without the link', async () => {

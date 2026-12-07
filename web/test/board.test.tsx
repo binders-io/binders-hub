@@ -138,7 +138,7 @@ describe('the board’s tools', () => {
     expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Everyone', 'Mine', 'Builder'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Builder' }))
     expect(screen.queryByText('Nobody’s')).toBeNull()
-    expect(within(screen.getByRole('group', { name: 'Show only' })).getByRole('button', { name: 'Builder' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(screen.getByRole('group', { name: 'Filter the board' })).getByRole('button', { name: 'Agents: Builder' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Show only: Builder' })).toBeTruthy()
   })
 

@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Inbox, Mail } from 'lucide-react'
-import { loadFeed, undoRow, useHeard, type Outcome } from '../../data/listen'
-import { useHub } from '../../data/store'
+import { undoRow, useHeard, type Outcome } from '../../data/listen'
+import { useActions, useHub } from '../../data/store'
 import { askedWords } from '../../components/bits'
 import { SettingsLink } from '../../components/SettingsLink'
 import { useMayChangeBinder } from '../../screens/settings/access'
@@ -18,12 +18,15 @@ const mostRows = 30
  * The rail's third part: what came in through the Binder's listeners, newest first, and what the hub did with each.
  * It asks again whenever the hub says something was heard or taken back. A row that became a note opens it and, for
  * people who can change the Binder, can be taken back. Each is a row as the kit draws them: its title, where it came
- * from, the hub's line, and when, with Undo at its end.
+ * from, the hub's line, and when, with Undo at its end. What came in is the store's, kept for the visit and asked for as
+ * the Brain is pointed at in the sidebar (data/brain.ts): the rail is drawn with it, where it used to come a round trip later.
  */
 export function CameIn() {
-  const [rows, setRows] = useState<Outcome[]>([])
-  const [loaded, setLoaded] = useState(false)
+  const feed = useActions().brain.feed
+  const kept = useSyncExternalStore(feed.subscribe, feed.get)
+  const rows = kept ?? []
   const [failed, setFailed] = useState(false)
+  const loaded = kept !== undefined || failed
   const [more, setMore] = useState(false)
   // Which row is being taken back, and a row the hub refused to take back, with its words.
   const [undoing, setUndoing] = useState<string>()
@@ -31,20 +34,22 @@ export function CameIn() {
   const asked = useRef(0)
   const mayChange = useMayChangeBinder()
   const mayManage = useHub((state) => state.me?.role === 'owner' || state.me?.role === 'admin')
-  const load = () => {
-    // An answer that comes after a newer question was asked is out of date and is dropped.
+  // Whether the hub couldn't say, by the last time it was asked: an earlier time is out of date.
+  const asking = useCallback((ask: () => Promise<boolean>) => {
     const mine = ++asked.current
-    loadFeed().then((found) => { if (mine === asked.current) { setRows(found); setFailed(false); setLoaded(true) } }, () => { if (mine === asked.current) { setFailed(true); setLoaded(true) } })
-  }
-  useEffect(load, [])
-  useHeard(load)
+    void ask().then((ok) => { if (mine === asked.current) setFailed(!ok) })
+  }, [])
+  const load = () => asking(feed.ask)
+  useEffect(() => asking(feed.ask), [asking, feed])
+  // Something was heard or taken back: what was asked before is older.
+  useHeard(() => asking(feed.again))
 
   const undo = async (row: Outcome) => {
     setUndoing(row.id)
     setRefused(undefined)
     try {
       const done = await undoRow(row.id)
-      setRows((was) => was.map((r) => (r.id === row.id ? done : r)))
+      feed.set((feed.get() ?? []).map((r) => (r.id === row.id ? done : r)))
     } catch (error) {
       setRefused({ id: row.id, why: error instanceof HubError ? error.message : 'Couldn’t take it back. Try again in a moment.' })
     }

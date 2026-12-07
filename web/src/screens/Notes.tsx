@@ -9,7 +9,7 @@ import { linksOf, textOf } from '../data/noteText'
 import { specProgress } from '../data/specs'
 import { cardPrompt } from '../data/prompts'
 import type { Card, Note } from '../data/model'
-import { ago, usePhone } from '../components/bits'
+import { ago, askedWords, usePhone } from '../components/bits'
 import { isModelAgent, modelReady } from '../components/modelAgent'
 import { attempt, toast } from '../components/Toast'
 import { NoteViews, type NoteView } from '../components/NoteViews'
@@ -31,30 +31,19 @@ import { openMenu } from '../components/ContextMenu'
 import { cardMenuItems } from '../components/CardMenu'
 import { NoteSettingsDialog, NoteWorkSummary } from '../components/NoteSettings'
 import { useMayChangeBinder } from './settings/access'
+import { lastNote, rememberNote, sidebarNote } from '../data/lastNote'
 import { EmptyState, Skeleton } from '../kit'
 
 const spring = { type: 'spring', stiffness: 380, damping: 34 } as const
 
-
-const lastKey = (binder: string) => `binders-last-note:${binder}`
-const lastNote = (binder: string) => {
-  try { return window.localStorage.getItem(lastKey(binder)) ?? undefined } catch { return undefined }
-}
-const rememberNote = (binderId: string, noteId: string) => {
-  try {
-    window.localStorage.setItem(lastKey(binderId), noteId)
-    window.localStorage.setItem(lastKey('all'), noteId)
-  } catch { /* only a convenience */ }
-}
 
 /**
  * Which note to show: the one asked for. With none asked for (Notes from the sidebar), the one you were last on in this
  * binder, else its first. One asked for that isn't there is never swapped for another: `missing` says so.
  */
 function pick(state: State, id: string, binder: string, last: string | undefined) {
-  const inView = (binderId: string) => binder === 'all' || binderId === binder
   const asked = state.notes.find((n) => n.id === id)
-  const note = asked ?? (id ? undefined : state.notes.find((n) => n.id === last && inView(n.binderId)) ?? state.notes.find((n) => inView(n.binderId)))
+  const note = asked ?? (id ? undefined : sidebarNote(state, binder, last))
   // Until the hub has answered, a note not found may only not be here yet.
   return { askedBinder: asked?.binderId, noteId: note?.id, noteBinder: note?.binderId, missing: !!id && !asked, loaded: state.sync.version > 0 }
 }
@@ -327,7 +316,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
         {note.locked && !mayChange && <p className="note-locked"><Lock size={13} /> Locked by @{note.locked.by}.{mayChangeBinder && ' Use the versions button to propose a change for review.'}</p>}
         <SpecStrip noteId={note.id} />
         {mayChange && !phone && <Toolbar editor={editor} raw={raw} onRaw={showRaw} />}
-        <NoteEditor key={`${note.id}:${mayChange ? 'edit' : 'read'}`} noteId={note.id} binderId={note.binderId} folderId={note.folderId} editor={editor} raw={raw} readOnly={!mayChange} onFocusChange={setFocused} />
+        <NoteEditor key={note.id} noteId={note.id} binderId={note.binderId} folderId={note.folderId} editor={editor} raw={raw} readOnly={!mayChange} onFocusChange={setFocused} />
         {mayChange && writing && <Toolbar editor={editor} raw={raw} onRaw={showRaw} onDone={() => editor.current?.view()?.contentDOM.blur()} />}
         {!writing && <Backlinks noteId={note.id} title={note.title} />}
       </article>}
@@ -635,7 +624,7 @@ function DistillStatus({ card }: { card: Card }) {
       <p>
         <b>{taken ? `${name} is reading it` : `Waiting for ${name} to take it`}</b>
         {card.doing ? `: ${card.doing}` : ''}
-        <span className="faint"> · asked {ago(card.createdAt) === 'now' ? 'just now' : `${ago(card.createdAt)} ago`}</span>
+        <span className="faint"> · asked {askedWords(card.createdAt)}</span>
       </p>
       {!taken && !listening && (
         <p className="distill-hint">

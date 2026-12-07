@@ -72,7 +72,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
   linksRef.current = links
   const focusChange = useRef(onFocusChange)
   focusChange.current = onFocusChange
-  const compartments = useRef({ raw: new Compartment() })
+  const compartments = useRef({ raw: new Compartment(), readOnly: new Compartment() })
 
   useImperativeHandle(ref, () => ({ view: () => view.current }), [])
 
@@ -103,8 +103,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
           workMarks,
           pictureDrops,
           noteOf.of(noteId ?? ''),
-          EditorState.readOnly.of(!!readOnly),
-          EditorView.editable.of(!readOnly),
+          compartments.current.readOnly.of(editable(!readOnly)),
           Prec.high(controlPaste),
           autocompletion({ override: [linkCompletions, slashCompletions], icons: false, closeOnBlur: true, activateOnTyping: true }),
           keymap.of([...formattingKeys, ...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
@@ -191,8 +190,17 @@ export const MarkdownEditor = forwardRef<EditorHandle, Props>(function MarkdownE
     view.current?.dispatch({ effects: compartments.current.raw.reconfigure(showMarkdown.of(raw)) })
   }, [raw])
 
+  // A locked note opens to read until the hub says you may change it: the same editor then takes typing. It used to be
+  // made a second time then, on every first visit.
+  useEffect(() => {
+    view.current?.dispatch({ effects: compartments.current.readOnly.reconfigure(editable(!readOnly)) })
+  }, [readOnly])
+
   return <div className="md-editor" ref={host} />
 })
+
+/** Whether the editor takes typing. */
+const editable = (may: boolean) => [EditorState.readOnly.of(!may), EditorView.editable.of(may)]
 
 /** The editor shows `text`: only what differs goes in, as a teammate's change, so your caret and undo history stay. */
 function showText(editor: EditorView, text: string) {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lightNote } from '../../shared/notes.ts'
 import { FakeSocket, calledOn, entry, hear, hubState, me, mount, note, settle, standInHub, standInRoute } from './harness'
@@ -62,6 +63,11 @@ function Probe({ id }: { id: string }) {
   return <><p data-testid="text">{text === undefined ? 'none' : `text:${text}`}</p><p data-testid="failed">{String(failed)}</p><p data-testid="left">{String(!!left)}</p><button onClick={again}>again</button></>
 }
 const probed = () => screen.getByTestId('text').textContent
+/** A note opened later, in the same page. */
+function OpenLater({ id }: { id: string }) {
+  const [open, setOpen] = useState(false)
+  return open ? <Probe id={id} /> : <button onClick={() => setOpen(true)}>open</button>
+}
 
 let posted: ReturnType<typeof standInHub>['posted']
 beforeEach(() => {
@@ -99,6 +105,25 @@ describe('asking for a note’s text', () => {
     expect(probed()).toBe('none')
     await act(async () => answer(asNote('n1', 'words')))
     await waitFor(() => expect(probed()).toBe('text:words'))
+  })
+
+  it('asks for a note about to be opened once, and holds it, so opening it asks nothing more', async () => {
+    const asked = standInText((id) => asNote(id, 'words'))
+    await mount(<><Grab /><OpenLater id="n1" /></>)
+    act(() => {
+      actions.preloadNote('n1')
+      // Pointed at again while it's out: the same request.
+      actions.preloadNote('n1')
+      // One with its text asks nothing.
+      actions.preloadNote('whole')
+    })
+    await waitFor(() => expect(actions.current().notes.find((n) => n.id === 'n1')).toMatchObject({ text: 'words' }))
+    expect(actions.current().notes.find((n) => n.id === 'n1')?.left).toBeUndefined()
+    act(() => actions.preloadNote('n1'))
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    expect(probed()).toBe('text:words')
+    await settle(50)
+    expect(asked).toEqual(['n1'])
   })
 
   it('asks nothing for a note that has its text', async () => {

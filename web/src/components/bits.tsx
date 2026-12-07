@@ -191,7 +191,7 @@ const unpickedAfterMs = 30 * 60_000
  */
 export const unpicked = (asked?: { state: string; askedAt: string }) => (asked?.state === 'asked' || asked?.state === 'writing' || asked?.state === 'reviewing') && Date.now() - Date.parse(asked.askedAt) > unpickedAfterMs
 
-/** When it was asked, as words: "42m ago", or "on Nov 3" once it is days. */
+/** When it was asked (or seen, or posted), as words to follow a verb: "42m ago", "just now", or "on Nov 3" once it is days. `ago` alone gives "Nov 3", so "… ago" after it read "Nov 3 ago". */
 export function askedWords(askedAt: string) {
   const how = ago(askedAt)
   return /\d[smh]$/.test(how) ? `${how} ago` : how === 'now' ? 'just now' : `on ${how}`

@@ -6,7 +6,7 @@ import { isListening, isOnline, nameFor, sameList, useHub, usePresence } from '.
 import { useMayChangeBinder } from './settings/access'
 import { heard } from '../data/sync'
 import { useWaiting } from '../data/notify'
-import { AgentAvatar, Progress, Who, afterName, ago, clip, isToday, usePhone } from '../components/bits'
+import { AgentAvatar, Progress, Who, afterName, ago, askedWords, clip, isToday, usePhone } from '../components/bits'
 import { WaitingList } from '../components/Waiting'
 import { whatWaits } from '../components/waitingWords'
 import { AgentActivity } from '../components/AgentActivity'
@@ -282,7 +282,7 @@ function standing(agent: Agent, cards: Card[]): { tone: Tone; words: string } {
   if (isModelAgent(agent)) return modelReady(agent) ? { tone: 'ok', words: 'Ready' } : { tone: 'bad', words: 'Needs attention' }
   if (isListening(agent)) return { tone: 'ok', words: 'Listening' }
   if (isOnline(agent)) return { tone: 'off', words: 'Online' }
-  return { tone: 'off', words: agent.lastSeen ? `Seen ${ago(agent.lastSeen)} ago` : 'Not running' }
+  return { tone: 'off', words: agent.lastSeen ? `Seen ${askedWords(agent.lastSeen)}` : 'Not running' }
 }
 
 /** Where an agent runs, in a line: its tool and machine, or the model the hub runs it with. */

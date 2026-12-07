@@ -13,6 +13,7 @@ import { href } from '../route'
 import { attempt, failure, toast } from './Toast'
 import { useMayChangeBinder } from '../screens/settings/access'
 import { Who, ago } from './bits'
+import { askAccess, knownAccess } from './noteAccess'
 import { askSendTargets, knownSendTargets } from './sendTargets'
 
 // What's kept around a note: its lock, its versions, what's proposed for it while it's locked, and whether it's the
@@ -24,20 +25,21 @@ export const copyNoteLink = (id: string) => {
   void navigator.clipboard.writeText(link).then(() => toast('Link copied.'), () => failure('Couldn’t copy the link.'))
 }
 
-/** Whether you may change a note. Only a locked one needs asking, and until the hub says, you may not. */
+/** Whether you may change a note. Only a locked one needs asking, and until the hub says (once a visit), you may not. */
 export function useMayChange(note: Pick<Note, 'id' | 'locked'>) {
-  const [known, setKnown] = useState<{ id: string; by?: string; may: boolean }>()
   const by = note.locked?.by
+  const key = `${note.id}:${by ?? ''}`
+  const [known, setKnown] = useState<{ key: string; may: boolean }>()
   useEffect(() => {
     if (!by) return
     let gone = false
-    void call<{ mayChange: boolean }>('GET', `/api/notes/${note.id}/access`).then((answer) => {
-      if (!gone) setKnown({ id: note.id, by, may: answer.mayChange })
+    void askAccess(note.id, by).then((may) => {
+      if (!gone) setKnown({ key, may })
     }, () => undefined)
     return () => { gone = true }
-  }, [note.id, by])
+  }, [note.id, by, key])
   if (!by) return true
-  return known?.id === note.id && known.by === by && known.may
+  return known?.key === key ? known.may : knownAccess(note.id, by) ?? false
 }
 
 // Sending a note to another of your Binders, and summing it up: what a note's ⋯ menu adds, on a phone and in the list.

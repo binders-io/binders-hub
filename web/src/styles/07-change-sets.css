@@ -36,6 +36,15 @@
 .set-tab-note { padding: 2px 7px; border-radius: var(--r-pill); background: var(--fill-2); font: 600 var(--font-12)/var(--leading-12) var(--body); color: var(--muted); }
 .set-tab-note.busy { background: var(--blue-wash); color: var(--blue); }
 .set-tab-note.bad { background: var(--red-wash); color: var(--red); }
+/* Where the tabs don't fit with their notes in words (a laptop's window, beside the list of sets), the notes are dots,
+   as on a phone: before, the row scrolled sideways and the first tabs were out of sight. Each panel says it in full. */
+.set { container-type: inline-size; }
+@container (max-width: 740px) {
+  .set-tab-note:not(.bad, .busy) { display: none; }
+  .set-tab-note.bad, .set-tab-note.busy { flex: none; width: 8px; height: 8px; padding: 0; border-radius: 50%; overflow: hidden; color: transparent; }
+  .set-tab-note.bad { background: var(--red); }
+  .set-tab-note.busy { background: var(--blue); }
+}
 .set-panel { padding-top: var(--space-24); }
 .set-panel > .work-section:first-child { margin-top: 0; }
 .set-foot { margin-top: var(--space-32); padding-top: var(--space-16); border-top: 1px solid var(--line); }

@@ -98,11 +98,15 @@ export function Listeners() {
         more={<p>A new one starts in Watch: the hub says what it would file in Came in, and files nothing, until you turn it On. What comes from outside this binder waits for someone here to let it through before a folder’s rule starts work from it.</p>}>
         {view.listeners.length ? (
           <Rows label="Listeners">
-            {view.listeners.map((listener) => (
-              <Row key={listener.id} icon={kindIcon(listener.kind)} title={listener.name}
-                meta={`Notes go to ${listener.folder}${several ? ` in ${binderName(listener.binderId)}` : ''} · ${kindName[listener.kind]}`}
-                status={modeStatus(listener)} onPress={() => setOpen(listener.id)} />
-            ))}
+            {view.listeners.map((listener) => {
+              // Only one that's On files anything: the row said its notes went to the folder in Watch and Off too.
+              const where = `${listener.folder}${several ? ` in ${binderName(listener.binderId)}` : ''}`
+              const goes = listener.mode === 'on' ? `Notes go to ${where}` : listener.mode === 'watch' ? `Files nothing yet, would file in ${where}` : `Would file in ${where}`
+              return (
+                <Row key={listener.id} icon={kindIcon(listener.kind)} title={listener.name} meta={`${goes} · ${kindName[listener.kind]}`}
+                  status={modeStatus(listener)} onPress={() => setOpen(listener.id)} />
+              )
+            })}
           </Rows>
         ) : <EmptyState compact icon={<Inbox size={18} />} title="No listeners yet" line="Nothing comes into this binder from outside it." action={may ? addButton : undefined} />}
       </Section>

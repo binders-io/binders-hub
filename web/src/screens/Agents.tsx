@@ -2,15 +2,15 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { AnimatePresence } from 'motion/react'
 import { Bot, Check, ChevronRight, Clock, Cloud, Copy, FolderGit2, Inbox, KeyRound, Laptop, Play, Plus, RotateCw, Server, SlidersHorizontal, SquareTerminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import type { Agent, Provider } from '../data/model'
-import { isListening, isOnline, useHub, usePresence, useStore, runnerPlaces, runnersOf } from '../data/store'
+import { isListening, isOnline, useClock, useHub, usePresence, useStore, runnerPlaces, runnersOf } from '../data/store'
 import { agentRepos, asksOf, builderOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
 import { endpointTools, type AgentEnv } from '../../../shared/agentEnv.ts'
 import { accessLines, accessNames, atLeast, restartSince, toolInfo, tools, type Access, type AgentTool } from '../../../shared/agents.ts'
 import { call } from '../data/api'
 import { ToolIcon } from '../components/ToolIcon'
 import { AgentPulse } from '../components/AgentPulse'
-import { AgentAvatar, ago, isToday } from '../components/bits'
-import { attempt } from '../components/Toast'
+import { AgentAvatar, askedWords, isToday } from '../components/bits'
+import { attempt, toast } from '../components/Toast'
 import { ConfirmButton } from '../components/ConfirmButton'
 import { href } from '../route'
 import { workerPrompt } from '../data/prompts'
@@ -61,6 +61,12 @@ const list = (text: string) => text.split(/[,\n]/).map((t) => t.trim()).filter(B
 /** A list in words: "a, b and c". */
 const inWords = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0] ?? '')
 
+/** How long an agent's machine can go unheard from before its card is folded away under the rest. */
+const quietMs = 14 * 24 * 3600_000
+
+/** An agent with a machine of its own that hasn't connected in two weeks, or ever, set up more than two weeks ago. */
+const isQuiet = (agent: Agent) => !isModelAgent(agent) && !agent.cloud && !agent.sandbox && Date.parse(agent.lastSeen ?? agent.createdAt) < Date.now() - quietMs
+
 /** The agents set up to take work: who's online and what they hold, and the one way in to adding another. */
 export function Agents() {
   const store = useStore()
@@ -91,14 +97,44 @@ export function Agents() {
   // Online first, then the ones set up most recently, so yours come before older ones.
   const up = (a: Agent) => (isModelAgent(a) ? modelReady(a) : isOnline(a))
   const agents = state.agents.filter((a) => !a.revoked).sort((a, b) => Number(up(b)) - Number(up(a)) || b.createdAt.localeCompare(a.createdAt))
+  // Quiet: one whose machine hasn't connected in two weeks (or ever, set up more than two weeks ago). Its card goes under
+  // the rest, folded away, where it can be revoked: a machine done with, or Binders taken off it, left one up top for
+  // good. Not one the hub runs (a model, cloud runs, a machine on this hub), which has no machine of its own to hear from.
+  useClock()
+  const quiet = (a: Agent) => !up(a) && isQuiet(a)
+  const quietAgents = agents.filter(quiet)
+  const current = agents.filter((a) => !quiet(a))
+  const revokeQuiet = async () => {
+    let done = 0
+    for (const a of quietAgents) {
+      try {
+        await store.revokeAgent(a.id)
+        done++
+      } catch { /* said below */ }
+    }
+    toast(done === quietAgents.length ? `Revoked ${done === 1 ? 'it' : `all ${done}`}.` : `Revoked ${done} of ${quietAgents.length}. The hub refused the others.`)
+  }
   // Revoked: their tokens stop for good. Said, so an empty page doesn't read as never having had any.
   const revoked = state.agents.filter((a) => a.revoked)
+  const card = (agent: Agent) => (
+    <AgentCard
+      key={agent.id}
+      agent={agent}
+      onEdit={() => (isModelAgent(agent) ? setEditingModel(agent.id) : setEditing(agent))}
+      onModel={() => setModelOf(agent.id)}
+      onToken={() => void attempt(async () => setToken({ agent, token: await store.newToken(agent.id) }))}
+      onRevoke={() => void attempt(() => store.revokeAgent(agent.id))}
+      onStart={() => setStarting(agent)}
+      onCloud={() => setCloudOf(agent.id)}
+      month={monthOf(agent)}
+    />
+  )
   const addButton = (
     <button type="button" className="button primary" onClick={() => setAdding(true)}><Plus size={16} aria-hidden="true" />Add an agent</button>
   )
   // With none yet, the way in is in the empty state, said once; a reader has only Claude Code, quieter.
   const action = !may ? <button type="button" className="button" onClick={() => setClaudeCode(true)}><SquareTerminal size={16} aria-hidden="true" />Use from Claude Code</button>
-    : agents.length ? addButton : undefined
+    : current.length ? addButton : undefined
 
   return (
     <div className="page agents-screen">
@@ -106,30 +142,33 @@ export function Agents() {
         <PageHeader title="Agents" lead="Agents take cards from the board and hand them back as pull requests." action={action} />
 
         {agents.length > 0 && <Fleet agents={agents} />}
-        {agents.length ? (
-          <div className="agent-grid">
-            {agents.map((agent) => (
-              <AgentCard
-                key={agent.id}
-                agent={agent}
-                onEdit={() => (isModelAgent(agent) ? setEditingModel(agent.id) : setEditing(agent))}
-                onModel={() => setModelOf(agent.id)}
-                onToken={() => void attempt(async () => setToken({ agent, token: await store.newToken(agent.id) }))}
-                onRevoke={() => void attempt(() => store.revokeAgent(agent.id))}
-                onStart={() => setStarting(agent)}
-                onCloud={() => setCloudOf(agent.id)}
-                month={monthOf(agent)}
-              />
-            ))}
-          </div>
+        {current.length ? (
+          <div className="agent-grid">{current.map(card)}</div>
         ) : (
           <div className="agents-empty">
-            <EmptyState icon={<Bot size={20} />} title={revoked.length ? 'No agents working here now' : 'No agents yet'}
-              line={revoked.length
-                ? `${revoked.length === 1 ? 'The one here was' : `All ${revoked.length} here were`} revoked, so nothing takes cards from the board. Add one to start again.`
-                : 'An agent takes cards from the board, works them where the code is, and hands them back as a pull request.'}
+            <EmptyState icon={<Bot size={20} />} title={quietAgents.length ? 'No agent has connected lately' : revoked.length ? 'No agents working here now' : 'No agents yet'}
+              line={quietAgents.length
+                ? 'The ones below haven’t been heard from in two weeks, so nothing takes cards from the board. Start one again on its machine, or add one.'
+                : revoked.length
+                  ? `${revoked.length === 1 ? 'The one here was' : `All ${revoked.length} here were`} revoked, so nothing takes cards from the board. Add one to start again.`
+                  : 'An agent takes cards from the board, works them where the code is, and hands them back as a pull request.'}
               action={may ? addButton : undefined} />
           </div>
+        )}
+
+        {quietAgents.length > 0 && (
+          <details className="agents-quiet">
+            <summary>Not heard from in two weeks <span className="count">{quietAgents.length}</span></summary>
+            <div className="agents-quiet-head">
+              <p className="faint">Their machines haven’t connected since. One started again goes back up top. Gone for good? Revoke it: its token stops, and it’s offered for no more cards.</p>
+              {may && (
+                <ConfirmButton className="button small danger" question={`Revoke ${quietAgents.length === 1 ? 'it' : `all ${quietAgents.length}`}? Press again`} onConfirm={() => void revokeQuiet()}>
+                  <Trash2 size={14} aria-hidden="true" />Revoke {quietAgents.length === 1 ? 'it' : `all ${quietAgents.length}`}
+                </ConfirmButton>
+              )}
+            </div>
+            <div className="agent-grid">{quietAgents.map(card)}</div>
+          </details>
         )}
 
         {revoked.length > 0 && (
@@ -204,7 +243,7 @@ function standing(agent: Agent, holding: number, asks: number): { words: string;
   if (isListening(agent)) return { words: holding ? 'Working' : 'Listening for work', tone: holding ? 'running' : 'ok' }
   if (holding && online) return { words: 'Working', tone: 'running' }
   if (online) return { words: 'Online', tone: 'ok' }
-  return { words: agent.lastSeen ? `Seen ${ago(agent.lastSeen)} ago` : 'Not running', tone: 'off' }
+  return { words: agent.lastSeen ? `Seen ${askedWords(agent.lastSeen)}` : 'Not running', tone: 'off' }
 }
 
 /**

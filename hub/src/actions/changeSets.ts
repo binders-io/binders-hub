@@ -392,11 +392,32 @@ export abstract class ChangeSetService extends EnvironmentService {
   /** How long to wait for GitHub to work out whether a pull request merges (shorter in tests). */
   mergeWaitMs = 1500
 
-  /** Every pull request in a change set, checked: what a person sees before approving. */
+  /** When each pull request's mergeability was last asked of GitHub for someone opening its set, by its id. */
+  private mergeAskedAt = new Map<string, number>()
+  /** How long GitHub's answer stands for the next person to open the set, or the same one coming back to it. */
+  lookAgainMs = 30_000
+
+  /**
+   * Every pull request in a change set, checked: what a person sees before approving. They're asked about four at a
+   * time, where it was one after another, each a round trip to GitHub and up to four waits while it works it out. One
+   * asked about in the last half minute isn't asked about again: the page asks each time it's opened.
+   */
   async checkSet(setId: string, token?: string) {
     const set = this.hub.state.changeSets.find((s) => s.id === setId)
     if (!set) throw new Refused(`No change set ${setId}.`)
-    for (const id of set.prIds) await this.checkMergeable(id, token).catch(() => undefined)
+    const now = Date.now()
+    for (const [id, at] of this.mergeAskedAt) if (now - at >= this.lookAgainMs) this.mergeAskedAt.delete(id)
+    const due = set.prIds.filter((id) => !this.mergeAskedAt.has(id))
+    for (const id of due) this.mergeAskedAt.set(id, now)
+    const next = [...due]
+    const check = async (): Promise<void> => {
+      const id = next.shift()
+      if (!id) return
+      // One that couldn't be asked about can be asked again next time.
+      await this.checkMergeable(id, token).catch(() => void this.mergeAskedAt.delete(id))
+      return check()
+    }
+    await Promise.all([check(), check(), check(), check()])
     return this.hub.state.changeSets.find((s) => s.id === setId)!
   }
 

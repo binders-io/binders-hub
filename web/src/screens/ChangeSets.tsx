@@ -458,7 +458,7 @@ function debriefNote(set: ChangeSet) {
   if (d.state === 'failed' && !d.against) return 'couldn’t'
   const met = d.against?.filter((p) => p.mark === 'met').length ?? 0
   const tests = testTally(d.testPlan)
-  return d.against ? `${met} of ${d.against.length} met${tests.total ? ` · tests ${tests.passed} of ${tests.total}` : ''}` : ''
+  return d.against ? `${met} of ${d.against.length} met${tests.total ? ` · tests ${testsWords(tests)}` : ''}` : ''
 }
 
 /** How its Challenge stands, for its tab: findings and the worst, or what else it touches. */
@@ -471,7 +471,7 @@ function reviewNote(set: ChangeSet) {
   const findings = c.findings ?? []
   const high = findings.filter((f) => f.severity === 'high').length
   const still = c.blast?.stillUsed ?? 0
-  const parts = [findings.length ? `${findings.length} finding${findings.length === 1 ? '' : 's'}` : 'nothing found', high ? `${high} high` : '', still ? `${still} still used` : '']
+  const parts = [findings.length ? `${findings.length} finding${findings.length === 1 ? '' : 's'}` : 'nothing found', high ? `${high} high` : '', still ? `${still} removed but still used` : '']
   return parts.filter(Boolean).join(', ')
 }
 

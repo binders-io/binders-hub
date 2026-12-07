@@ -344,8 +344,13 @@ binders logs NAME -f    # what it's doing
 binders restart NAME    # also stop, start, remove; --all for every one
 ```
 
-The same `binders` is your own way into Binders from a terminal: sign in once, through your browser, and every tool you
-have as a person on the hub's MCP server is a command (`binders help` lists them all):
+The same `binders` is your own way into Binders from a terminal, with no agent needed: sign in once, through your
+browser, and every tool you have as a person on the hub's MCP server is a command (`binders help` lists them all). One
+line installs it and signs you in (Your account → The binders command has it with your hub's address):
+
+```bash
+curl -fsSL https://your-hub/install | sh -s -- login    # Windows: & ([scriptblock]::Create((irm https://your-hub/install.ps1))) login
+```
 
 ```bash
 binders login --hub https://your-hub    # the hub's Allow page, as for any MCP client; --in BINDER for one Binder of it
