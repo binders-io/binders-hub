@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { agent, card, hubState, me, settle } from './harness'
@@ -451,6 +451,33 @@ describe('who answers', () => {
     expect(menu().value).toBe('auto')
     expect(screen.getByText('Sam books it.')).toBeTruthy()
     expect((screen.getByRole('checkbox', { name: 'Every binder I’m in' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('keeps the place of who answers until the hub says, so the box under it doesn’t move', async () => {
+    const { show, standInRoute } = await load()
+    let answer = () => {}
+    const said = new Promise<void>((done) => { answer = done })
+    standInRoute('GET', '/api/brain/mine', () => said.then(() => mine()))
+    await show()
+    const slot = () => document.querySelector('.ask-model-slot')
+    expect(slot()).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: 'Who answers' })).toBeNull()
+    await act(async () => answer())
+    await waitFor(() => expect(menu()).toBeTruthy())
+    expect(slot()).toBeNull()
+  })
+
+  it('gives the place back when there’s no one to pick, or the hub couldn’t say', async () => {
+    const { show, standInRoute } = await load()
+    standInRoute('GET', '/api/brain/mine', () => mine({ agents: [], hub: undefined, using: { kind: 'none' } }))
+    await show()
+    await waitFor(() => expect(document.querySelector('.ask-model-slot')).toBeNull())
+    expect(screen.queryByRole('combobox', { name: 'Who answers' })).toBeNull()
+    cleanup()
+    const again = await load()
+    again.standInRoute('GET', '/api/brain/mine', () => new Response('{}', { status: 500 }))
+    await again.show()
+    await waitFor(() => expect(document.querySelector('.ask-model-slot')).toBeNull())
   })
 
   it('is the menu of models alone on a hub that doesn’t say who answers', async () => {

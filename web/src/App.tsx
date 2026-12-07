@@ -6,7 +6,7 @@ import { Kbd, PersonAvatar, leaveCard, usePhone } from './components/bits'
 import { Github } from './components/Github'
 import { BinderSwitcher } from './components/BinderSwitcher'
 import { useBinderName } from './components/useBinderName'
-import { poppedOut } from './components/notesLayout'
+import { poppedOut, watchScreenWidth } from './components/notesLayout'
 import { Palette } from './components/Palette'
 import { ReaderLine } from './components/ReaderLine'
 import { useMayChangeBinder } from './screens/settings/access'
@@ -179,6 +179,11 @@ export default function App() {
   const sidebar = useModal<HTMLElement>(() => setMenu(false), { active: menuOpen, returnTo: menuButton })
   const heading = useFocusOnScreenChange(route.screen)
   const content = useRef<HTMLDivElement>(null)
+  // Its width, for the notes screen to be drawn fitted to from the start (components/notesLayout.ts).
+  const screenRef = useCallback((element: HTMLDivElement | null) => {
+    content.current = element
+    return element ? watchScreenWidth(element) : undefined
+  }, [])
   // Everything that waits on you, in every binder you're in: for the tab's title, the app's icon and notifications, which
   // are for when you're not looking at any one of them.
   const waitingAll = useWaiting()
@@ -393,7 +398,7 @@ export default function App() {
           <UpdateFailed />
           <NewVersion />
           <ReaderLine />
-          <div ref={content} tabIndex={-1} className={`screen${moving ? ' moving' : ''}`}>
+          <div ref={screenRef} tabIndex={-1} className={`screen${moving ? ' moving' : ''}`}>
             <ErrorBoundary resetOn={routeKey}>
               <Suspense fallback={<ScreenLoading />}>
                 {route.screen === 'home' && <Home />}

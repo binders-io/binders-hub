@@ -19,7 +19,7 @@ import { NoteControls, useMayChange } from '../components/NoteControls'
 import { AgentAvatar, Who, stageTone } from '../components/bits'
 import { NoteTree } from '../components/NoteTree'
 import { NoteChat } from '../components/NoteChat'
-import { openOnDistill, poppedOut, popOut, rememberedSide, rememberSide, useDistillAsked, useNotesLayout } from '../components/notesLayout'
+import { openOnDistill, poppedOut, popOut, rememberedSide, rememberSide, useDistillAsked, useFittedColumns, useNotesLayout } from '../components/notesLayout'
 import { MarkdownEditor, type EditorHandle } from '../editor/MarkdownEditor'
 import { Toolbar } from '../editor/Toolbar'
 import type { Marks, WorkMark } from '../editor/workMarks'
@@ -150,6 +150,9 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
   const distilling = !!distillCard && distillCard.stage !== 'live'
   const agents = useMemo(() => allAgents.filter((a) => !a.revoked), [allAgents])
   const { layout, change, focus, setFocus, popped, drag } = useNotesLayout()
+  // In a window too narrow for the list and the panel both, the one asked for last stays beside the note: to start with,
+  // the list, or a panel that was made wide.
+  const [kept, setKept] = useState<'tree' | 'side'>(() => (layout.wide ? 'side' : 'tree'))
   // The note's settings: Distill on its own and on a timer, how its work goes on the board, its change set and branch.
   const [settingsOpen, setSettingsOpen] = useState(false)
   // On a phone the notes list opens over the note, and goes once a note is picked.
@@ -192,6 +195,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
       chooseView('distill')
     } else {
       change({ sideOpen: true })
+      setKept('side')
       if (focus === 'note') setFocus('none')
     }
   })
@@ -259,22 +263,31 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
     go({ screen: 'notes', id: next?.id })
   }
 
-  const showTree = phone ? listOpen : focus === 'none' && layout.treeOpen
+  // What's drawn beside the note, of what's open, at widths that leave the note its room (components/notesLayout.ts).
+  const fitting = !phone && focus === 'none'
+  const { columns: fitted, ref: screenRef } = useFittedColumns({
+    ...(layout.treeOpen ? { tree: layout.tree } : {}),
+    ...(layout.sideOpen ? { side: layout.wide ? 'wide' as const : layout.side } : {}),
+  }, kept, fitting)
+  const showTree = phone ? listOpen : focus === 'none' && fitted.tree !== undefined
   // On a phone the note stays drawn (so its place and its caret are kept) and is hidden while its chat or Distill shows.
   const showNote = phone || focus !== 'chat'
-  const showSide = phone ? !listOpen && view !== 'note' : focus === 'chat' || (focus === 'none' && layout.sideOpen)
+  const showSide = phone ? !listOpen && view !== 'note' : focus === 'chat' || (focus === 'none' && fitted.side !== undefined)
+  // Open, but stepped aside for the note: its button brings it back, and the other steps aside for it.
+  const treeAside = fitting && layout.treeOpen && !showTree
+  const sideAside = fitting && layout.sideOpen && !showSide
   const panel = phone && view !== 'note' ? view : side
   const views = phone && !listOpen
   const columns = phone || focus === 'note' ? 'minmax(0, 1fr)' : focus === 'chat' ? 'minmax(0, 1fr)'
-    : [showTree ? `${layout.tree}px` : '', 'minmax(0, 1fr)', showSide ? (layout.wide ? 'minmax(360px, 50%)' : `${layout.side}px`) : ''].filter(Boolean).join(' ')
+    : [showTree ? `${fitted.tree}px` : '', 'minmax(0, 1fr)', showSide ? (fitted.side === 'wide' ? 'minmax(360px, 50%)' : `${fitted.side}px`) : ''].filter(Boolean).join(' ')
 
   return (
-    <div className={`notes${focus !== 'none' ? ` focus-${focus}` : ''}${popped ? ' popped' : ''}${listOpen ? ' list-open' : ''}${views ? ' views' : ''}${!phone && !showTree ? ' tree-hidden' : ''}${!phone && !showSide ? ' side-hidden' : ''}`} style={{ gridTemplateColumns: columns }}>
+    <div ref={screenRef} className={`notes${focus !== 'none' ? ` focus-${focus}` : ''}${popped ? ' popped' : ''}${listOpen ? ' list-open' : ''}${views ? ' views' : ''}${!phone && !showTree ? ' tree-hidden' : ''}${!phone && !showSide ? ' side-hidden' : ''}`} style={{ gridTemplateColumns: columns }}>
       {showTree && <NoteTree currentId={note.id} />}
       {views && <NoteViews view={view} onChange={chooseView} waiting={fresh.length} noDistill={!mayChangeBinder} />}
 
       {showNote && <article className="note" hidden={phone && view !== 'note'}>
-        {showTree && !phone && <div className="resize-handle" onPointerDown={drag('tree')} role="separator" aria-orientation="vertical" aria-label="Resize the notes list" />}
+        {showTree && !phone && <div className="resize-handle" onPointerDown={drag('tree', fitted.tree)} role="separator" aria-orientation="vertical" aria-label="Resize the notes list" />}
         <NoteMeta noteId={note.id} trail={[binder?.name, ...trail].join(' / ')} where={`${space || 'notes'}/${path}`}>
           {phone ? (
             <>
@@ -304,8 +317,8 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
                 ]}>
                 {mayChangeBinder && <button type="button" className="icon-button note-settings-button" onClick={() => setSettingsOpen(true)} title="Settings: Distill on its own, schedules, change set and branch" aria-label="Settings for this note"><Settings2 size={16} /></button>}
                 <span className="note-layout-buttons">
-                  {focus === 'none' && <button type="button" className="icon-button" onClick={() => change({ treeOpen: !layout.treeOpen })} title={layout.treeOpen ? 'Hide the notes list' : 'Show the notes list'} aria-label={layout.treeOpen ? 'Hide the notes list' : 'Show the notes list'}><PanelLeft size={16} /></button>}
-                  {focus === 'none' && <button type="button" className="icon-button" onClick={() => change({ sideOpen: !layout.sideOpen })} title={layout.sideOpen ? 'Hide the chat and Distill' : 'Show the chat and Distill'} aria-label={layout.sideOpen ? 'Hide the side panel' : 'Show the side panel'}><PanelRight size={16} /></button>}
+                  {focus === 'none' && <button type="button" className="icon-button" onClick={() => { if (showTree) change({ treeOpen: false }); else { change({ treeOpen: true }); setKept('tree') } }} title={showTree ? 'Hide the notes list' : treeAside ? 'Show the notes list, in place of the chat and Distill' : 'Show the notes list'} aria-label={showTree ? 'Hide the notes list' : 'Show the notes list'}><PanelLeft size={16} /></button>}
+                  {focus === 'none' && <button type="button" className="icon-button layout-side-button" onClick={() => { if (showSide) change({ sideOpen: false }); else { change({ sideOpen: true }); setKept('side') } }} title={showSide ? 'Hide the chat and Distill' : sideAside ? `Show the chat and Distill, in place of the notes list${fresh.length && mayChangeBinder ? ` · ${fresh.length} proposed` : ''}` : 'Show the chat and Distill'} aria-label={showSide ? 'Hide the side panel' : 'Show the side panel'}><PanelRight size={16} />{!showSide && fresh.length > 0 && mayChangeBinder && <i className="layout-waiting" aria-hidden="true" />}</button>}
                   {!popped && <button type="button" className="icon-button" onClick={() => setFocus(focus === 'note' ? 'none' : 'note')} title={focus === 'note' ? 'Leave full screen (Esc)' : 'Full screen'} aria-label={focus === 'note' ? 'Leave full screen' : 'Full screen'}>{focus === 'note' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
                 </span>
               </NoteControls>
@@ -322,13 +335,13 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
       </article>}
 
       {showSide && <aside className={`distill${phone ? ' view' : ''}`} aria-label={phone ? (panel === 'chat' ? 'Chat about the note' : 'Distill the note') : 'Beside the note'}>
-        {!phone && focus === 'none' && <div className="resize-handle" onPointerDown={drag('side')} onDoubleClick={() => change({ wide: !layout.wide })} role="separator" aria-orientation="vertical" aria-label="Resize the side panel" />}
+        {!phone && focus === 'none' && <div className="resize-handle" onPointerDown={drag('side', typeof fitted.side === 'number' ? fitted.side : undefined)} onDoubleClick={() => { if (!layout.wide) setKept('side'); change({ wide: !layout.wide }) }} role="separator" aria-orientation="vertical" aria-label="Resize the side panel" />}
         {!phone && <div className="side-head">
           <div className="tabs side-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={side === 'chat'} onClick={() => chooseSide('chat')}><MessageSquare size={14} aria-hidden="true" /> Chat</button>
             {mayChangeBinder && <button type="button" role="tab" aria-selected={side === 'distill'} onClick={() => chooseSide('distill')}><Sparkles size={14} aria-hidden="true" /> Distill{fresh.length > 0 && <i className="waiting num">{fresh.length}</i>}</button>}
           </div>
-          {focus === 'none' && <button type="button" className="icon-button" onClick={() => change({ wide: !layout.wide })} title={layout.wide ? 'Narrower' : 'Wider'} aria-label={layout.wide ? 'Narrower' : 'Wider'}>{layout.wide ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}</button>}
+          {focus === 'none' && <button type="button" className="icon-button" onClick={() => { if (!layout.wide) setKept('side'); change({ wide: !layout.wide }) }} title={layout.wide ? 'Narrower' : 'Wider'} aria-label={layout.wide ? 'Narrower' : 'Wider'}>{layout.wide ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}</button>}
           {!popped && <button type="button" className="icon-button" onClick={() => { chooseSide('chat'); setFocus(focus === 'chat' ? 'none' : 'chat') }} title={focus === 'chat' ? 'Leave full screen (Esc)' : 'Chat full screen'} aria-label={focus === 'chat' ? 'Leave full screen' : 'Chat full screen'}>{focus === 'chat' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
           {!popped && <button type="button" className="icon-button" onClick={() => popOut('chat', note.id)} title="Chat in a window of its own" aria-label="Pop out the chat"><ExternalLink size={16} /></button>}
         </div>}

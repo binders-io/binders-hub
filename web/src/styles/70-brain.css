@@ -111,6 +111,9 @@
 /* As tall as the menu of who answers beside it, so the row is the same height before the menu comes and after. */
 .ask-scope { justify-self: start; min-height: 30px; font-size: var(--font-13); color: var(--muted); }
 /* A line of its own, whether the menu of who answers is there yet or not: when it came, it used to push this down a line and the box above it up. */
+/* The picker's place, empty, until the hub says who answers: the box under it stays where it's first drawn. */
+.ask-model-slot { display: block; flex: none; width: 260px; max-width: 100%; height: 30px; visibility: hidden; }
+@media (hover: none) { .ask-model-slot { height: 44px; } }
 .ask-follows { flex-basis: 100%; margin: 0; font-size: var(--font-12); line-height: var(--leading-12); color: var(--faint); }
 .ask-new { margin-right: calc(-1 * var(--space-8)); }
 

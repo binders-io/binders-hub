@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { flushSync } from 'react-dom'
 
 // How the notes screen is laid out: the notes list, the note and the panel beside it (chat or Distill), each resizable
 // or hidden, the panel wide; and one of them full screen. Remembered in this browser. A popped-out window shows one
@@ -112,11 +113,11 @@ export function useNotesLayout() {
     }
   }, [popped, setFocus])
 
-  /** Dragging an edge: the notes list's right edge, or the panel's left edge. */
-  const drag = useCallback((which: 'tree' | 'side') => (event: ReactPointerEvent<HTMLDivElement>) => {
+  /** Dragging an edge: the notes list's right edge, or the panel's left edge, from the width it's drawn at. */
+  const drag = useCallback((which: 'tree' | 'side', from?: number) => (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     const startX = event.clientX
-    const start = which === 'tree' ? layout.tree : layout.side
+    const start = from ?? (which === 'tree' ? layout.tree : layout.side)
     const handle = event.currentTarget
     handle.setPointerCapture(event.pointerId)
     document.body.classList.add('resizing')
@@ -136,4 +137,78 @@ export function useNotesLayout() {
   }, [layout.tree, layout.side, change])
 
   return { layout, change, focus, setFocus, popped, drag }
+}
+
+// A window too narrow for the notes list, the note and the panel at the widths they were set to gave the note what was
+// left: at 1100 pixels, about 200, four words a line. Now the note keeps room for about 60 characters a line: the panel
+// gives up room first, then the list, each down to its least; past that, one of them steps aside until there's room
+// again. The widths set are kept, and come back in a wider window.
+
+/** The least each is drawn at beside the others: the note about 60 characters a line; the list's names and the chat's box still fit. */
+export const noteAtLeast = 480
+export const treeAtLeast = 200
+export const sideAtLeast = 300
+
+/** The list's and the panel's widths; one not there isn't drawn. The panel 'wide' is half the screen. */
+export interface Columns { tree?: number; side?: number | 'wide' }
+
+/**
+ * What the list and the panel are drawn at in a screen `width` wide, of what's `want`ed: as set while the note keeps its
+ * room; else the panel gives up room, then the list; and when that's not enough, the one not `kept` steps aside. A wide
+ * panel was asked for wide, and keeps its half. 0 is a screen not measured yet: what's wanted.
+ */
+export function fitColumns(width: number, want: Columns, kept: 'tree' | 'side'): Columns {
+  if (!width) return want
+  const side = want.side === 'wide' ? Math.max(360, width / 2) : want.side
+  const over = (want.tree ?? 0) + (side ?? 0) + noteAtLeast - width
+  if (over <= 0) return want
+  const sideGives = side === undefined || want.side === 'wide' ? 0 : Math.max(0, side - sideAtLeast)
+  const treeGives = want.tree === undefined ? 0 : Math.max(0, want.tree - treeAtLeast)
+  // Both there and too much over: one steps aside, and the other has the room again.
+  if (want.tree !== undefined && side !== undefined && over > sideGives + treeGives) return fitColumns(width, kept === 'side' ? { side: want.side } : { tree: want.tree }, kept)
+  const fromSide = Math.min(over, sideGives)
+  const fromTree = Math.min(over - fromSide, treeGives)
+  return {
+    ...(want.tree !== undefined ? { tree: Math.round(want.tree - fromTree) } : {}),
+    ...(want.side !== undefined ? { side: want.side === 'wide' && !fromSide ? 'wide' : Math.round(side! - fromSide) } : {}),
+  }
+}
+
+const sameColumns = (a: Columns, b: Columns) => a.tree === b.tree && a.side === b.side
+
+/** How wide the app's screens are laid out, as last measured: the notes screen's width on a desktop. 0 until it has been. */
+let screenWidth = 0
+
+/** Watches the element the app draws its screens in, so the notes screen is drawn at its fitted widths from the start. */
+export function watchScreenWidth(element: HTMLElement) {
+  if (typeof ResizeObserver === 'undefined') return undefined
+  const observer = new ResizeObserver(([entry]) => { screenWidth = Math.round(entry.contentRect.width) })
+  observer.observe(element)
+  return () => observer.disconnect()
+}
+
+/**
+ * The columns `fitColumns` gives the notes screen at the width the browser lays it out: from the app's screen's width at
+ * first, then watched as it's laid out, and drawn again before it's painted only when that changes what's drawn. `on` false (a phone, full screen): what's wanted.
+ * The ref goes on the screen's element.
+ */
+export function useFittedColumns(want: Columns, kept: 'tree' | 'side', on: boolean) {
+  // The app's screen is as wide as this one will be: with it, the first drawing is fitted, and isn't drawn again.
+  const width = useRef(screenWidth)
+  const latest = useRef({ want, kept, on })
+  latest.current = { want, kept, on }
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+  const fit = ({ want, kept, on }: typeof latest.current) => (on ? fitColumns(width.current, want, kept) : want)
+  const ref = useCallback((element: HTMLElement | null) => {
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => {
+      const before = fit(latest.current)
+      width.current = Math.round(entry.contentRect.width)
+      if (!sameColumns(before, fit(latest.current))) flushSync(redraw)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return { columns: fit(latest.current), ref }
 }

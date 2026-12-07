@@ -345,9 +345,12 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
   // Who answers: one of this person's own agents, on their machine, or the hub's model. Theirs to choose, kept by the
   // hub under their name. A hub from before this has none of it, and the menu is the models alone, as it was.
   const mine = useSyncExternalStore(kept.mine.subscribe, kept.mine.get)
+  // Until the hub has said who answers, the picker's place is kept, so the box doesn't move when it comes: on a phone
+  // the picker has a row of its own. One that couldn't be asked gives the place back.
+  const [unheard, setUnheard] = useState(() => kept.mine.get() === undefined)
   useEffect(() => {
     void kept.models.ask()
-    void kept.mine.ask()
+    void kept.mine.ask().then(() => setUnheard(false))
   }, [kept])
   const answersWith = (value: string) => {
     // A model from the hub's catalogue is for this visit, as before; anything else is kept as who answers.
@@ -587,7 +590,7 @@ export function BrainScreen({ asked: fromPalette }: { asked?: { question: string
                 <span aria-hidden="true" />
                 Every binder I’m in
               </label>
-              {mine && (mine.agents.length > 0 || chatModels.length > 0) ? (
+              {!mine && unheard && !chatModels.length ? <span className="ask-model-slot" aria-hidden="true" /> : mine && (mine.agents.length > 0 || chatModels.length > 0) ? (
                 <select className="ask-model" aria-label="Who answers" value={model ? `model:${model}` : mine.choice} onChange={(e) => answersWith(e.target.value)}
                   title={mine.using.kind === 'agent' && !mine.using.able ? `${mine.using.name} can’t answer just now. ${mine.using.why ?? ''}` : 'Who answers your questions here: only you see what you ask, and the answers.'}>
                   <option value="auto">Automatic: {mine.using.kind === 'agent' && mine.choice === 'auto' ? mine.using.name : mine.agents.some((a) => a.able) ? mine.agents.find((a) => a.able)!.name : mine.hub ? 'the hub’s model' : 'no model yet'}</option>

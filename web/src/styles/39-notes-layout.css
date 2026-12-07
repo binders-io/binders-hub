@@ -45,3 +45,6 @@ body.focus-mode .sidebar, body.focus-mode .topbar { display: none; }
 .writing .notes > .distill.view { padding-bottom: var(--space-8); }
 .note-chat .chat-agent { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 
+/* Proposals waiting in Distill while the panel has stepped aside for the note: a dot on the button that brings it back. */
+.layout-side-button { position: relative; }
+.layout-waiting { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--bg); }

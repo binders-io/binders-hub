@@ -77,7 +77,10 @@ describe('the sidebar', () => {
     expect(window.location.hash).toBe(`#/notes/${(spec as { note: { id: string } }).note.id}`)
     // Asked again before a word is written in it, it opens the same one: no second "New spec", and no second folder.
     const first = window.location.hash
-    await open('#/home')
+    // Home in the same app: opening another on top of it would be two apps, each with its own store, both hearing S.
+    await act(async () => { window.location.hash = '#/home' })
+    await waitFor(() => expect(document.querySelector('.side-actions')).toBeTruthy())
+    await settle(50)
     fireEvent.keyDown(window, { key: 's', code: 'KeyS' })
     await waitFor(() => expect(window.location.hash).toBe(first))
     expect(changes().filter((c) => c.type === 'note.put')).toHaveLength(1)
