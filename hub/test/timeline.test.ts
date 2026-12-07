@@ -173,4 +173,16 @@ describe('the timeline', () => {
     assert.equal(lengthWords(12 * 60_000), '12m')
     assert.equal(lengthWords(124 * 60_000), '2h 04m')
   })
+
+  it('names who has each card: its agent, or the client someone took it with through the MCP server', () => {
+    const t = timelineOf(state({
+      cards: [
+        card('agent', { stage: 'working', activity: [{ at: iso(30), by: 'a1', kind: 'claimed', text: 'took it' }] }),
+        card('client', { stage: 'working', agentId: undefined, heldBy: { login: 'jonas', as: 'Claude Code' }, activity: [{ at: iso(30), by: 'jonas', kind: 'claimed', text: 'took it' }] }),
+      ],
+    }), now)
+    const who = (id: string) => t.lanes.flatMap((l) => l.rows).find((r) => r.card.id === id)!.who
+    assert.deepEqual(who('agent'), [state({}).agents[0].name])
+    assert.deepEqual(who('client'), ['@jonas’s Claude Code'])
+  })
 })

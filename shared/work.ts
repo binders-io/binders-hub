@@ -1370,6 +1370,9 @@ export function handMove(card: Pick<Card, 'stage' | 'agentId'>, stage: Stage): P
  * key that's the same for every card that client holds. Nobody when neither has it. */
 export const builderOf = (card: Pick<Card, 'agentId' | 'heldBy'>) => card.agentId ?? (card.heldBy ? `client:${card.heldBy.login.toLowerCase()}:${card.heldBy.as.toLowerCase()}` : undefined)
 
+/** A person's own client holding a card through the MCP server, as people read it: "@jonas’s Claude Code". */
+export const heldByName = (held: { login: string; as: string }) => `@${held.login}’s ${held.as}`
+
 export const asksOf = (card: Pick<Card, 'needsYou' | 'permission'>) =>
   card.needsYou ?? (card.permission && !card.permission.answer ? `Allow ${card.permission.tool}: ${card.permission.what}` : undefined)
 

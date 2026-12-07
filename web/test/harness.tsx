@@ -5,6 +5,7 @@ import { emptyState, type Change, type Entry, type HubState } from '../../shared
 import type { Agent, Card } from '../src/data/model'
 import { StoreProvider, useHub } from '../src/data/store'
 import { forgetSendTargets } from '../src/components/sendTargets'
+import { forgetAccess } from '../src/components/noteAccess'
 import { forgetHubModel } from '../src/data/hubModel'
 import { forgetFirst } from '../src/data/first'
 
@@ -49,6 +50,7 @@ export function standInHub(state: () => HubState = hubState, you: unknown = me, 
   window.localStorage.clear()
   forgetSendTargets()
   forgetHubModel()
+  forgetAccess()
   forgetFirst()
   FakeSocket.open = []
   vi.stubGlobal('WebSocket', FakeSocket)

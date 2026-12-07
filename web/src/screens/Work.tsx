@@ -18,7 +18,7 @@ import { CardLoading } from '../components/CardLoading'
 import { briefOf, doneWhenOf } from '../data/cardDetail'
 import { go, href } from '../route'
 import { useUI } from '../ui'
-import { asksOf, mayTake, meantForNow, repoEnvironments, shownStage } from '../../../shared/work.ts'
+import { asksOf, heldByName, mayTake, meantForNow, repoEnvironments, shownStage } from '../../../shared/work.ts'
 import { useMayChangeBinder } from './settings/access'
 import { EmptyState, Status, type Tone } from '../kit'
 
@@ -54,7 +54,7 @@ function lifecycle(card: Card, state: HubState): Step[] {
     ['board', 'On the board', card.jira ? `Jira ${card.jira.key}` : card.issue ? `Issue #${card.issue.number}` : 'Ready for an agent', card.stage !== 'proposed', ListChecks],
     parts.length
       ? ['claim', 'Taken', `${taken} of ${parts.length} parts taken`, taken === parts.length || rank >= 3, Workflow]
-      : ['claim', 'Claimed', agent ? agent.name : meantForNow(state, card) ? `Meant for ${nameFor(state, card.meantFor!)}` : card.stage === 'ready' && !state.agents.some((a) => !a.revoked && mayTake(state, a, card)) ? 'No agent works in this binder and repo: set one’s binders and repos on the Agents page' : 'Any agent that can', !!agent || rank >= 3, Workflow],
+      : ['claim', 'Claimed', agent ? agent.name : card.heldBy ? heldByName(card.heldBy) : meantForNow(state, card) ? `Meant for ${nameFor(state, card.meantFor!)}` : card.stage === 'ready' && !state.agents.some((a) => !a.revoked && mayTake(state, a, card)) ? 'No agent works in this binder and repo: set one’s binders and repos on the Agents page' : 'Any agent that can', !!agent || !!card.heldBy || rank >= 3, Workflow],
     parts.length
       ? ['build', 'Built', built === parts.length ? (card.sharedTree && rank < 4 ? 'Every part is done: shipping its tree' : 'Every part is done') : `${built} of ${parts.length} parts done`, built === parts.length, SquareTerminal]
       : ['build', 'Built', card.stage === 'working' ? (card.doing ?? 'Working') : rank > 2 ? 'Finished' : 'Not started', rank > 2, SquareTerminal],

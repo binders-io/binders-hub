@@ -1,5 +1,5 @@
 import type { HubState } from './state.ts'
-import { promotion, repoEnvironments, shownStage, type Card, type ChangeSet, type Environment, type PullRequest } from './work.ts'
+import { heldByName, promotion, repoEnvironments, shownStage, type Card, type ChangeSet, type Environment, type PullRequest } from './work.ts'
 
 // The timeline: every card on its way to production, as rows of stages over time (web/src/screens/Timeline.tsx). Built
 // from what the hub keeps (cards' activity, pull requests' checks with their times, change sets' and environments'
@@ -364,7 +364,8 @@ export function timelineOf(state: HubState, now: number, options: { binder?: str
       : stage === 'ready' ? 'ready'
       : stage === 'live' || landedAll ? (lastAt >= now - 24 * 3600_000 ? 'shipped' : 'quiet')
       : lastAt < now - 24 * 3600_000 ? 'quiet' : 'working'
-    const who = [...new Set([card.agentId, ...parts.map((p) => p.agentId)].filter((id): id is string => !!id).map((id) => agents.get(id) ?? id))]
+    // Its agent, or the client someone took it with through the MCP server; and its parts'.
+    const who = [...new Set([card, ...parts].map((c) => (c.agentId ? agents.get(c.agentId) ?? c.agentId : c.heldBy ? heldByName(c.heldBy) : undefined)).filter((name): name is string => !!name))]
     const next = lane === 'shipping' ? (liveAt ? `live in ${lengthWords(liveAt - now)}` : 'deploying')
       : lane === 'merging' ? (set?.waiting?.[0]?.why ?? 'merging')
       : lane === 'you' ? (held ? (held.onGitHub ? `approve it for ${held.env} on GitHub` : `promote it to ${held.env}`) : card.needsYou ? 'answer its question' : card.permission ? 'allow or refuse what it asks' : failing ? 'checks failed: nobody on it' : 'approve its change set')

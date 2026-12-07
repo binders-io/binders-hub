@@ -19,7 +19,7 @@ import { newSpec } from './data/specs'
 import { sidebarNote } from './data/lastNote'
 import { preloadOn } from './components/preload'
 import { preloadBrain } from './data/brain'
-import { preloadAccess } from './components/noteAccess'
+import { preloadNote } from './components/notePreload'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { UIContext, type UI } from './ui'
 import { SignIn } from './screens/SignIn'
@@ -190,12 +190,11 @@ export default function App() {
   useNotifications(waitingAll, openRow)
   usePageTitle(route, signedOut, forAttention(waitingAll).length)
   const [binder, setBinder] = useBinder(useMemo(() => binders.map((b) => b.id), [binders]))
-  // Pointing at Specs in the sidebar starts loading the note it opens, as pointing at a note in the list does.
+  // Pointing at Specs in the sidebar starts loading the note it opens, as pointing at a note in the list does (notePreload.ts).
   const notesPreload = preloadOn(() => {
     const note = sidebarNote(store.current(), binder)
     if (!note) return
-    store.preloadNote(note.id)
-    preloadAccess(note)
+    preloadNote(store, note)
   })
   // And pointing at Brain asks for who answers, the models and the conversation, so it's drawn with them. On a phone's tab
   // bar, a finger on either does the same, a moment before the tap.

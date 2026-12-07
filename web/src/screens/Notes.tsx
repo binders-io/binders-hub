@@ -24,7 +24,7 @@ import { MarkdownEditor, type EditorHandle } from '../editor/MarkdownEditor'
 import { Toolbar } from '../editor/Toolbar'
 import type { Marks, WorkMark } from '../editor/workMarks'
 import { linksIn, slug } from '../../../shared/notes.ts'
-import { cardNumber, changeSetOf, proposalKeptDays, ruleFor, workModeOf } from '../../../shared/work.ts'
+import { cardNumber, changeSetOf, heldByName, proposalKeptDays, ruleFor, workModeOf } from '../../../shared/work.ts'
 import { go, href } from '../route'
 import { useUI } from '../ui'
 import { openMenu } from '../components/ContextMenu'
@@ -244,6 +244,12 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
   const mayChange = useMayChange(note ?? { id: noteId }) && mayChangeBinder
   const writing = phone && focused && view === 'note'
   useKeyboardRoom(writing || (phone && chatFocused && view === 'chat'))
+  // What's drawn beside the note, of what's open, at widths that leave the note its room (components/notesLayout.ts).
+  const fitting = !phone && focus === 'none'
+  const { columns: fitted, ref: screenRef } = useFittedColumns({
+    ...(layout.treeOpen ? { tree: layout.tree } : {}),
+    ...(layout.sideOpen ? { side: layout.wide ? 'wide' as const : layout.side } : {}),
+  }, kept, fitting)
   if (!note) return null
 
   const binder = binders.find((b) => b.id === note.binderId)
@@ -263,12 +269,6 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
     go({ screen: 'notes', id: next?.id })
   }
 
-  // What's drawn beside the note, of what's open, at widths that leave the note its room (components/notesLayout.ts).
-  const fitting = !phone && focus === 'none'
-  const { columns: fitted, ref: screenRef } = useFittedColumns({
-    ...(layout.treeOpen ? { tree: layout.tree } : {}),
-    ...(layout.sideOpen ? { side: layout.wide ? 'wide' as const : layout.side } : {}),
-  }, kept, fitting)
   const showTree = phone ? listOpen : focus === 'none' && fitted.tree !== undefined
   // On a phone the note stays drawn (so its place and its caret are kept) and is hidden while its chat or Distill shows.
   const showNote = phone || focus !== 'chat'
@@ -622,10 +622,11 @@ function DistillStatus({ card }: { card: Card }) {
   usePresence()
   const { openItem } = useUI()
   const [copied, setCopied] = useState(false)
-  const taken = !!card.agentId
+  // Taken by an agent, or by someone's own client through the MCP server, which is listening as it reads.
+  const taken = !!card.agentId || !!card.heldBy
   const agent = agents.find((a) => a.id === (card.agentId ?? card.meantFor))
-  const listening = agent ? (isModelAgent(agent) ? modelReady(agent) : isOnline(agent)) : agents.some((a) => !a.revoked && isOnline(a))
-  const name = agent?.name ?? 'an agent'
+  const listening = agent ? (isModelAgent(agent) ? modelReady(agent) : isOnline(agent)) : !!card.heldBy || agents.some((a) => !a.revoked && isOnline(a))
+  const name = agent?.name ?? (card.heldBy ? heldByName(card.heldBy) : 'an agent')
   const copy = async () => {
     await navigator.clipboard.writeText(cardPrompt(card.id)).catch(() => {})
     setCopied(true)

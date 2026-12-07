@@ -144,7 +144,7 @@ export interface Actions {
   spaces: HubCopy<SpacesView>
   /** What the Brain shows from the hub besides the state, kept for the visit (brain.ts). */
   brain: BrainCopies
-  /** A note about to be opened (pointed at in a list): its text is asked for now and kept, if the state hasn't it. */
+  /** A note about to be opened (pointed at in a list): its text is asked for now and kept, if the state hasn't it, and its live document. */
   preloadNote: (noteId: string) => void
   /**
    * A finished card's detail, as the hub sent it (the card as the hub has it, whole), taken in here and never sent to the
@@ -562,7 +562,11 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
       brain,
       preloadNote: (noteId) => {
         const note = now().notes.find((n) => n.id === noteId)
-        if (!note?.left || now().sync.connection === 'offline') return
+        if (!note || now().sync.connection === 'offline') return
+        // Its live document too, kept a while as one just closed is (liveNote.ts): the editor takes it as it opens, with
+        // nothing more to fetch.
+        lives.release(lives.take(noteId))
+        if (!note.left) return
         // Its screen asks for the same text when it opens, and shares this request while it's out.
         all.askForText(noteId).then((answer) => { all.holdNote(noteId, answer.text, answer.editedAt) }, () => undefined)
       },
@@ -733,7 +737,7 @@ export function StoreProvider({ children, me }: { children: ReactNode; me?: Me }
       },
     }
     return all
-  }, [held, change, flush, loadMe, recent, asking, recentCards, askingCards, histories, spaces, brain])
+  }, [held, change, flush, loadMe, recent, asking, recentCards, askingCards, histories, spaces, brain, lives])
 
   // A card held without its detail that isn't Done any more (it was moved back, or an agent took it up) is back on the
   // board and wanted whole wherever it's shown: asked for here, once for each card, and not again for a version of it

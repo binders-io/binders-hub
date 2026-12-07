@@ -58,4 +58,14 @@ describe('the steps on a card’s page', () => {
     await mount(<UIContext.Provider value={ui}><Work id="c1" /></UIContext.Provider>)
     expect(steps().map((s) => s.title)).not.toContain('staging')
   })
+
+describe('the Claimed step', () => {
+  it('names the client someone took the card with through the MCP server, and is done', async () => {
+    standInHub(() => hubState({ cards: [card('c1', 'working', { agentId: undefined, heldBy: { login: 'jonas', as: 'Claude Code' }, doing: 'Adding the column' })] }))
+    await mount(<UIContext.Provider value={ui}><Work id="c1" /></UIContext.Provider>)
+    const [claimed, built] = steps().slice(2, 4)
+    expect(claimed).toEqual({ title: 'Claimed', detail: '@jonas’s Claude Code', state: 'done' })
+    expect(built).toEqual({ title: 'Built', detail: 'Adding the column', state: 'now' })
+  })
+})
 })

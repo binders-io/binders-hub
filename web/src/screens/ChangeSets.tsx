@@ -10,6 +10,7 @@ import { DebriefView, SetDebriefButton } from '../components/Debrief'
 import { FindingsLink, SetChallenge } from '../components/Challenge'
 import { PullDiffs } from '../components/Diffs'
 import { testsWords, testTally } from '../../../shared/changeSet.ts'
+import { heldByName } from '../../../shared/work.ts'
 import { AgentAvatar, CheckGlyph, RepoTag, checksSummary, unpicked, usePhone } from '../components/bits'
 import { heard } from '../data/sync'
 import { href } from '../route'
@@ -412,7 +413,7 @@ function PullSection({ pull, order, last, startOpen }: { pull: PullRequest; orde
           <div className={`merge-fix ${pull.mergeable}`}>
             {pull.mergeable === 'conflicts' ? (
               <>
-                <span>{card?.stage === 'ready' && card.meantFor ? `Back with ${nameFor(state, card.meantFor)} to resolve.` : card?.stage === 'working' ? `${nameFor(state, card.agentId ?? '')} is resolving it.` : 'Its changes clash with what’s on its base now.'}</span>
+                <span>{card?.stage === 'ready' && card.meantFor ? `Back with ${nameFor(state, card.meantFor)} to resolve.` : card?.stage === 'working' ? `${card.agentId ? nameFor(state, card.agentId) : card.heldBy ? heldByName(card.heldBy) : 'Its agent'} is resolving it.` : 'Its changes clash with what’s on its base now.'}</span>
                 {may && card && card.stage !== 'working' && !(card.stage === 'ready' && card.meantFor) && (
                   <button className="button small" onClick={() => void attempt(() => call('POST', `/api/pulls/${encodeURIComponent(pull.repo)}/${pull.number}/resolve`))}>Send back to {agent?.name ?? 'its agent'} to resolve</button>
                 )}

@@ -4,7 +4,7 @@ import { createElement, useEffect, useRef, useState, type DragEvent, type ReactN
 import { ArrowUpRight, BookPlus, CheckSquare, ChevronRight, CloudUpload, FilePlus, LoaderCircle, FileText, BookMarked, Lock, Folder as FolderIcon, FolderOpen, FolderCog, FolderInput, FolderPlus, Link2, Pencil, Search, Settings2, Trash2, X } from 'lucide-react'
 import { MenuButton } from '../kit'
 import { copyNoteLink, sendAndSumItems, useSendTargets } from './NoteControls'
-import { preloadAccess } from './noteAccess'
+import { preloadNote } from './notePreload'
 import { preloadOn } from './preload'
 import { openMenu, openMenuUnder, type MenuItem } from './ContextMenu'
 import { ConfirmButton } from './ConfirmButton'
@@ -322,12 +322,8 @@ export function NoteTree({ currentId }: { currentId: string }) {
   /** A row's ⋯: its right-click menu, on hover with a mouse and always there for a finger or a keyboard. */
   const more = (name: string, items: () => MenuItem[]) => <MenuButton className="tree-more" label={`Actions for ${name}`} items={items} />
 
-  // A note about to be opened (components/preload.ts): its text, and whether you may change it if it's locked, are
-  // asked for then, so it opens with them.
-  const preloading = (note: Note) => preloadOn(() => {
-    store.preloadNote(note.id)
-    preloadAccess(note)
-  })
+  // A note about to be opened (components/preload.ts): what it opens with is asked for then (notePreload.ts).
+  const preloading = (note: Note) => preloadOn(() => preloadNote(store, note))
 
   const noteRow = (note: Note, depth: number, path?: string) => {
     drawn.push(note.id)
