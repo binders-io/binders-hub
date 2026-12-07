@@ -3,7 +3,8 @@ import { motion } from 'motion/react'
 import { ArrowUp, ArrowUpRight, Bot, Brain, CircleCheck, Hand, History, Inbox, Play, ScrollText, type LucideIcon } from 'lucide-react'
 import type { Activity, Agent, Card } from '../data/model'
 import { isListening, isOnline, nameFor, sameList, useHub, usePresence } from '../data/store'
-import { useMayChangeBinder } from './settings/access'
+import { useMayChangeBinder, useMayManageBinder } from './settings/access'
+import { GettingStarted } from '../components/GettingStarted'
 import { heard } from '../data/sync'
 import { useWaiting } from '../data/notify'
 import { AgentAvatar, Progress, Who, afterName, ago, askedWords, clip, isToday, usePhone } from '../components/bits'
@@ -45,6 +46,7 @@ export function Home() {
   // Until the hub has answered once, an empty list means nothing has arrived yet.
   const loaded = useHub((state) => heard(state.sync))
   const phone = usePhone()
+  const mayManage = useMayManageBinder()
   const rows = useWaiting(binder)
   const list = useRef<HTMLElement>(null)
   usePresence()
@@ -85,6 +87,7 @@ export function Home() {
       <div className="page-column home">
         <PageHeader title={greeting(name, opened)} lead={today} action={askQuestion && <AskLine ask={askQuestion} />} />
         {isPersonal && <PersonalRepo />}
+        {!isPersonal && mayManage && <GettingStarted />}
         {phone && waiting}
         {agents.length > 0 && <Mission cards={cards} onOpen={openItem} />}
         <section className="home-stats" aria-label="Now">

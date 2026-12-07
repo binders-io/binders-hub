@@ -9,7 +9,8 @@ export type Route =
   /** Every card on its way to production, as rows of stages over time. */
   | { screen: 'timeline' }
   | { screen: 'work'; id: string }
-  | { screen: 'agents' }
+  /** The agents; `add` opens adding one. */
+  | { screen: 'agents'; id?: 'add' }
   /** A section of Settings, each with an address of its own; none is the one this browser last had open. */
   | { screen: 'settings'; id?: string }
   /** The Brain: questions answered from the binders' notes and cards, and what needs you and the agents beside them. */
@@ -26,7 +27,8 @@ export function parse(hash: string): Route {
   if (screen === 'notes') return { screen, id: id ?? '' }
   if (screen === 'changes') return { screen, id: id ?? '' }
   if (screen === 'settings') return { screen, id: id ?? '' }
-  if (screen === 'agents' || screen === 'account') return { screen }
+  if (screen === 'agents') return id === 'add' ? { screen, id } : { screen }
+  if (screen === 'account') return { screen }
   // The page was called Ask before it was the Brain: an address that ends in /ask still opens it.
   if (screen === 'brain' || screen === 'ask') return { screen: 'brain' }
   if (screen === 'delivery' || screen === 'kit' || screen === 'timeline' || screen === 'network') return { screen }

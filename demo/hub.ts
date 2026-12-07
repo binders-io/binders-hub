@@ -20,6 +20,7 @@ import { Inbox } from '../hub/src/listen/inbox.ts'
 import { FirstAnswers } from '../hub/src/brain/first.ts'
 import { EndpointAgents } from '../hub/src/agent/endpoint.ts'
 import { bigChanges } from './big.ts'
+import { startingSeed } from '../shared/seed.ts'
 import { demoBinder, demoChanges, demoAgents, demoPeople, demoRepos } from './data.ts'
 import type { IndexedRepo } from '../hub/src/repoIndex.ts'
 import type { GitHubPoller } from '../hub/src/poller.ts'
@@ -118,7 +119,7 @@ async function heardSoFar(inbox: Inbox, owner: string) {
   await inbox.take(texts.id, [{ sourceId: 'SM1', thread: '+15550100987|+15550100123', place: '+1 555 010 0123', text: 'Hi, I was charged twice for the annual plan this morning. Can someone call me back?', sender: { name: '+1 555 010 0987', address: '+15550100987' } }])
 }
 
-export async function startDemoHub(port: number, webDir = resolve(import.meta.dirname, '../web/dist'), options: { big?: number } = {}) {
+export async function startDemoHub(port: number, webDir = resolve(import.meta.dirname, '../web/dist'), options: { big?: number; fresh?: boolean } = {}) {
   const files = await mkdtemp(join(tmpdir(), 'binders-demo-'))
   const sealer = new Sealer(randomBytes(32).toString('hex'))
   const kv = new MemoryKV()
@@ -132,7 +133,8 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
     const github = new NoGitHub(new MemoryKV(), sealer, endpoints, {}, id)
     await github.load()
     const hub = new Hub(new MemoryLog())
-    await hub.start(info.personal ? [{ type: 'binder.put', binder: { id: 'notes', name: 'Notes', createdBy: info.personal } }] : [...demoChanges(), ...(options.big ? bigChanges(options.big) : [])])
+    // Fresh: as a new hub's first Binder starts, with its welcome note and nothing else (hub/src/main.ts).
+    await hub.start(info.personal ? [{ type: 'binder.put', binder: { id: 'notes', name: 'Notes', createdBy: info.personal } }] : options.fresh ? startingSeed(demoPeople[0]) : [...demoChanges(), ...(options.big ? bigChanges(options.big) : [])])
     // Who may change a locked note, as the hub proper says it: the Binder's owners and admins, and the hub's while it has no owner.
     hub.lockManager = (login) => spaces.mayManage(id, login, spaces.hubAdmin(login))
     const actions = new Actions(hub, github)
@@ -161,10 +163,10 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   // The agents show as listening, as they would with their runners on, for as long as this runs.
   const space = spaces.get(demoBinder.space)!
   const hub = space.hub
-  await heardSoFar(space.inbox!, demoPeople[0])
+  if (!options.fresh) await heardSoFar(space.inbox!, demoPeople[0])
   // What was just heard is searchable before anyone looks: the Brain's drafts may rest on it.
   await space.brain!.caughtUp()
-  const agentIds = [...demoAgents, ...(options.big ? Array.from({ length: 16 }, (_, i) => `agent-${i + 1}`) : [])]
+  const agentIds = options.fresh ? [] : [...demoAgents, ...(options.big ? Array.from({ length: 16 }, (_, i) => `agent-${i + 1}`) : [])]
   for (const agent of agentIds) hub.touch(agent, 1)
   const listening = setInterval(() => { for (const agent of agentIds) hub.touch(agent) }, 30_000)
 
@@ -184,11 +186,12 @@ export async function startDemoHub(port: number, webDir = resolve(import.meta.di
   }
 }
 
-// `npm run hub [port] [--big cards]`: runs until stopped, to click around in or record; --big makes Wrenfield a binder used
-// for months (big.ts), to measure the web app at that size.
+// `npm run hub [port] [--big cards | --fresh]`: runs until stopped, to click around in or record; --big makes Wrenfield a
+// binder used for months (big.ts), to measure the web app at that size; --fresh makes it a new hub's first Binder, to see
+// what someone starting out sees.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const bigAt = process.argv.indexOf('--big')
-  const hub = await startDemoHub(Number(process.argv[2] ?? 4480), undefined, bigAt > 0 ? { big: Number(process.argv[bigAt + 1] ?? 600) } : {})
+  const hub = await startDemoHub(Number(process.argv[2] ?? 4480), undefined, bigAt > 0 ? { big: Number(process.argv[bigAt + 1] ?? 600) } : { fresh: process.argv.includes('--fresh') })
   console.log(`A demo hub, all invented and gone when it stops, at ${hub.binder}\nSign in as ${demoPeople[0]}.`)
   // --live N: its agents keep working, N steps a second between them, as a busy binder's do: to see and measure the
   // web app while things change under it.

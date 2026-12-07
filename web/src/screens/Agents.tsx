@@ -68,12 +68,26 @@ const quietMs = 14 * 24 * 3600_000
 const isQuiet = (agent: Agent) => !isModelAgent(agent) && !agent.cloud && !agent.sandbox && Date.parse(agent.lastSeen ?? agent.createdAt) < Date.now() - quietMs
 
 /** The agents set up to take work: who's online and what they hold, and the one way in to adding another. */
-export function Agents() {
+export function Agents({ add = false }: { add?: boolean }) {
   const store = useStore()
   const { state } = store
   // A reader sees the agents and what they're doing; setting one up, editing, tokens and revoking are for those who may change the Binder.
   const may = useMayChangeBinder()
-  const [adding, setAdding] = useState(false)
+  // #/agents/add (Home's getting started) opens adding one, on arriving or from the address changing to it; closing it
+  // takes the address back, so the link works again.
+  // Not before the hub has said who you are: a reader may not, and until then everyone may.
+  const known = useHub((hub) => !!hub.me)
+  const asking = add && may && known
+  const [adding, setOpen] = useState(asking)
+  const [asked, setAsked] = useState(asking)
+  if (asking !== asked) {
+    setAsked(asking)
+    if (asking) setOpen(true)
+  }
+  const setAdding = (open: boolean) => {
+    setOpen(open)
+    if (!open && add) window.location.replace(href({ screen: 'agents' }))
+  }
   // A reader's one way in: the hub in their own Claude Code, which acts as them and takes no cards.
   const [claudeCode, setClaudeCode] = useState(false)
   const [editingModel, setEditingModel] = useState<string>()

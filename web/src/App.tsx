@@ -407,7 +407,7 @@ export default function App() {
                 {route.screen === 'delivery' && <Delivery />}
                 {route.screen === 'timeline' && <Timeline />}
                 {route.screen === 'work' && <Work id={route.id} />}
-                {route.screen === 'agents' && <Agents />}
+                {route.screen === 'agents' && <Agents add={route.id === 'add'} />}
                 {route.screen === 'settings' && <Settings />}
                 {route.screen === 'account' && <Account />}
                 {route.screen === 'brain' && <BrainScreen asked={asked} />}
