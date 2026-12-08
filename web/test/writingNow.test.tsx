@@ -57,4 +57,15 @@ describe('what the agent is writing, on its card', () => {
     act(() => setTyping('c1', 'text', 'Late words'))
     expect(writing()).toBeNull()
   })
+
+  it('says an agent that hears reads a message at its next step, and another that it stops for it', async () => {
+    const box = () => (screen.getByLabelText('Your comment') as HTMLInputElement).placeholder
+    standInHub(() => hubState({ agents: [{ ...agent, runner: { tool: 'binders', access: 'full', timeoutMinutes: 45, worktrees: true } }], cards: [card('c1', 'working', { agentId: 'a1' })] }))
+    await mount(<UIContext.Provider value={ui}><Work id="c1" /></UIContext.Provider>)
+    expect(box()).toBe('Tell it something: it reads it at its next step…')
+    cleanup()
+    standInHub(() => hubState({ agents: [{ ...agent, runner: { tool: 'claude', access: 'full', timeoutMinutes: 45, worktrees: true } }], cards: [card('c1', 'working', { agentId: 'a1' })] }))
+    await mount(<UIContext.Provider value={ui}><Work id="c1" /></UIContext.Provider>)
+    expect(box()).toBe('Tell it something: it stops, reads it and carries on…')
+  })
 })

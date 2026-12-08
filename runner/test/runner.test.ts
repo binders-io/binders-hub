@@ -1754,6 +1754,18 @@ if (mode === 'deaf') {
     await new Promise((done) => setTimeout(done, 30000))
   }
 }
+if (mode === 'typing') {
+  const piece = (delta) => say({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta } })
+  piece({ type: 'thinking_delta', thinking: 'The header is red.' })
+  for (const text of ['Making ', 'it ', 'green.']) {
+    piece({ type: 'text_delta', text })
+    await new Promise((done) => setTimeout(done, 150))
+  }
+  await new Promise((done) => setTimeout(done, 600))
+  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Making it green.' }] } })
+  await new Promise((done) => setTimeout(done, 600))
+  binders('done', 'Made it green.')
+}
 if (mode === 'patient') {
   writeFileSync(log + '.ready', '')
   while (!existsSync(log + '.go')) await new Promise((done) => setTimeout(done, 20))
@@ -1790,6 +1802,19 @@ say({ type: 'result', total_cost_usd: 0.1, duration_ms: 1000, result: 'Done.' })
     assert.match(second.empty, /What did you do/)
     assert.equal(set.stored().stage, 'live')
     assert.ok(set.stored().activity.some((a) => a.text === 'A comment from the command'))
+    await set.close()
+  })
+
+  it('passes what its agent is writing to the people watching the card, as it comes', async () => {
+    const set = await cliSetUp('typing')
+    const heard: { card: string; kind: string; text: string }[] = []
+    set.hub.on('typing', (now) => heard.push(now))
+    await set.newRunner().start(true)
+    assert.equal(set.stored().stage, 'live', set.said.join('\n'))
+    assert.ok(heard.length >= 2 && heard.every((t) => t.card === set.stored().id), JSON.stringify(heard))
+    assert.ok(heard.some((t) => t.kind === 'reasoning' && t.text === 'The header is red.') || heard[0].kind === 'text', 'its reasoning first, unless its words came within the same moment')
+    assert.ok(heard.some((t) => t.kind === 'text' && t.text === 'Making it green.'), JSON.stringify(heard))
+    assert.deepEqual(heard.at(-1), { card: set.stored().id, kind: 'text', text: '' }, 'whole once its message is')
     await set.close()
   })
 

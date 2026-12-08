@@ -42,6 +42,13 @@ export interface AgentEndpoint {
 }
 
 /** How the Binders runner starts an agent for each card, set on the Agents page. */
+/**
+ * Whether an agent hears what people write on its card while it works, at its next step, without being stopped: Binders'
+ * own agent, and an agent working through the binders command. Others are stopped, told, and carry on (as the runner
+ * decides: runner.ts).
+ */
+export const hearsWhileWorking = (agent: { runner?: Pick<RunnerSettings, 'tool' | 'cli'> } | undefined) => agent?.runner?.tool === 'binders' || !!agent?.runner?.cli
+
 export interface RunnerSettings {
   /** The command line it runs: Claude Code, Codex, or one of your own. */
   tool: AgentTool

@@ -89,9 +89,19 @@ function streamed(message: Record<string, unknown>) {
   const content = (message.content as Record<string, unknown>[]) ?? []
   const events: [string, unknown][] = [['message_start', { type: 'message_start', message: { ...message, content: [], stop_reason: null } }]]
   content.forEach((block, index) => {
-    const text = String(block.text ?? '')
-    events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }])
-    events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'text_delta', text } }])
+    const start = (content_block: unknown) => events.push(['content_block_start', { type: 'content_block_start', index, content_block }])
+    const delta = (delta: unknown) => events.push(['content_block_delta', { type: 'content_block_delta', index, delta }])
+    if (block.type === 'thinking') {
+      start({ type: 'thinking', thinking: '', signature: '' })
+      delta({ type: 'thinking_delta', thinking: block.thinking })
+      delta({ type: 'signature_delta', signature: block.signature })
+    } else if (block.type === 'tool_use') {
+      start({ type: 'tool_use', id: block.id, name: block.name, input: {} })
+      delta({ type: 'input_json_delta', partial_json: JSON.stringify(block.input) })
+    } else {
+      start({ type: 'text', text: '' })
+      delta({ type: 'text_delta', text: String(block.text ?? '') })
+    }
     events.push(['content_block_stop', { type: 'content_block_stop', index }])
   })
   events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: message.stop_reason, stop_sequence: null }, usage: { output_tokens: 10 } }])
@@ -349,6 +359,13 @@ describe('a model taking one step with tools', () => {
       assert.deepEqual({ text: first.text, calls: first.calls, stop: first.stop, usage: first.usage }, { text: 'Let me look.', calls: [{ id: 'toolu_1', name: 'read_note', input: { id: 'n1' } }], stop: 'tools', usage: { in: 10, out: 10 } })
       assert.deepEqual(server.seen[0].body.tools, [{ name: 'read_note', description: 'Reads a note.', input_schema: tools[0].input }])
       assert.deepEqual(server.seen[0].body.system, [{ type: 'text', text: 'Answer from the notes.', cache_control: { type: 'ephemeral' } }], 'the instructions are cached')
+      // Streamed even with no one watching, so it can be as long as Claude Code allows; thinking hard, shown as a summary,
+      // and going on without a block a cut history no longer matches.
+      assert.equal(server.seen[0].body.stream, true)
+      assert.equal(server.seen[0].body.max_tokens, 32_000)
+      assert.deepEqual(server.seen[0].body.output_config, { effort: 'high' })
+      assert.deepEqual(server.seen[0].body.thinking, { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } })
+      assert.match(String(server.seen[0].headers['anthropic-beta']), /thinking-binding-controls-2026-08-01/)
       assert.deepEqual((server.seen[0].body.messages as unknown[]).at(-1), { role: 'user', content: [{ type: 'text', text: 'Which package manager?', cache_control: { type: 'ephemeral' } }] }, 'and so is the conversation, up to its end')
 
       const second = await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }, { role: 'assistant', text: first.text, calls: first.calls, raw: first.raw }, { role: 'tool', results: [{ id: 'toolu_1', name: 'read_note', text: 'We use pnpm.' }, { id: 'toolu_2', name: 'read_note', text: 'No such note.', failed: true }] }], tools })
@@ -356,6 +373,26 @@ describe('a model taking one step with tools', () => {
       const sent = server.seen[1].body.messages as { role: string; content: unknown }[]
       assert.deepEqual(sent[1], { role: 'assistant', content: own }, 'what it said before goes back as it came, thinking and all')
       assert.deepEqual(sent[2], { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'We use pnpm.' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'No such note.', is_error: true, cache_control: { type: 'ephemeral' } }] }, 'the last block, and only it, marked for the cache')
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('Claude: asks once more without the binding control where it’s refused, and asks older models without thinking settings', async () => {
+    const server = await standIn((_path, body) => ((body.thinking as { block_binding?: unknown } | undefined)?.block_binding
+      ? { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'thinking.block_binding: Extra inputs are not permitted' } } }
+      : { body: message([{ type: 'text', text: 'Fine.' }]) }))
+    try {
+      const model = new ClaudeModel({ model: 'claude-opus-5-5', client: new Anthropic({ apiKey: 'test-key', baseURL: server.url, maxRetries: 0 }) })
+      assert.equal((await model.step({ system: '', turns: [{ role: 'user', text: 'x' }], tools })).text, 'Fine.')
+      assert.equal((await model.step({ system: '', turns: [{ role: 'user', text: 'y' }], tools })).text, 'Fine.')
+      assert.deepEqual(server.seen.map((s) => 'block_binding' in (s.body.thinking as object)), [true, false, false], 'and keeps to that')
+      assert.deepEqual(server.seen[1].body.thinking, { type: 'adaptive', display: 'summarized' })
+      assert.doesNotMatch(String(server.seen[1].headers['anthropic-beta'] ?? ''), /thinking-binding/)
+
+      const older = new ClaudeModel({ model: 'claude-opus-4-5', client: new Anthropic({ apiKey: 'test-key', baseURL: server.url, maxRetries: 0 }) })
+      await older.step({ system: '', turns: [{ role: 'user', text: 'z' }], tools })
+      assert.equal('thinking' in server.seen[3].body, false)
     } finally {
       await server.close()
     }

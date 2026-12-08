@@ -21,7 +21,7 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, eventLine, fitted, fitting, globSpec, hearing, hubModel, inside, machineModel, reminder, repoTools, sessionTurns, work, workRules } from '../src/harness.ts'
+import { command, eventLine, failedBecause, fitted, fitting, globSpec, hearing, hubModel, inside, machineModel, reminder, repoTools, sessionTurns, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
@@ -80,6 +80,17 @@ describe('a place inside the repo', () => {
 })
 
 describe('the tools for a repo', () => {
+  it('runs commands with a $TMPDIR it may write scratch files in, on a machine that sets none', async () => {
+    const { dir, remove } = await repo()
+    try {
+      const { TMPDIR: _none, ...env } = process.env
+      const run = tool(repoTools(dir, 'full', env), 'run')
+      assert.match(await run({ command: 'echo "tmp=$TMPDIR"' }), new RegExp(`tmp=${tmpdir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    } finally {
+      await remove()
+    }
+  })
+
   it('reads a file with its line numbers, a part at a time, and says what isn’t there to read', async () => {
     const { dir, remove } = await repo()
     try {
@@ -426,6 +437,35 @@ describe('the agent’s model, by way of the hub', () => {
   })
 })
 
+describe('the agent’s model, by way of the hub, its answer held open', () => {
+  const input = { system: 'Work.', turns: [{ role: 'user' as const, text: 'Go' }], tools: [] }
+  /** A hub that sends these bodies as they are, each with a 200, as a held answer comes. */
+  const holding = (bodies: string[]) => {
+    const seen: Record<string, string>[] = []
+    const send = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push(init?.headers as Record<string, string>)
+      return new Response(bodies[Math.min(seen.length - 1, bodies.length - 1)], { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+    return { seen, send }
+  }
+
+  it('asks for it held, and reads the step past the blank lines before it', async () => {
+    const { seen, send } = holding([`\n\n\n${JSON.stringify(says('Done.'))}`])
+    assert.deepEqual(await hubModel('http://hub.test', 'bnd_token', send).step(input), says('Done.'))
+    assert.equal(seen[0]['x-binders-step'], 'held')
+  })
+
+  it('stops on what went wrong at its end, tries a busy one again, and asks again for one cut off before its end', async () => {
+    const wrong = holding(['\n{"error":"gpt-deploy refused the hub’s key.","status":502}'])
+    await assert.rejects(() => hubModel('http://hub.test', 'bnd_token', wrong.send).step(input), /refused the hub’s key/)
+    assert.equal(wrong.seen.length, 1)
+
+    const cut = holding(['\n\n{"text":"Do', `\n${JSON.stringify(says('Done.'))}`])
+    assert.deepEqual(await hubModel('http://hub.test', 'bnd_token', cut.send).step(input), says('Done.'))
+    assert.equal(cut.seen.length, 2)
+  })
+})
+
 describe('the agent’s model, on its own machine', () => {
   const server = (answers: { status: number; body: unknown }[]) => {
     const seen: { url: string; auth?: string; apiKey?: string; body: { model: string; messages: { role: string; content?: string; reasoning_content?: string }[]; tools?: unknown[]; max_tokens?: number; max_completion_tokens?: number } }[] = []
@@ -499,6 +539,40 @@ describe('the agent’s model, on its own machine', () => {
     assert.deepEqual(pieces, ['reasoning:Read the ', 'reasoning:header.', 'text:Looking.'])
     assert.equal(seen[0].body.stream, true)
     assert.deepEqual(seen[0].body.stream_options, { include_usage: true })
+  })
+
+  it('reads a real server’s streamed reply through its own requests (no five-minute wait limit), and says why one failed', async () => {
+    const sse = [
+      { choices: [{ delta: { reasoning_content: 'Read it.' } }] },
+      { choices: [{ delta: { content: 'Looking.' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 9, completion_tokens: 3 } },
+    ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n'
+    const server = createServer((request, response) => {
+      request.resume()
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        // Sent in two parts with a pause between, as a model writes.
+        response.write(sse.slice(0, 40))
+        setTimeout(() => response.end(sse.slice(40)), 50)
+      })
+    })
+    await new Promise<void>((go) => server.listen(0, '127.0.0.1', go))
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+      const pieces: string[] = []
+      const step = await machineModel(url, 'm').step({ ...input, onDelta: (d) => pieces.push(`${d.kind}:${d.text}`) })
+      assert.deepEqual({ text: step.text, stop: step.stop, usage: step.usage }, { text: 'Looking.', stop: 'end', usage: { in: 9, out: 3 } })
+      assert.deepEqual(pieces, ['reasoning:Read it.', 'text:Looking.'])
+    } finally {
+      await new Promise<void>((go) => server.close(() => go()))
+    }
+    // Nothing there: the error says why (and one from fetch names its cause, where its own message is only "fetch failed").
+    const closed = createServer()
+    await new Promise<void>((go) => closed.listen(0, '127.0.0.1', go))
+    const port = (closed.address() as AddressInfo).port
+    await new Promise<void>((go) => closed.close(() => go()))
+    await assert.rejects(() => machineModel(`http://127.0.0.1:${port}/v1`, 'm', undefined, undefined, []).step(input), /couldn’t be reached from this machine: connect ECONNREFUSED/)
+    assert.equal(failedBecause(Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } })), 'fetch failed (UND_ERR_HEADERS_TIMEOUT)')
   })
 
   it('asks for the whole reply at once from a server that won’t stream', async () => {

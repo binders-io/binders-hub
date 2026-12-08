@@ -15,19 +15,21 @@ import { Webhooks } from '../src/webhooks.ts'
 import { BrainSettingsStore } from '../src/brain/settings.ts'
 import { EndpointAgents } from '../src/agent/endpoint.ts'
 import { BrainMachines } from '../src/brain/machines.ts'
+import { heldBeat } from '../src/routes/agentStep.ts'
 import { serve } from '../../runner/src/brain.ts'
+import { hubModel } from '../../runner/src/harness.ts'
 import { seed } from './helpers.ts'
 
 // root runs the hub (one of its admins) and is one of the Binder's admins as well; ana runs the Binder and no more than that.
 const people: Member[] = [{ login: 'ana', role: 'owner' }, { login: 'cy', role: 'member' }, { login: 'di', role: 'reader' }, { login: 'root', role: 'admin' }]
 
 /** A stand-in for a model server: one that calls the tool it's asked to, or one that only talks. */
-async function modelServer(callsTools: boolean) {
+async function modelServer(callsTools: boolean, wait = 0) {
   const seen: { path: string; auth?: string; body: Record<string, unknown> }[] = []
   const server = createServer((request, response) => {
     let raw = ''
     request.on('data', (chunk) => { raw += chunk })
-    request.on('end', () => {
+    request.on('end', () => setTimeout(() => {
       const body = JSON.parse(raw || '{}') as Record<string, unknown>
       seen.push({ path: request.url ?? '', auth: request.headers.authorization, body })
       // Asked for its reply as it comes: in pieces, as OpenAI's chat API sends them, saying a little before its call.
@@ -39,7 +41,7 @@ async function modelServer(callsTools: boolean) {
       }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ choices: [callsTools ? { message: { content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ready', arguments: '{}' } }] }, finish_reason: 'tool_calls' } : { message: { content: 'I am ready!' }, finish_reason: 'stop' }] }))
-    })
+    }, wait))
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/openai/v1`, seen, close: () => new Promise<void>((done) => server.close(() => done())) }
@@ -194,6 +196,41 @@ describe('a step of an agent’s model, taken by the hub for an agent on a machi
       assert.deepEqual((sent.at(-1)!.body.messages as { role: string; content: string }[]).map((m) => [m.role, m.content]), [['system', 'Work in the repo.'], ['user', 'Fix the header.']])
     } finally {
       await good.close()
+      await set.close()
+    }
+  })
+
+  it('holds its answer open for a runner that asks, with a blank line now and then, so no proxy cuts off a slow step', async () => {
+    const set = await setUp()
+    const slow = await modelServer(true, 150)
+    const beat = heldBeat.ms
+    heldBeat.ms = 20
+    try {
+      const ana = await set.as('ana')
+      const made = (await ana('POST', '/api/agents', { name: 'On a machine', provider: 'other', repos: [], binders: [], skills: [] })).body as { agent: { id: string }; token: string }
+      const held = async () => {
+        const answer = await fetch(`${set.url}/api/agent/step`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${made.token}`, 'x-binders-step': 'held' }, body: JSON.stringify(asked) })
+        return { status: answer.status, text: await answer.text() }
+      }
+      // What went wrong comes at the end, with the status it would have had.
+      const none = await held()
+      assert.equal(none.status, 200)
+      assert.deepEqual(JSON.parse(none.text), { error: 'This agent has no model of its own. Give it one on the Agents page.', status: 502 })
+
+      const agent = set.space().hub.state.agents.find((a) => a.id === made.agent.id)!
+      await set.space().actions.putAgent('ana', { ...agent, endpoint: { kind: 'openai', baseUrl: slow.url, model: 'gpt-deploy', takes: { cards: true, chats: true, debriefs: true, challenges: true } } }, agent.id)
+      const answer = await held()
+      assert.equal(answer.status, 200)
+      assert.match(answer.text, /^\n{2,}\{/, 'blank lines while the model works, then the step')
+      assert.deepEqual(JSON.parse(answer.text), { text: '', calls: [{ id: 'c1', name: 'ready', input: {} }], stop: 'tools' })
+      // And as a runner reads it: its own client, over HTTP, against this hub.
+      assert.deepEqual(await hubModel(set.url, made.token).step(asked as Parameters<ReturnType<typeof hubModel>['step']>[0]), { text: '', calls: [{ id: 'c1', name: 'ready', input: {} }], stop: 'tools' })
+      // A request that isn't a step is still refused as one, before anything is held.
+      const bad = await fetch(`${set.url}/api/agent/step`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${made.token}`, 'x-binders-step': 'held' }, body: JSON.stringify({ system: 'x', turns: [], tools: [] }) })
+      assert.equal(bad.status, 400)
+    } finally {
+      heldBeat.ms = beat
+      await slow.close()
       await set.close()
     }
   })

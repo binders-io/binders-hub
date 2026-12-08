@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { runLoop, type LoopEvent, type LoopLimits, type LoopTurn, type Step, type StepModel, type Tool } from '../../shared/agent.ts'
 import { chatBody, readChat, reasoningOf, sendAll, sentAfter, stepFrom, type Sent } from '../../shared/openaiStep.ts'
 import { responsesItems } from '../../shared/openaiResponses.ts'
+import { patientFetch } from '../../shared/patientFetch.ts'
 import { ask as askDesk, framed } from './desk.ts'
 
 // Binders' own agent for a card that needs code: `binders-runner work`, started by the runner like any other tool. What
@@ -32,7 +33,8 @@ export const workRules = (canRun: boolean, withHub = true) => [
   'How to work:',
   '- Find your way first. Use search and list_files to find the code the task is about, then read it and what calls it. The repo’s tests show how it’s used and checked.',
   '- For a bug, find out why it happens before you change anything: ' + (canRun ? 'reproduce it with a short command or test, and ' : '') + 'read the code on its path. Fix its cause.',
-  '- Make the smallest change that does what the task asks, in the repo’s own style. Leave tests as they are unless the task is about them, and leave no scratch files behind.',
+  '- What the task needs is in this repo and what it has installed: don’t search the rest of the machine for it.',
+  '- Make the smallest change that does what the task asks, in the repo’s own style. Leave tests as they are unless the task is about them. Write scratch files in $TMPDIR (the system’s temporary folder) and leave none in the repo.',
   '- When you need several things to look at, call read_file, list_files and search several at once in one step: they run together.',
   '- edit_file replaces exact text. Give enough of the file around the change for the old text to be found exactly once. After a failed edit, read that part of the file again.',
   canRun
@@ -263,7 +265,8 @@ export function repoTools(root: string, access: 'full' | 'edits', env: NodeJS.Pr
         const line = words(given.command)
         if (!line.trim()) throw new Error('Say what to run.')
         const seconds = Math.min(600, Math.max(1, Math.floor(Number(given.timeout_seconds) || 120)))
-        const ran = await command(line, root, { ms: seconds * 1000, env: forCommands })
+        // $TMPDIR always names a folder it may write in, as its rules tell it to keep scratch files there.
+        const ran = await command(line, root, { ms: seconds * 1000, env: { ...forCommands, TMPDIR: forCommands.TMPDIR || tmpdir() } })
         return `${ran.timedOut ? `It was stopped after ${seconds} seconds.` : `It ended with ${ran.code ?? 'a signal'}.`}\n${ran.out.trim() || '(It printed nothing.)'}`
       },
     })
@@ -315,7 +318,7 @@ export function fitting(most = conversationMost, to = Math.round(most * 0.6)) {
 }
 
 /** The agent's model, asked through the hub: the hub has its address and key, and this machine has neither. */
-export function hubModel(hubUrl: string, token: string, send: typeof fetch = fetch, card?: string): StepModel {
+export function hubModel(hubUrl: string, token: string, send: typeof fetch = patientFetch, card?: string): StepModel {
   const fit = fitting()
   return {
     label: 'the agent’s model, by way of the hub',
@@ -325,23 +328,39 @@ export function hubModel(hubUrl: string, token: string, send: typeof fetch = fet
       for (let attempt = 0; ; attempt++) {
         let response: Response
         try {
-          response = await send(`${hubUrl.replace(/\/$/, '')}/api/agent/step`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body, signal: AbortSignal.timeout(25 * 60_000) })
+          // Held: the hub sends a blank line now and then while the model works, so no proxy in front of it cuts the step off.
+          response = await send(`${hubUrl.replace(/\/$/, '')}/api/agent/step`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-binders-step': 'held' }, body, signal: AbortSignal.timeout(25 * 60_000) })
         } catch (err) {
           // The hub restarting, or the network for a moment: tried a few times before the run gives up.
-          if (attempt >= 3) throw new Error(`The hub couldn’t be reached for the model: ${err instanceof Error ? err.message : String(err)}`)
+          if (attempt >= 3) throw new Error(`The hub couldn’t be reached for the model: ${failedBecause(err)}`)
           await new Promise((go) => setTimeout(go, 2000 * (attempt + 1)))
           continue
         }
-        if (response.ok) return await response.json() as Step
-        const said = await response.json().then((b) => (typeof (b as { error?: unknown } | null)?.error === 'string' ? (b as { error: string }).error : ''), () => '')
-        if ((response.status === 429 || response.status >= 500) && response.status !== 502 && attempt < 3) {
+        const answer = await response.json().catch(() => undefined) as { error?: unknown; status?: unknown; calls?: unknown } | undefined
+        // A held answer that went wrong says so at its end, with the status it would have had.
+        const failed = typeof answer?.error === 'string' && !Array.isArray(answer.calls)
+        if (response.ok && answer && !failed) return answer as Step
+        // One cut off before its end (the hub restarting, say) is tried again, as a dropped connection is.
+        const status = !response.ok ? response.status : !answer ? 503 : typeof answer.status === 'number' ? answer.status : 502
+        const said = failed ? String(answer!.error) : response.ok && !answer ? 'The hub’s answer ended before it was whole.' : ''
+        if ((status === 429 || status >= 500) && status !== 502 && attempt < 3) {
           await new Promise((go) => setTimeout(go, 2000 * (attempt + 1)))
           continue
         }
-        throw new Error(said || `The hub answered ${response.status} when asked for the model.`)
+        throw new Error(said || `The hub answered ${status} when asked for the model.`)
       }
     },
   }
+}
+
+export { patientFetch }
+
+/** Why a request failed, with what fetch keeps in its cause ("fetch failed" alone says nothing). */
+export function failedBecause(err: unknown): string {
+  if (!(err instanceof Error)) return String(err)
+  const cause = err.cause as { code?: string; message?: string } | undefined
+  const more = cause?.code || cause?.message
+  return more && !err.message.includes(more) ? `${err.message} (${more})` : err.message
 }
 
 /** The address a step is posted to: the server's, with the path its chat API has. */
@@ -352,7 +371,7 @@ const chatAt = (base: string, v1 = false) => `${base.replace(/\/+$/, '')}${v1 ? 
  * such as a proxy or a model server on it. Nothing goes by way of the hub. An address given without its /v1 is tried
  * with it when the server has nothing at the address as given; a busy server is asked again a few times.
  */
-export function machineModel(baseUrl: string, model: string, key?: string, send: typeof fetch = fetch, waits = [2000, 5000, 10_000]): StepModel {
+export function machineModel(baseUrl: string, model: string, key?: string, send: typeof fetch = patientFetch, waits = [2000, 5000, 10_000]): StepModel {
   const where = (() => {
     try {
       return new URL(baseUrl).host
@@ -373,7 +392,7 @@ export function machineModel(baseUrl: string, model: string, key?: string, send:
         try {
           response = await send(chatAt(baseUrl, v1), { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}`, 'api-key': key } : {}) }, body, signal: AbortSignal.timeout(25 * 60_000) })
         } catch (err) {
-          if (attempt >= waits.length) throw new Error(`The model at ${where} couldn’t be reached from this machine: ${err instanceof Error ? err.message : String(err)}. Is its server running here?`)
+          if (attempt >= waits.length) throw new Error(`The model at ${where} couldn’t be reached from this machine: ${failedBecause(err)}. Is its server running here?`)
           await new Promise((go) => setTimeout(go, waits[attempt]))
           continue
         }
@@ -546,7 +565,7 @@ export async function work(options: WorkOptions): Promise<number> {
     const keeper = sessionKeeper(session, env)
     print(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, cwd: options.dir, tools: [...repo, ...hub.tools].map((tool) => tool.spec.name), permissionMode: options.access === 'full' ? 'bypassPermissions' : 'acceptEdits' }))
     const outcome = await runLoop({
-      model: options.model ?? hubModel(options.hubUrl, options.token, fetch, env.BINDERS_CARD),
+      model: options.model ?? hubModel(options.hubUrl, options.token, patientFetch, env.BINDERS_CARD),
       system: [hub.instructions, workRules(options.access === 'full', hub.tools.length > 0)].filter(Boolean).join('\n\n'),
       ask: options.prompt,
       tools: [...repo, ...hub.tools],

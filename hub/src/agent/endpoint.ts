@@ -1,11 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { runLoop, type LoopLimits, type Step, type StepModel, type Tool } from '../../../shared/agent.ts'
+import { runLoop, type LoopEvent, type LoopLimits, type Step, type StepModel, type Tool } from '../../../shared/agent.ts'
 import type { Entry } from '../../../shared/state.ts'
 import type { Agent, AgentEndpoint } from '../../../shared/work.ts'
 import type { Actions } from '../actions.ts'
 import { ClaudeModel, OpenAICompatibleModel, type BrainModel } from '../brain/models.ts'
 import { guessModel } from '../inference/catalogue.ts'
+import { typingTo } from '../typing.ts'
 import type { BrainSettingsStore } from '../brain/settings.ts'
 import type { Hub } from '../hub.ts'
 import type { JiraConnection } from '../jira.ts'
@@ -362,7 +363,10 @@ export class EndpointAgents {
       debrief: 'A person asked you for a debrief. Read what the work proposes with get_change_set, change nothing, and send the debrief with send_debrief.',
       challenge: 'A person asked you to challenge this work. Read it with get_challenge_set, find what’s wrong, change nothing, and send what you found with send_challenge.',
     }
-    const outcome = await runLoop({ model, system: `${instructions}\n\n${endpointRules}`, ask: `${how[job.kind]}\n\n${offered}`, tools, limits: this.limits })
+    // A card's: what its model writes, shown on the card as it comes, each reply whole once the step is.
+    const writing = job.kind === 'card' ? typingTo(this.hub, job.id) : undefined
+    const on = writing ? (event: LoopEvent) => (event.type === 'typing' ? writing.piece(event) : writing.done()) : undefined
+    const outcome = await runLoop({ model, system: `${instructions}\n\n${endpointRules}`, ask: `${how[job.kind]}\n\n${offered}`, tools, limits: this.limits, ...(on ? { on } : {}) }).finally(() => writing?.done())
     const why = outcome.stopped === 'steps' || outcome.stopped === 'time' ? 'It ran out of room before it finished.' : outcome.stopped === 'refused' ? 'Its model declined.' : outcome.stopped === 'length' ? 'Its model was cut off.' : `It stopped without finishing${outcome.text ? `: ${clip(outcome.text, 300)}` : '.'}`
     log.info({ agent: agent.id, job: job.id, kind: job.kind, steps: outcome.steps, tokensIn: outcome.usage.in, tokensOut: outcome.usage.out, stopped: outcome.stopped }, 'An endpoint agent worked')
     const state = this.hub.state

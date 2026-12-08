@@ -1,11 +1,20 @@
 import type { FastifyInstance } from 'fastify'
 import type { LoopTurn, ToolSpec } from '../../../shared/agent.ts'
 import type { Context } from './context.ts'
+import { typingMost, typingTo } from '../typing.ts'
 
 // One step of an agent's model, taken by the hub for an agent working on a machine. Its runner has the code; the hub has
 // the model's address and its key, sealed. The runner sends the conversation so far and the tools its agent may call,
 // with the agent's own token, and gets back what the model said and the calls it wants: the key never leaves the hub,
 // and a machine needs no model credentials of its own.
+
+/**
+ * A held answer, for a runner that asks for one (`x-binders-step: held`): its headers at once, a blank line every so
+ * often while the model works, and the step (or what went wrong, with the status it would have had) at the end. A proxy
+ * in front of the hub cuts off an answer that is slow to begin or stops for a while (nginx after 60 seconds, Cloudflare
+ * after 100), and a step of a model that thinks for minutes is both; JSON reads past the blank lines before it.
+ */
+export const heldBeat = { ms: 15_000 }
 
 /** The most one step carries: how many turns and tools, and how long its instructions run. */
 const most = { turns: 600, tools: 120, system: 120_000, bytes: 8 * 1024 * 1024 }
@@ -41,8 +50,26 @@ export async function agentStepRoutes(app: FastifyInstance, context: Context) {
     // The card it's working, when its runner names it: its reply is shown there as it comes.
     const card = typeof body.card === 'string' ? space.hub.state.cards.find((c) => c.id === body.card && c.agentId === agent.id && c.stage === 'working') : undefined
     const writing = card ? typingTo(space.hub, card.id) : undefined
+    const input = { system: body.system, turns: body.turns, tools: body.tools, ...(writing ? { onDelta: writing.piece } : {}) }
+    if (request.headers['x-binders-step'] === 'held') {
+      reply.hijack()
+      const out = reply.raw
+      // x-accel-buffering: nginx passes each line on as it comes.
+      out.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' })
+      out.flushHeaders()
+      const beat = setInterval(() => out.write('\n'), heldBeat.ms)
+      try {
+        out.end(JSON.stringify(await space.endpoints.step(agent, input)))
+      } catch (err) {
+        out.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Its model couldn’t be asked.', status: 502 }))
+      } finally {
+        clearInterval(beat)
+        writing?.done()
+      }
+      return
+    }
     try {
-      return await space.endpoints.step(agent, { system: body.system, turns: body.turns, tools: body.tools, ...(writing ? { onDelta: writing.piece } : {}) })
+      return await space.endpoints.step(agent, input)
     } catch (err) {
       // What the model's server said, or why there's no model: for the agent's run to stop on, in words.
       return reply.code(502).send({ error: err instanceof Error ? err.message : 'Its model couldn’t be asked.' })
@@ -65,41 +92,4 @@ export async function agentStepRoutes(app: FastifyInstance, context: Context) {
     space.hub.typing({ card: card.id, kind: body.kind, text: body.text.slice(-typingMost) })
     return reply.code(204).send()
   })
-}
-
-/** The most of a reply being written that's passed on: its end, which is what a page shows. */
-export const typingMost = 1500
-/** How often what an agent is writing goes to the people watching, at most. */
-const typingEvery = 400
-
-/**
- * A reply's pieces, as its model writes them, passed to the people watching its card a few times a second: its words,
- * or its reasoning before them. Done, the reply is whole (empty text), and reaches the card as what the agent said.
- */
-export function typingTo(hub: { typing: (now: { card: string; kind: 'text' | 'reasoning'; text: string }) => void }, card: string) {
-  let kind: 'text' | 'reasoning' = 'text'
-  let text = ''
-  let sent = ''
-  let last = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const send = () => {
-    timer = undefined
-    last = Date.now()
-    if (text === sent) return
-    sent = text
-    hub.typing({ card, kind, text: text.slice(-typingMost) })
-  }
-  return {
-    piece(delta: { kind: 'text' | 'reasoning'; text: string }) {
-      text = (delta.kind === kind ? text + delta.text : delta.text).slice(-typingMost * 2)
-      kind = delta.kind
-      timer ??= setTimeout(send, Math.max(0, last + typingEvery - Date.now()))
-    },
-    done() {
-      if (timer) clearTimeout(timer)
-      if (!text) return
-      send()
-      hub.typing({ card, kind: 'text', text: '' })
-    },
-  }
 }

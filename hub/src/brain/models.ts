@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { takeView, takeViewFromParts } from './viewBlock.ts'
 import type { Step, StepModel } from '../../../shared/agent.ts'
 import { readResponses, responsesBody, responsesSendAll, responsesSentAfter, stepFromResponse, type ResponsesAnswer, type ResponsesSent } from '../../../shared/openaiResponses.ts'
-import { chatBody, readChat, sendAll, sentAfter, stepFrom, type ChatAnswer, type Sent } from '../../../shared/openaiStep.ts'
+import { patientFetch } from '../../../shared/patientFetch.ts'
+import { chatBody, readChat, replyMost, sendAll, sentAfter, stepFrom, type ChatAnswer, type Sent } from '../../../shared/openaiStep.ts'
 
 // The models the hub calls itself, for what it does without an agent: summing up a dictation, conversation or meeting a
 // phone or Mac sent it, and answering a question from the notes and cards it found for it. Claude through Anthropic's
@@ -87,6 +88,8 @@ export class BrainUnavailable extends Error {}
 
 /** How long a step waits before asking a busy server again, each time it's asked again. Tests shorten it. */
 export const stepRetries = [1000, 3000, 8000]
+/** How long an agent's step may take: a slow model writing a long reply, on a busy server, as on the agent's own machine. */
+const stepMost = 20 * 60_000
 
 const kinds: Record<CaptureKind, string> = {
   dictation: 'something they dictated',
@@ -218,6 +221,13 @@ function captureMessage(capture: { kind: CaptureKind; text: string; title?: stri
 // Models that take Anthropic's server-side fallback, so a request one declines is answered by the model Anthropic
 // recommends for it instead of coming back declined.
 const takesFallback = /^claude-(opus-5|sonnet-5-5|fable-5)/
+/**
+ * Claude 4.6 and later think adaptively. An agent's step asks them to show it (a summary, as it comes, for someone
+ * watching), and to carry on without a thinking block that no longer matches the conversation it came in, where a
+ * long run's history was cut to fit (they'd otherwise refuse the step).
+ */
+const thinksAdaptively = /claude-(opus|sonnet|haiku|fable|mythos)-(4-[6-9]|[5-9])/
+const bindingBeta = 'thinking-binding-controls-2026-08-01'
 
 /**
  * Messages one after another from the same side as one message, as Anthropic's API wants them: what tools returned and
@@ -253,6 +263,8 @@ export class ClaudeModel implements BrainModel {
 
   /** Whether to ask for Anthropic's server-side fallback: not where the model is served by someone who doesn't take it (Microsoft Foundry). */
   private fallbacks: boolean
+  /** Whether a step asks for thinking blocks that no longer match to be dropped: off once the API refuses the field. */
+  private binds = true
 
   constructor(options: { model: string; apiKey?: string; baseURL?: string; client?: Anthropic; fallbacks?: boolean }) {
     this.fallbacks = options.fallbacks ?? true
@@ -368,24 +380,42 @@ export class ClaudeModel implements BrainModel {
       const own = Array.isArray(turn.raw) ? turn.raw as Anthropic.Beta.BetaContentBlockParam[] : undefined
       return { role: 'assistant', content: own ?? [...(turn.text ? [{ type: 'text' as const, text: turn.text }] : []), ...turn.calls.map((call) => ({ type: 'tool_use' as const, id: call.id, name: call.name, input: call.input }))] }
     })
-    const params: Anthropic.Beta.MessageCreateParamsNonStreaming = {
+    const adaptive = thinksAdaptively.test(this.model)
+    const fallback = this.fallback()
+    const params = (binds: boolean): Anthropic.Beta.MessageCreateParamsNonStreaming => ({
       model: this.model,
-      max_tokens: 16000,
-      ...this.fallback(),
-      output_config: { effort: 'medium' },
+      // As long a reply as Claude Code allows one, so a step that thinks a lot isn't cut off: always streamed, since the
+      // SDK won't wait that long for a whole answer.
+      max_tokens: replyMost,
+      ...fallback,
+      ...(adaptive && binds ? { betas: [...(fallback.betas ?? []), bindingBeta] } : {}),
+      // Coding is work the model does better for thinking more: high, where the API's default is medium on some models.
+      output_config: { effort: 'high' },
+      ...(adaptive ? { thinking: { type: 'adaptive' as const, display: 'summarized' as const, ...(binds ? { block_binding: { prefix_mismatch_behavior: 'drop_block' as const } } : {}) } } : {}),
       // The instructions, the tools and the conversation so far are cached: each step of an agent's run reads them again
       // from the cache, where it would read the whole of them at full price and speed.
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
       ...(tools.length ? { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input as Anthropic.Beta.BetaTool.InputSchema })) } : {}),
       messages: cachedUpTo(together(messages)),
-    }
-    // Its reply as it comes, when someone is watching; whole otherwise.
-    const response = await this.call<Anthropic.Beta.BetaMessage>(() => {
-      if (!onDelta) return this.client.beta.messages.create(params)
-      const stream = this.client.beta.messages.stream(params)
-      stream.on('thinking', (piece) => onDelta({ kind: 'reasoning', text: piece }))
-      stream.on('text', (piece) => onDelta({ kind: 'text', text: piece }))
+    })
+    // Its reply as it comes, to someone watching.
+    const ask = () => {
+      const stream = this.client.beta.messages.stream(params(this.binds))
+      if (onDelta) {
+        stream.on('thinking', (piece) => onDelta({ kind: 'reasoning', text: piece }))
+        stream.on('text', (piece) => onDelta({ kind: 'text', text: piece }))
+      }
       return stream.finalMessage()
+    }
+    const response = await this.call<Anthropic.Beta.BetaMessage>(async () => {
+      try {
+        return await ask()
+      } catch (err) {
+        // A gateway or platform that doesn't take the binding control: asked again without it, and not again.
+        if (!(adaptive && this.binds && err instanceof Anthropic.BadRequestError && /block_binding|thinking-binding/i.test(err.message))) throw err
+        this.binds = false
+        return ask()
+      }
     })
     const text = response.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
     const calls = response.content.flatMap((block) => (block.type === 'tool_use' ? [{ id: block.id, name: block.name, input: block.input }] : []))
@@ -506,10 +536,11 @@ async function post(url: string, apiKey: string | undefined, body: unknown, time
 }
 
 /** A request to a model's server, its answer as it comes: refused or failed, it says so in words, as post does. */
-async function reach(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via): Promise<Response> {
+async function reach(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via, patient = false): Promise<Response> {
   let response: Response
   try {
-    response = await (via?.fetch ?? fetch)(url, {
+    // An agent's step can be long in coming: asked without fetch's own five-minute wait for an answer to begin.
+    response = await (via?.fetch ?? (patient ? patientFetch : fetch))(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
       body: JSON.stringify(body),
@@ -628,7 +659,7 @@ export class OpenAICompatibleModel implements BrainModel {
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.responsesSent, stream: streamed && this.responsesSent.stream }
-        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), this.via ? 20 * 60_000 : 300_000, what, this.via)
+        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true)
         let answer: ResponsesAnswer
         try {
           answer = await readResponses(response, sent.stream ? onDelta : undefined)
@@ -658,7 +689,7 @@ export class OpenAICompatibleModel implements BrainModel {
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.sent, stream: streamed && this.sent.stream }
-        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), this.via ? 20 * 60_000 : 300_000, what, this.via)
+        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true)
         try {
           answer = await readChat(response, sent.stream ? onDelta : undefined)
         } catch {

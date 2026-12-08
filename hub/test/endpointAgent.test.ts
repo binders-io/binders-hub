@@ -29,7 +29,10 @@ function scripted() {
       asked.push({ system: input.system, turns: structuredClone(input.turns), tools: input.tools })
       // A new piece of work starts with one turn: the count begins again.
       if (input.turns.length === 1) n = 0
-      return play(input.turns, n++)
+      const step = play(input.turns, n++)
+      // Someone watching gets its words as they're written, in two pieces.
+      if (input.onDelta && step.text) for (const piece of [step.text.slice(0, 5), step.text.slice(5)]) input.onDelta({ kind: 'text', text: piece })
+      return step
     },
   }
   return { model, asked, plays: (next: typeof play) => { play = next } }
@@ -73,6 +76,30 @@ describe('an agent that is a model, run by the hub', () => {
       const names = first.tools.map((tool) => tool.name)
       for (const tool of ['claim_task', 'get_note', 'create_note', 'propose_work_items', 'complete_task', 'release_task', 'chat_reply', 'send_debrief', 'send_challenge']) assert.ok(names.includes(tool), tool)
       for (const tool of ['wait_for_work', 'repo_token', 'create_agent', 'report_diff', 'ask_permission', 'assign_task', 'message_agent']) assert.ok(!names.includes(tool), `not given ${tool}`)
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('shows what its model writes on the card it’s working as it comes, each reply whole once its step is', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Write a welcome note', brief: 'A short note.', stage: 'ready', meantFor: set.agent.id })
+      const heard: { card: string; kind: string; text: string }[] = []
+      set.hub.on('typing', (now) => heard.push(now))
+      set.plays((_turns, n) => [
+        wants(call('c1', 'claim_task', { id: card.id })),
+        { text: 'Writing the welcome note.', calls: [call('c2', 'create_note', { binder: 'b1', text: '# Welcome\n' })], stop: 'tools' } as Step,
+        wants(call('c3', 'complete_task', { id: card.id, summary: 'Wrote it.' })),
+        says('Done.'),
+      ][n] ?? says('Done.'))
+      await until(() => set.cardNow(card.id).stage === 'live')
+      await until(() => heard.some((t) => t.text === 'Done.'))
+      assert.ok(heard.every((t) => t.card === card.id))
+      const whole = heard.filter((t) => t.text).map((t) => t.text)
+      assert.ok(whole.includes('Writing the welcome note.'), JSON.stringify(heard))
+      assert.ok(!whole.some((t) => t.startsWith('Writing the welcome note.Done')), 'each reply starts afresh')
+      assert.deepEqual(heard.at(-1), { card: card.id, kind: 'text', text: '' })
     } finally {
       await set.close()
     }
