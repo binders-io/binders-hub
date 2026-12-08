@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { stepFrom, type ChatAnswer } from '../../shared/openaiStep.ts'
+import { chatBody, sendAll, sentAfter, stepFrom, type ChatAnswer } from '../../shared/openaiStep.ts'
 
 // A step read from an OpenAI-style answer: its tool calls, or, when the server in front of the model didn't read them
 // out of its text (GLM served without its tool parser), the ones it wrote in its own format.
@@ -28,5 +28,35 @@ describe('tool calls a model wrote in its text', () => {
     assert.match(unknown.text, /rm_everything/)
     const both = stepFrom(said('<tool_call>get_task<arg_key>id</arg_key><arg_value>x</arg_value></tool_call>', [{ id: 'k1', function: { name: 'get_task', arguments: '{"id":"real"}' } }]), tools)
     assert.deepEqual(both.calls, [{ id: 'k1', name: 'get_task', input: { id: 'real' } }])
+  })
+})
+
+describe('a server that won’t take tools in the request', () => {
+  it('is told by its own words: vLLM’s without its tool parser, llama.cpp’s without --jinja, Ollama’s for a model with none', () => {
+    for (const said of [
+      'The model server answered 400. It said: "auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set',
+      'tools param requires --jinja flag',
+      'registry.ollama.ai/library/gemma:2b does not support tools',
+      'This model doesn’t support function calling.',
+      'Tool calling is not supported for this model',
+    ]) assert.equal(sentAfter(sendAll, said)?.tools, false, said)
+    // A conversation the server reads wrong isn't a server without tools.
+    assert.equal(sentAfter(sendAll, "messages with role 'tool' must be a response to a preceeding message with 'tool_calls'"), undefined)
+    assert.equal(sentAfter({ ...sendAll, tools: false }, 'tools param requires --jinja flag'), undefined, 'asked without them already')
+  })
+
+  it('has them in its instructions, its calls in what it said, and what they returned as a message', () => {
+    const tools = [{ name: 'get_task', description: 'Reads a card.', input: { type: 'object', properties: { id: { type: 'string' } } } }]
+    const body = chatBody('m', { system: 'Work.', tools, turns: [
+      { role: 'user', text: 'Go.' },
+      { role: 'assistant', text: '', calls: [{ id: 'call-text-0', name: 'get_task', input: { id: 'c1' } }] },
+      { role: 'tool', results: [{ id: 'call-text-0', name: 'get_task', text: 'No such card.', failed: true }] },
+    ] }, { ...sendAll, tools: false }) as unknown as { tools?: unknown; messages: { role: string; content: string | null }[] }
+    assert.equal(body.tools, undefined)
+    assert.match(body.messages[0].content!, /^Work\.\n\nYou have tools you call by writing a block/)
+    assert.match(body.messages[0].content!, /- get_task: Reads a card\.\n  Its arguments \(JSON Schema\): \{"type":"object"/)
+    assert.deepEqual(body.messages.slice(1).map((m) => [m.role, m.content]), [['user', 'Go.'], ['assistant', '<tool_call>\n{"name":"get_task","arguments":{"id":"c1"}}\n</tool_call>'], ['user', 'get_task failed: No such card.']])
+    // What it wrote that way is read back as the call it was.
+    assert.deepEqual(stepFrom(said(body.messages[2].content!), ['get_task']).calls.map((c) => [c.name, c.input]), [['get_task', { id: 'c1' }]])
   })
 })

@@ -26,8 +26,17 @@ export interface Sent {
   reasoning: boolean
   /** Asked for as it's written (server-sent events), with its usage at the end; a server that refuses it, all at once. */
   stream: boolean
+  /**
+   * Its tools in the request's own field. A server that refuses them (vLLM started without its tool parser, llama.cpp
+   * without --jinja, an Ollama model that has no tool calling) gets them described in the instructions instead, and the
+   * model writes each call in its reply, where it's read out (`callsInText`).
+   */
+  tools: boolean
 }
-export const sendAll: Sent = { length: 'max_tokens', reasoning: true, stream: true }
+export const sendAll: Sent = { length: 'max_tokens', reasoning: true, stream: true, tools: true }
+
+/** What a server says when it won't take tools in the request: vLLM's, llama.cpp's, Ollama's, and others' words for it. */
+const toolsRefused = /tool[ _-]?choice|tool[ _-]?call[ _-]?parser|--jinja|does(?:n['’]t| not) support (?:tools|tool[ _-]?(?:calls?|use|calling)|function[ _-]?call(?:s|ing)?)|(?:tools|tool[ _-]?calls?|tool use|tool calling|function[ _-]?calling) (?:is |are )?(?:not supported|unsupported|not enabled|not available)/i
 
 /** The field to try next when a server refused this one, or undefined when there's none left. */
 export function lengthFieldAfter(field: LengthField, refusal: string): LengthField | undefined {
@@ -39,6 +48,7 @@ export function lengthFieldAfter(field: LengthField, refusal: string): LengthFie
 export function sentAfter(sent: Sent, refusal: string): Sent | undefined {
   if (sent.reasoning && /reasoning/i.test(refusal)) return { ...sent, reasoning: false }
   if (sent.stream && /stream/i.test(refusal)) return { ...sent, stream: false }
+  if (sent.tools && toolsRefused.test(refusal)) return { ...sent, tools: false }
   const length = lengthFieldAfter(sent.length, refusal)
   return length ? { ...sent, length } : undefined
 }
@@ -50,17 +60,49 @@ export function sentAfter(sent: Sent, refusal: string): Sent | undefined {
  */
 export const reasoningOf = (raw: unknown) => (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as { reasoning?: unknown }).reasoning === 'string' ? (raw as { reasoning: string }).reasoning : undefined)
 
-/** What's sent for a step: the conversation so far as messages, and the tools as functions. */
+/**
+ * Its tools in words, for a model whose server won't take them in the request: how to call one, written in its reply,
+ * and what each one takes.
+ */
+export function toolsInWords(tools: ToolSpec[]): string {
+  return [
+    'You have tools you call by writing a block in your reply, on lines of its own, with its arguments as JSON:',
+    '<tool_call>',
+    '{"name": "the_tool_name", "arguments": {"an_argument": "its value"}}',
+    '</tool_call>',
+    'Write one block for each call; one reply may have several. Then stop: what each returned comes back to you in the next message. When you need no more tools, write no block.',
+    '',
+    'Your tools:',
+    ...tools.map((tool) => `- ${tool.name}: ${tool.description}\n  Its arguments (JSON Schema): ${JSON.stringify(tool.input)}`),
+  ].join('\n')
+}
+
+/** Calls a model made, as it writes them when its tools are in words. */
+const callsInWords = (calls: { name: string; input: unknown }[]) => calls.map((call) => `<tool_call>\n${JSON.stringify({ name: call.name, arguments: call.input ?? {} })}\n</tool_call>`).join('\n')
+
+/**
+ * What's sent for a step: the conversation so far as messages, and the tools as functions. Sent without its tools in
+ * the request (`sent.tools` false), they're in its instructions, its calls are in what it said, what they returned comes
+ * as a person's message, and a person's messages next to each other go as one (some models' templates take no two).
+ */
 export function chatBody(model: string, { system, turns, tools }: { system: string; turns: LoopTurn[]; tools: ToolSpec[] }, sent: Sent = sendAll) {
   const { length } = sent
-  const messages: Record<string, unknown>[] = [{ role: 'system', content: system }]
+  const native = sent.tools !== false
+  const messages: Record<string, unknown>[] = [{ role: 'system', content: native || !tools.length ? system : `${system}\n\n${toolsInWords(tools)}` }]
+  const person = (content: string) => {
+    const last = messages[messages.length - 1]
+    if (!native && last.role === 'user' && typeof last.content === 'string') last.content = `${last.content}\n\n${content}`
+    else messages.push({ role: 'user', content })
+  }
   for (const turn of turns) {
     const reasoning = turn.role === 'assistant' && sent.reasoning ? reasoningOf(turn.raw) : undefined
-    if (turn.role === 'user') messages.push({ role: 'user', content: turn.text })
+    if (turn.role === 'user') person(turn.text)
+    else if (turn.role === 'assistant' && !native) messages.push({ role: 'assistant', content: [turn.text, callsInWords(turn.calls)].filter(Boolean).join('\n\n') || null, ...(reasoning ? { reasoning_content: reasoning } : {}) })
     else if (turn.role === 'assistant') messages.push({ role: 'assistant', content: turn.text || null, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(turn.calls.length ? { tool_calls: turn.calls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) } })) } : {}) })
+    else if (!native) person(turn.results.map((result) => (result.failed ? `${result.name} failed: ${result.text}` : `What ${result.name} returned:\n${result.text}`)).join('\n\n'))
     else for (const result of turn.results) messages.push({ role: 'tool', tool_call_id: result.id, content: result.failed ? `It failed: ${result.text}` : result.text })
   }
-  return { model, ...(sent.stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }), messages, ...(length === 'none' ? {} : { [length]: replyMost }), ...(tools.length ? { tools: tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input } })) } : {}) }
+  return { model, ...(sent.stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }), messages, ...(length === 'none' ? {} : { [length]: replyMost }), ...(native && tools.length ? { tools: tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input } })) } : {}) }
 }
 
 /** A piece of a reply as it's written: what it says, or its reasoning. */

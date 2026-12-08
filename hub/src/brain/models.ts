@@ -256,6 +256,17 @@ export function cachedUpTo(messages: Anthropic.Beta.BetaMessageParam[]): Anthrop
 }
 
 /** Claude, through Anthropic's API. Without a key given, the SDK's own (ANTHROPIC_API_KEY and the rest) is used. */
+/**
+ * The longest reply a server says it takes, from its refusal of a longer one: Anthropic's "max_tokens: 32000 > 8192,
+ * which is the maximum…", DeepSeek's "the valid range of max_tokens is [1, 8192]". Where it names no such number (it
+ * says the reply and the conversation together are too long, say), half as long. Nothing when it's short already.
+ */
+export function mostTaken(said: string, now: number): number | undefined {
+  const named = [...said.matchAll(/\d[\d,_]*/g)].map((m) => Number(m[0].replace(/[,_]/g, ''))).filter((n) => n >= 256 && n < now)
+  if (named.length) return Math.max(...named)
+  return now > 4096 ? Math.floor(now / 2) : undefined
+}
+
 export class ClaudeModel implements BrainModel {
   readonly label: string
   private client: Anthropic
@@ -265,6 +276,13 @@ export class ClaudeModel implements BrainModel {
   private fallbacks: boolean
   /** Whether a step asks for thinking blocks that no longer match to be dropped: off once the API refuses the field. */
   private binds = true
+  /**
+   * What a step asks for that a server may not take: a reply as long as Claude Code allows one, the effort to think
+   * with, and its conversation cached. An older Claude, or a server that speaks Anthropic's API for another maker's
+   * models (DeepSeek's, Kimi's, GLM's), may take less: it's asked again with what it says it takes, and the rest of the
+   * run keeps to that.
+   */
+  private asks = { most: replyMost, effort: true, cache: true }
 
   constructor(options: { model: string; apiKey?: string; baseURL?: string; client?: Anthropic; fallbacks?: boolean }) {
     this.fallbacks = options.fallbacks ?? true
@@ -386,17 +404,17 @@ export class ClaudeModel implements BrainModel {
       model: this.model,
       // As long a reply as Claude Code allows one, so a step that thinks a lot isn't cut off: always streamed, since the
       // SDK won't wait that long for a whole answer.
-      max_tokens: replyMost,
+      max_tokens: this.asks.most,
       ...fallback,
       ...(adaptive && binds ? { betas: [...(fallback.betas ?? []), bindingBeta] } : {}),
       // Coding is work the model does better for thinking more: high, where the API's default is medium on some models.
-      output_config: { effort: 'high' },
+      ...(this.asks.effort ? { output_config: { effort: 'high' as const } } : {}),
       ...(adaptive ? { thinking: { type: 'adaptive' as const, display: 'summarized' as const, ...(binds ? { block_binding: { prefix_mismatch_behavior: 'drop_block' as const } } : {}) } } : {}),
       // The instructions, the tools and the conversation so far are cached: each step of an agent's run reads them again
       // from the cache, where it would read the whole of them at full price and speed.
-      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+      system: [{ type: 'text', text: system, ...(this.asks.cache ? { cache_control: { type: 'ephemeral' as const } } : {}) }],
       ...(tools.length ? { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input as Anthropic.Beta.BetaTool.InputSchema })) } : {}),
-      messages: cachedUpTo(together(messages)),
+      messages: this.asks.cache ? cachedUpTo(together(messages)) : together(messages),
     })
     // Its reply as it comes, to someone watching.
     const ask = () => {
@@ -408,13 +426,20 @@ export class ClaudeModel implements BrainModel {
       return stream.finalMessage()
     }
     const response = await this.call<Anthropic.Beta.BetaMessage>(async () => {
-      try {
-        return await ask()
-      } catch (err) {
-        // A gateway or platform that doesn't take the binding control: asked again without it, and not again.
-        if (!(adaptive && this.binds && err instanceof Anthropic.BadRequestError && /block_binding|thinking-binding/i.test(err.message))) throw err
-        this.binds = false
-        return ask()
+      for (let tries = 0; ; tries++) {
+        try {
+          return await ask()
+        } catch (err) {
+          if (!(err instanceof Anthropic.BadRequestError) || tries >= 5) throw err
+          const said = err.message
+          // A gateway or platform that doesn't take the binding control: asked again without it, and not again.
+          if (adaptive && this.binds && /block_binding|thinking-binding/i.test(said)) this.binds = false
+          // A shorter reply, as long as it says it takes; the effort and the caching left out where they're refused.
+          else if (/max_tokens/i.test(said) && mostTaken(said, this.asks.most)) this.asks = { ...this.asks, most: mostTaken(said, this.asks.most)! }
+          else if (this.asks.effort && /output_config|effort/i.test(said)) this.asks = { ...this.asks, effort: false }
+          else if (this.asks.cache && /cache_control/i.test(said)) this.asks = { ...this.asks, cache: false }
+          else throw err
+        }
       }
     })
     const text = response.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')

@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { MemoryKV } from '../src/kv.ts'
 import { BrainIndex, passages, words } from '../src/brain/index.ts'
 import { firstWords } from '../src/brain/captures.ts'
-import { ClaudeModel, OpenAICompatibleEmbedder, OpenAICompatibleModel, OpenAICompatibleSpeaker, OpenAICompatibleTranscriber, BrainUnavailable, together } from '../src/brain/models.ts'
+import { ClaudeModel, OpenAICompatibleEmbedder, OpenAICompatibleModel, OpenAICompatibleSpeaker, OpenAICompatibleTranscriber, BrainUnavailable, together, mostTaken } from '../src/brain/models.ts'
 import { speakersByOverlap, withTranscript } from '../src/brain/captures.ts'
 
 /** A stand-in embeddings model: a vector per word it knows, so texts sharing a meaning-word come out near. */
@@ -378,6 +378,40 @@ describe('a model taking one step with tools', () => {
     }
   })
 
+  it('Claude’s API, from another maker’s server or an older Claude: asks again for the reply it takes, without the effort or caching it refuses, and keeps to that', async () => {
+    const refused = (message: string) => ({ status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message } } })
+    const server = await standIn((_path, body) => {
+      if ((body.max_tokens as number) > 8192) return refused(`max_tokens: ${String(body.max_tokens)} > 8192, which is the maximum allowed number of output tokens for deepseek-v4-flash`)
+      if ('output_config' in body) return refused('output_config: Extra inputs are not permitted')
+      if (JSON.stringify(body).includes('cache_control')) return refused('system.0.cache_control: Extra inputs are not permitted')
+      return { body: message([{ type: 'text', text: 'Fine.' }]) }
+    })
+    try {
+      const model = new ClaudeModel({ model: 'deepseek-v4-flash', client: new Anthropic({ apiKey: 'test-key', baseURL: server.url, maxRetries: 0 }) })
+      assert.equal((await model.step({ system: 'Work.', turns: [{ role: 'user', text: 'x' }], tools })).text, 'Fine.')
+      assert.deepEqual(server.seen.map((s) => [s.body.max_tokens, 'output_config' in s.body, JSON.stringify(s.body).includes('cache_control')]), [[32_000, true, true], [8192, true, true], [8192, false, true], [8192, false, false]])
+      assert.equal((await model.step({ system: 'Work.', turns: [{ role: 'user', text: 'y' }], tools })).text, 'Fine.')
+      assert.equal(server.seen.length, 5, 'and asks the next step that way at once')
+      // A refusal of something else isn't asked again.
+      const other = await standIn(() => refused('messages: roles must alternate between "user" and "assistant"'))
+      try {
+        await assert.rejects(() => new ClaudeModel({ model: 'deepseek-v4-flash', client: new Anthropic({ apiKey: 'test-key', baseURL: other.url, maxRetries: 0 }) }).step({ system: '', turns: [{ role: 'user', text: 'z' }], tools }))
+        assert.equal(other.seen.length, 1)
+      } finally {
+        await other.close()
+      }
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('reads the longest reply a server takes from its refusal, or asks for half', () => {
+    assert.equal(mostTaken('max_tokens: 32000 > 8192, which is the maximum allowed number of output tokens for claude-3-5-haiku-20241022', 32_000), 8192)
+    assert.equal(mostTaken('Invalid max_tokens value, the valid range of max_tokens is [1, 8192]', 32_000), 8192)
+    assert.equal(mostTaken('input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000', 32_000), 16_000)
+    assert.equal(mostTaken('max_tokens is too large', 4096), undefined)
+  })
+
   it('Claude: asks once more without the binding control where it’s refused, and asks older models without thinking settings', async () => {
     const server = await standIn((_path, body) => ((body.thinking as { block_binding?: unknown } | undefined)?.block_binding
       ? { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'thinking.block_binding: Extra inputs are not permitted' } } }
@@ -483,7 +517,7 @@ describe('a model taking one step with tools', () => {
     let n = 0
     const server = await standIn(() => (n++ < 2 ? { status: 429, body: { error: 'busy' } } : { body: { choices: [{ message: { content: 'There.' }, finish_reason: 'stop' }] } }))
     const always = await standIn(() => ({ status: 503, body: {} }))
-    const bad = await standIn(() => ({ status: 400, body: { error: 'tools are not supported' } }))
+    const bad = await standIn(() => ({ status: 400, body: { error: 'The model `m` does not exist.' } }))
     try {
       assert.equal((await new OpenAICompatibleModel({ baseURL: `${server.url}/v1`, model: 'm' }).step({ system: '', turns: [{ role: 'user', text: 'x' }], tools: [] })).text, 'There.')
       assert.equal(server.seen.length, 3)

@@ -626,6 +626,25 @@ describe('the agent’s model, on its own machine', () => {
     assert.equal(seen[3].body.messages[2].reasoning_content, undefined, 'and kept to that')
   })
 
+  it('describes its tools in words to a server that won’t take them in the request, and reads its calls from what it says', async () => {
+    const written = { choices: [{ message: { content: 'Reading it.\n<tool_call>\n{"name": "read_file", "arguments": {"path": "src/header.ts"}}\n</tool_call>' }, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 20 } }
+    // vLLM's words, started without its tool parser.
+    const { seen, send } = server([{ status: 400, body: { object: 'error', message: '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set', type: 'BadRequestError', code: 400 } }, { status: 200, body: written }, { status: 200, body: written }])
+    const model = machineModel('http://127.0.0.1:8000/v1', 'm', undefined, send)
+    const first = await model.step(input)
+    assert.deepEqual([first.text, first.stop, first.calls.map((c) => [c.name, c.input])], ['Reading it.', 'tools', [['read_file', { path: 'src/header.ts' }]]])
+    assert.ok(seen[0].body.tools, 'asked with its tools first')
+    assert.equal(seen[1].body.tools, undefined)
+    assert.match(seen[1].body.messages[0].content ?? '', /<tool_call>[\s\S]*- read_file: Reads\./)
+    // The next step: its call in what it said, what the tool returned as one message with what a person wrote after it.
+    const turns: LoopTurn[] = [...input.turns, { role: 'assistant', text: first.text, calls: first.calls }, { role: 'tool', results: [{ id: first.calls[0].id, name: 'read_file', text: 'export const header = 1' }] }, { role: 'user', text: 'Use green.' }]
+    await model.step({ ...input, turns })
+    assert.equal(seen[2].body.tools, undefined, 'and kept to that')
+    assert.deepEqual(seen[2].body.messages.slice(1).map((m) => m.role), ['user', 'assistant', 'user'])
+    assert.match(seen[2].body.messages[2].content ?? '', /^Reading it\.\n\n<tool_call>\n\{"name":"read_file","arguments":\{"path":"src\/header.ts"\}\}\n<\/tool_call>$/)
+    assert.equal(seen[2].body.messages[3].content, 'What read_file returned:\nexport const header = 1\n\nUse green.')
+  })
+
   it('reads a streamed reply as it comes, piece by piece, into one step', async () => {
     const events = [
       { model: 'm', choices: [{ delta: { reasoning_content: 'Read the ' } }] },
