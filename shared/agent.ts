@@ -102,6 +102,78 @@ export interface LoopOutcome {
  */
 export const cutsInARow = 3
 
+/** Markup of a tool call, written out in a reply's text. */
+const writesCalls = /<tool_call>|<function=[\w.-]+>|<parameter=[\w.-]+>/
+
+/** What a model is told when it wrote a tool call out as text that couldn't be read as one. */
+export const callAsText = 'Your reply had a tool call written out as text, which can’t be run that way. Call the tool itself, with its name and arguments as the tool interface takes them.'
+
+/** A parameter's value as a model wrote it: JSON when it reads as JSON (a number, true, a list), the words otherwise. */
+const valueOf = (written: string) => {
+  const trimmed = written.trim()
+  if (/^(-?\d+(\.\d+)?|true|false|null)$/.test(trimmed) || /^[[{]/.test(trimmed)) {
+    try { return JSON.parse(trimmed) as unknown } catch { /* words */ }
+  }
+  return written
+}
+
+/**
+ * Tool calls a model wrote out in its reply's text, where its server didn't read them as calls: in Qwen's own form
+ * (<tool_call><function=name><parameter=key>value</parameter></function></tool_call>, read as well with its first tag
+ * garbled, as <tool_call>=name>), or as JSON in <tool_call> tags. Only calls to tools it has; the text without them.
+ */
+export function callsWritten(text: string, names: Set<string>, step = 0): { text: string; calls: ToolCall[] } | undefined {
+  if (!writesCalls.test(text)) return undefined
+  const calls: ToolCall[] = []
+  const blocks = [...text.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)/g)]
+  const found = blocks.length ? blocks : [...text.matchAll(/(<function=[\s\S]*?(?:<\/function>|$))/g)]
+  for (const [whole, inner] of found) {
+    const body = inner.trim()
+    let name = ''
+    let input: unknown = {}
+    if (body.startsWith('{')) {
+      try {
+        const json = JSON.parse(body) as { name?: unknown; arguments?: unknown; parameters?: unknown }
+        name = typeof json.name === 'string' ? json.name : ''
+        const args = json.arguments ?? json.parameters ?? {}
+        input = typeof args === 'string' ? JSON.parse(args) as unknown : args
+      } catch { /* not a call */ }
+    } else {
+      name = /^(?:<function=|=|<)?\s*([A-Za-z_][\w.-]*)\s*>/.exec(body)?.[1] ?? ''
+      input = Object.fromEntries([...body.matchAll(/<parameter=([^>\s]+)>\n?([\s\S]*?)\n?<\/parameter>/g)].map(([, key, value]) => [key, valueOf(value)]))
+    }
+    if (!names.has(name)) return undefined
+    calls.push({ id: `written-${step}-${calls.length}`, name, input })
+    text = text.replace(whole, '')
+  }
+  return calls.length ? { text: text.trim(), calls } : undefined
+}
+
+/** What a model is told when its reply was cut off at the length limit before it called a tool. */
+export const cutOff = 'Your reply ran past the length limit before you called a tool, and its reasoning was dropped. Don’t work everything out in your head: take the next step with a tool now (read the code, run a test, or make the edit), and think briefly before each one.'
+
+/** Words from people, and other agents marked as such, as an agent reads them: what was written on its card. */
+export const notAPerson = '(another agent, not a person)'
+export const framed = (messages: { by: string; text: string }[]) =>
+  `${messages.every((m) => m.by.endsWith(notAPerson)) ? 'Another agent' : messages.some((m) => m.by.endsWith(notAPerson)) ? 'People and other agents' : 'People'} wrote on your Binders card while you were working:\n${messages.map((m) => `${m.by}: ${m.text}`).join('\n')}\nTake it into account and carry on.`
+
+/**
+ * Work that ends as soon as the signal says stop, whether or not it heeds the signal itself: a step from a model whose
+ * request can't be called off is left to finish on its own, and nothing it said is acted on.
+ */
+export function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  if (signal.aborted) {
+    work.catch(() => undefined)
+    return Promise.reject(signal.reason)
+  }
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}
+
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}\n(The rest was left out: ${text.length - most} more characters.)` : text)
 
 /**
@@ -148,9 +220,11 @@ export async function runLoop(options: {
   let model: string | undefined
   let steps = 0
   let cuts = 0
+  let garbled = 0
+  const names = new Set(specs.map((spec) => spec.name))
 
   const ask = async (tools: ToolSpec[]) => {
-    const step = await options.model.step({ system: options.system, turns, tools, signal: options.signal, ...(options.on ? { onDelta: (delta) => options.on?.({ type: 'typing', ...delta }) } : {}) })
+    const step = await unlessStopped(options.model.step({ system: options.system, turns, tools, signal: options.signal, ...(options.on ? { onDelta: (delta) => options.on?.({ type: 'typing', ...delta }) } : {}) }), options.signal)
     steps++
     usage.in += step.usage?.in ?? 0
     usage.out += step.usage?.out ?? 0
@@ -161,13 +235,35 @@ export async function runLoop(options: {
   const outcome = (text: string, stopped: LoopOutcome['stopped']): LoopOutcome => ({ text, stopped, steps, calls, usage, ...(model ? { model } : {}) })
 
   for (;;) {
-    const step = await ask(specs)
+    // Stopped (its card taken back, say): it ends here, between steps, and throws why.
+    options.signal?.throwIfAborted()
+    let step = await ask(specs)
     if (step.stop === 'refused') return outcome(step.text, 'refused')
-    // Cut off before it called anything: told so, and it carries on from there, a few times in a row at most.
+    // Calls it wrote out as text, where its server didn't read them as calls: read here and run, as a model that slips
+    // into writing its calls out would otherwise end its work there (on the benchmark, a task in two runs of three).
+    // Only its reasoning goes back with them: a provider's own blocks would name calls it never made. Markup that
+    // can't be read as a call to one of its tools gets it told so, twice in a row at most.
+    if (!step.calls.length && step.stop !== 'length') {
+      const written = callsWritten(step.text, names, steps)
+      if (written) {
+        const reasoning = step.raw && typeof step.raw === 'object' && !Array.isArray(step.raw) && Object.keys(step.raw).every((key) => key === 'reasoning')
+        step = { text: written.text, calls: written.calls, stop: 'tools', ...(step.usage ? { usage: step.usage } : {}), ...(reasoning ? { raw: step.raw } : {}), ...(step.model ? { model: step.model } : {}) }
+      } else if (writesCalls.test(step.text) && garbled < 2 && steps < limits.steps && now() - started < limits.ms) {
+        garbled++
+        turns.push({ role: 'assistant', text: step.text, calls: [] })
+        turns.push({ role: 'user', text: callAsText })
+        continue
+      }
+    }
+    if (step.calls.length) garbled = 0
+    // Cut off before it called anything, a few times in a row at most: it goes on, told so. What it wrote stays; its
+    // reasoning doesn't. A step that thinks past the length limit without acting is nearly always going round in
+    // circles (on the benchmark, the tasks with one passed a quarter of the time, the rest five in six), and kept, all
+    // of it was read again at every later step.
     if (step.stop === 'length' && !step.calls.length && cuts < cutsInARow && steps < limits.steps && now() - started < limits.ms) {
       cuts++
-      turns.push({ role: 'assistant', text: step.text, calls: [], ...(step.raw !== undefined ? { raw: step.raw } : {}) })
-      turns.push({ role: 'user', text: 'Your reply was cut off at the length limit. Carry on from where it stopped, more briefly; if you were about to call a tool, call it now.' })
+      if (step.text.trim()) turns.push({ role: 'assistant', text: step.text, calls: [] })
+      turns.push({ role: 'user', text: cutOff })
       continue
     }
     cuts = 0

@@ -225,10 +225,8 @@ function hookInput(stdin: NodeJS.ReadStream) {
   })
 }
 
-/** Words from people, and other agents marked as such, as an agent reads them: what was written on this card. */
-export const notAPerson = '(another agent, not a person)'
-export const framed = (messages: { by: string; text: string }[]) =>
-  `${messages.every((m) => m.by.endsWith(notAPerson)) ? 'Another agent' : messages.some((m) => m.by.endsWith(notAPerson)) ? 'People and other agents' : 'People'} wrote on your Binders card while you were working:\n${messages.map((m) => `${m.by}: ${m.text}`).join('\n')}\nTake it into account and carry on.`
+/** Words from people, and other agents marked as such, as an agent reads them: shared with the agents the hub runs. */
+export { framed, notAPerson } from '../../shared/agent.ts'
 
 /** What the runner answers a hook with: words for the agent now, or a reason to keep it from stopping. */
 export interface HookReply {

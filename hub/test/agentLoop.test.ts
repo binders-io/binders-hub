@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { loopLimits, runLoop, type LoopEvent, type LoopTurn, type Step, type StepModel, type Tool, type ToolSpec } from '../../shared/agent.ts'
+import { callAsText, callsWritten, cutOff, loopLimits, runLoop, type LoopEvent, type LoopTurn, type Step, type StepModel, type Tool, type ToolSpec } from '../../shared/agent.ts'
 
 const call = (id: string, name: string, input: unknown = {}) => ({ id, name, input })
 const says = (text: string): Step => ({ text, calls: [], stop: 'end' })
@@ -101,6 +101,29 @@ describe('a model working in steps', () => {
     assert.deepEqual(results?.role === 'tool' ? results.results.map((r) => r.text) : [], ['done 1', 'done 2', 'done 3', 'done 4'])
   })
 
+  it('stops between steps when told to, and in the middle of a step whose model doesn’t heed it, throwing why', async () => {
+    // Between steps: the tool's call stops it, and the model isn't asked again.
+    const between = new AbortController()
+    const { model, asked } = scripted(wants(call('c1', 'look')), says('Done.'))
+    const why = new Error('Its card was taken back.')
+    await assert.rejects(() => runLoop({ model, system: '', ask: 'Go.', tools: [tool('look', () => { between.abort(why); return 'x' })], signal: between.signal }), (err) => err === why)
+    assert.equal(asked.length, 1)
+
+    // In a step that never ends by itself: it stops at once, and what the step brings later is let go.
+    const during = new AbortController()
+    let started = false
+    const hanging: StepModel = { label: 'hanging', step: () => { started = true; return new Promise<Step>(() => {}) } }
+    const run = runLoop({ model: hanging, system: '', ask: 'Go.', tools: [], signal: during.signal })
+    while (!started) await new Promise((go) => setImmediate(go))
+    during.abort(why)
+    await assert.rejects(() => run, (err) => err === why)
+
+    // Told before it starts: it doesn't ask at all.
+    const { model: idle, asked: none } = scripted(says('Done.'))
+    await assert.rejects(() => runLoop({ model: idle, system: '', ask: 'Go.', tools: [], signal: AbortSignal.abort(why) }), (err) => err === why)
+    assert.equal(none.length, 0)
+  })
+
   it('hears what people wrote between steps, and before it finishes', async () => {
     const inbox = ['People wrote: use green, not red.', 'People wrote: and commit it.']
     const { model, asked } = scripted(wants(call('a', 'look')), says('Done with red.'), says('Done, committed.'))
@@ -150,14 +173,46 @@ describe('a model working in steps', () => {
     assert.equal(outcome.text, 'Out of time, but here it is.')
   })
 
-  it('carries on after a reply cut off at the length limit, telling the model so', async () => {
-    const { model, asked } = scripted({ text: 'Thinking about the', calls: [], stop: 'length' }, says('Done.'))
+  it('carries on after a reply cut off at the length limit, telling the model so, with what it wrote and none of its reasoning', async () => {
+    const { model, asked } = scripted({ text: 'Thinking about the', calls: [], stop: 'length', raw: { reasoning: 'Round and round, '.repeat(1000) } }, { text: '', calls: [], stop: 'length', raw: { reasoning: 'and round.' } }, says('Done.'))
     const outcome = await runLoop({ model, system: '', ask: 'Go', tools: [] })
     assert.equal(outcome.stopped, 'done')
     assert.equal(outcome.text, 'Done.')
-    const last = asked[1].turns.at(-1)
-    assert.equal(last?.role, 'user')
-    assert.match(last?.role === 'user' ? last.text : '', /cut off at the length limit/)
+    assert.deepEqual(asked[1].turns, [{ role: 'user', text: 'Go' }, { role: 'assistant', text: 'Thinking about the', calls: [] }, { role: 'user', text: cutOff }])
+    // Cut off again with nothing written: only the note.
+    assert.deepEqual(asked[2].turns.slice(3), [{ role: 'user', text: cutOff }])
+    assert.equal(JSON.stringify(asked[2].turns).includes('round'), false, 'its reasoning is never sent again')
+  })
+
+  it('reads tool calls a model wrote out as text, as its server didn’t, and runs them', () => {
+    const names = new Set(['read_file', 'edit_file'])
+    // As Qwen4 wrote them on the benchmark: its first tag garbled, and whole.
+    assert.deepEqual(callsWritten('<tool_call>=read_file>\n<parameter=path>\ntoolz/itertoolz.py\n</parameter>\n<parameter=from>\n950\n</parameter>\n<parameter=lines>\n50\n</parameter>\n</function>\n</tool_call>', names, 3),
+      { text: '', calls: [{ id: 'written-3-0', name: 'read_file', input: { path: 'toolz/itertoolz.py', from: 950, lines: 50 } }] })
+    assert.deepEqual(callsWritten('Fixing it now.\n<tool_call>\n<function=edit_file>\n<parameter=path>\nsrc/a.py\n</parameter>\n<parameter=old>\n    raise NotImplementedError\n</parameter>\n<parameter=new>\n    return 1\n</parameter>\n</function>\n</tool_call>', names),
+      { text: 'Fixing it now.', calls: [{ id: 'written-0-0', name: 'edit_file', input: { path: 'src/a.py', old: '    raise NotImplementedError', new: '    return 1' } }] })
+    // JSON in the tags, two at once, and a function with no tool_call around it.
+    assert.deepEqual(callsWritten('<tool_call>{"name": "read_file", "arguments": {"path": "a.py"}}</tool_call><tool_call>{"name": "read_file", "arguments": "{\\"path\\": \\"b.py\\"}"}</tool_call>', names)?.calls.map((c) => c.input), [{ path: 'a.py' }, { path: 'b.py' }])
+    assert.deepEqual(callsWritten('<function=read_file>\n<parameter=path>\na.py\n</parameter>\n</function>', names)?.calls, [{ id: 'written-0-0', name: 'read_file', input: { path: 'a.py' } }])
+    // Not a call to one of its tools, or no call at all.
+    assert.equal(callsWritten('<tool_call>=delete_everything>\n</tool_call>', names), undefined)
+    assert.equal(callsWritten('Done: the header is green.', names), undefined)
+  })
+
+  it('runs a call written as text in its loop, and tells a model whose written call can’t be read to make it properly', async () => {
+    const written = '<tool_call>=look>\n<parameter=at>\nsrc\n</parameter>\n</function>\n</tool_call>'
+    const looked: unknown[] = []
+    const { model, asked } = scripted({ text: written, calls: [], stop: 'end', raw: [{ type: 'text', text: written }] }, says('Done.'))
+    const outcome = await runLoop({ model, system: '', ask: 'Go', tools: [tool('look', (input) => { looked.push(input); return 'two files' })] })
+    assert.equal(outcome.stopped, 'done')
+    assert.deepEqual(looked, [{ at: 'src' }])
+    assert.deepEqual(asked[1].turns.slice(1), [{ role: 'assistant', text: '', calls: [{ id: 'written-1-0', name: 'look', input: { at: 'src' } }] }, { role: 'tool', results: [{ id: 'written-1-0', name: 'look', text: 'two files' }] }], 'a provider’s own blocks aren’t sent back with it')
+
+    const garbled = scripted({ text: '<tool_call>=lok>\n</tool_call>', calls: [], stop: 'end' })
+    const ended = await runLoop({ model: garbled.model, system: '', ask: 'Go', tools: [tool('look', () => 'x')] })
+    assert.equal(ended.stopped, 'done')
+    assert.equal(garbled.asked.length, 3, 'told twice, then it ends')
+    assert.deepEqual(garbled.asked[1].turns.at(-1), { role: 'user', text: callAsText })
   })
 
   it('stops when it’s cut off too many times in a row', async () => {

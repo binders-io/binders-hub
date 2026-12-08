@@ -6,9 +6,9 @@ import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { runLoop, type LoopEvent, type LoopLimits, type LoopTurn, type Step, type StepModel, type Tool } from '../../shared/agent.ts'
-import { chatBody, readChat, reasoningOf, sendAll, sentAfter, stepFrom, type Sent } from '../../shared/openaiStep.ts'
-import { responsesItems } from '../../shared/openaiResponses.ts'
+import { chatBody, readChat, sendAll, sentAfter, stepFrom, type Sent } from '../../shared/openaiStep.ts'
 import { patientFetch } from '../../shared/patientFetch.ts'
+import { fitting } from '../../shared/fitting.ts'
 import { ask as askDesk, framed } from './desk.ts'
 
 // Binders' own agent for a card that needs code: `binders-runner work`, started by the runner like any other tool. What
@@ -20,8 +20,6 @@ import { ask as askDesk, framed } from './desk.ts'
 
 /** How far one run may go. */
 export const workLimits: LoopLimits = { steps: 100, ms: 45 * 60_000, resultChars: 20_000, callsPerStep: 8 }
-/** The most of the conversation sent to the model: past it, what older tools returned is cut to its first lines. */
-export const conversationMost = 400_000
 
 /**
  * What an agent working in a repo is told, beside the hub's instructions for agents: how to find its way, change things
@@ -138,7 +136,86 @@ export function globSpec(folder: string, glob: string) {
   return JSON.stringify(`:(glob)${folder === '.' ? '' : `${folder.replace(/\/+$/, '')}/`}${anywhere}`)
 }
 
+/**
+ * A glob as a test of a path inside the repo, as globSpec gives it to git: a name alone matches anywhere below the
+ * folder, one with a folder in it from the folder down; ** crosses folders, * and ? don't, {a,b} is either.
+ */
+export function globTest(folder: string, glob: string): (file: string) => boolean {
+  const within = glob.replace(/^\.?\/+/, '')
+  const anywhere = within.includes('/') || /^\.?\//.test(glob) ? within : `**/${within}`
+  const whole = `${folder === '.' ? '' : `${folder.replace(/\/+$/, '')}/`}${anywhere}`
+  let source = ''
+  for (let i = 0; i < whole.length; i++) {
+    const c = whole[i]
+    if (c === '*' && whole[i + 1] === '*') {
+      i++
+      if (whole[i + 1] === '/') { i++; source += '(?:.*/)?' } else source += '.*'
+    } else if (c === '*') source += '[^/]*'
+    else if (c === '?') source += '[^/]'
+    else if (c === '{') {
+      const end = whole.indexOf('}', i)
+      if (end < 0) { source += '\\{'; continue }
+      source += `(?:${whole.slice(i + 1, end).split(',').map((part) => part.replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')).join('|')})`
+      i = end
+    } else source += c.replace(/[.+^$()|[\]\\{}]/g, '\\$&')
+  }
+  const test = new RegExp(`^${source}$`)
+  return (file) => test.test(file)
+}
+
 const skipped = new Set(['.git', 'node_modules', '.binders', 'dist', 'build', '.next', 'target', '.venv', '__pycache__'])
+
+/**
+ * Git asked about the repo's folder alone: never a repo it sits inside, which may not be readable here, or may ignore it
+ * and so find nothing in it. A folder that isn't a checkout of its own is looked through without git.
+ */
+const ownGit = (base: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, GIT_CEILING_DIRECTORIES: path.dirname(base) })
+
+/**
+ * The search, without git: the repo's files read and matched here, in the same form as git grep gives them (file:line:
+ * text, with file-line-text around a match and -- between groups), up to `most` lines. A pattern JavaScript can't read
+ * throws.
+ */
+export async function searchFiles(base: string, at: string, pattern: string, options: { glob?: string; ignoreCase?: boolean; around?: number; filesOnly?: boolean; most?: number } = {}): Promise<string[]> {
+  const match = new RegExp(pattern, options.ignoreCase ? 'i' : '')
+  const where = path.join(base, at)
+  const stat = await fs.stat(where).catch(() => undefined)
+  const files: string[] = []
+  if (stat?.isFile()) files.push(at)
+  else await walk(base, where, files, 20_000)
+  const picked = options.glob ? files.filter(globTest(at, options.glob)) : files
+  const most = options.most ?? 2_000
+  const around = options.around ?? 0
+  const out: string[] = []
+  for (const file of picked) {
+    if (out.length >= most) break
+    const full = path.join(base, file)
+    const size = (await fs.stat(full).catch(() => undefined))?.size ?? 0
+    if (!size || size > 2_000_000) continue
+    const bytes = await fs.readFile(full).catch(() => undefined)
+    // A binary file, as git takes one: a zero byte near its start.
+    if (!bytes || bytes.subarray(0, 8_000).includes(0)) continue
+    const lines = bytes.toString('utf8').split(/\r?\n/)
+    const hits = lines.flatMap((line, i) => (match.test(line) ? [i] : []))
+    if (!hits.length) continue
+    if (options.filesOnly) { out.push(file); continue }
+    const matched = new Set(hits)
+    let shown = -1
+    for (const hit of hits) {
+      const from = Math.max(0, hit - around, shown + 1)
+      const to = Math.min(lines.length - 1, hit + around)
+      if (from > to) continue
+      // A new group, in this file or the next: set apart as git sets it.
+      if (around && out.length && (shown < 0 || from > shown + 1)) out.push('--')
+      for (let i = from; i <= to; i++) {
+        const mark = matched.has(i) ? ':' : '-'
+        out.push(`${file}${mark}${i + 1}${mark}${lines[i]}`)
+      }
+      shown = to
+    }
+  }
+  return out
+}
 
 async function walk(root: string, from: string, found: string[], most: number) {
   let entries: import('node:fs').Dirent[]
@@ -191,9 +268,13 @@ export function repoTools(root: string, access: 'full' | 'edits', env: NodeJS.Pr
         const at = path.relative(base, folder) || '.'
         const pattern = words(given.pattern).trim()
         const spec = pattern ? globSpec(at, pattern) : JSON.stringify(at)
-        const git = await command(`git ls-files --cached --others --exclude-standard -- ${spec}`, base, { ms: 20_000, env, most: 200_000 })
+        const git = await command(`git ls-files --cached --others --exclude-standard -- ${spec}`, base, { ms: 20_000, env: ownGit(base, env), most: 200_000 })
         let files = git.code === 0 ? git.printed.split('\n').filter(Boolean) : []
-        if (git.code !== 0) await walk(base, folder, files, 801)
+        // Not a checkout of its own: its files as they are, picked by the pattern as git would have.
+        if (git.code !== 0) {
+          await walk(base, folder, files, 20_000)
+          if (pattern) files = files.filter(globTest(at, pattern))
+        }
         if (!files.length) return 'No files there.'
         const most = 800
         const extra = files.length > most ? `\n(And ${files.length - most} more: list a folder for the rest.)` : ''
@@ -214,12 +295,17 @@ export function repoTools(root: string, access: 'full' | 'edits', env: NodeJS.Pr
         const glob = words(given.glob).trim()
         const around = Math.min(10, Math.max(0, Math.floor(Number(given.context) || 0)))
         const flags = [given.ignore_case === true ? '-i' : '', given.files_only === true ? '-l' : around ? `-C ${around}` : ''].filter(Boolean).join(' ')
-        const found = await command(`git grep -n -I --untracked -E ${flags} -e ${JSON.stringify(pattern)} -- ${glob ? globSpec(at, glob) : JSON.stringify(at)}`, base, { ms: 30_000, env, most: 120_000 })
-        // 1 is git's "nothing matched"; anything else is a pattern it couldn't read, or no repo.
+        const found = await command(`git grep -n -I --untracked -E ${flags} -e ${JSON.stringify(pattern)} -- ${glob ? globSpec(at, glob) : JSON.stringify(at)}`, base, { ms: 30_000, env: ownGit(base, env), most: 120_000 })
+        // 1 is git's "nothing matched"; anything else is a pattern it couldn't read, or a folder that isn't a checkout of
+        // its own, which is looked through here instead.
         if (found.code === 1) return 'Nothing matches.'
-        // What git said went wrong, past any warning it gave first (macOS's xcrun can't always keep its cache, say).
-        if (found.code !== 0) throw new Error(found.out.trim().split('\n').filter((line) => !/xcrun_db|couldn.t create cache file/.test(line))[0] || 'The search couldn’t run.')
-        const lines = found.printed.split('\n').filter(Boolean)
+        let lines = found.code === 0 ? found.printed.split('\n').filter(Boolean) : undefined
+        if (!lines) {
+          // What git said went wrong, past any warning it gave first (macOS's xcrun can't always keep its cache, say).
+          const said = found.out.trim().split('\n').filter((line) => !/xcrun_db|couldn.t create cache file/.test(line))[0] || 'The search couldn’t run.'
+          lines = await searchFiles(base, at, pattern, { ...(glob ? { glob } : {}), ignoreCase: given.ignore_case === true, around, filesOnly: given.files_only === true }).catch(() => { throw new Error(said) })
+          if (!lines.length) return 'Nothing matches.'
+        }
         return `${lines.slice(0, 200).map((line) => (line.length > 300 ? `${line.slice(0, 300)}…` : line)).join('\n')}${lines.length > 200 ? `\n(And ${lines.length - 200} more lines: narrow the pattern or the path.)` : ''}`
       },
     },
@@ -276,47 +362,6 @@ export function repoTools(root: string, access: 'full' | 'edits', env: NodeJS.Pr
 
 // The model, by way of the hub -------------------------------------------------------------------------------------------
 
-/** How big a conversation is, as it’s sent: its words, its calls, what its tools returned and its reasoning. */
-function sizeOf(all: LoopTurn[]) {
-  return all.reduce((sum, turn) => sum + (turn.role === 'tool' ? turn.results.reduce((n, r) => n + r.text.length, 0) : turn.text.length + (turn.role === 'assistant' ? JSON.stringify(turn.calls).length + (reasoningOf(turn.raw)?.length ?? 0) + (responsesItems(turn.raw) ? JSON.stringify(turn.raw).length : 0) : 0)), 0)
-}
-
-/** The conversation with its turns before `upTo` cut: their reasoning dropped, and what their tools returned cut to its first lines. */
-function cutBefore(turns: LoopTurn[], upTo: number): LoopTurn[] {
-  return turns.map((turn, i) => {
-    if (i >= upTo) return turn
-    // Its reasoning dropped: what it said and called, as plain words and calls (a Responses API step's items name the
-    // reasoning they came with, and can't go back without it).
-    if (turn.role === 'assistant') return reasoningOf(turn.raw) || responsesItems(turn.raw)?.some((item) => item.type === 'reasoning') ? { ...turn, raw: undefined } : turn
-    if (turn.role !== 'tool') return turn
-    return { ...turn, results: turn.results.map((r) => (r.text.length > 400 ? { ...r, text: `${r.text.slice(0, 300)}\n(The rest of what this returned was left out, to make room. Ask again if it’s needed.)` } : r)) }
-  })
-}
-
-/** The conversation as it’s sent: when it has grown past what’s sent, older turns are cut, oldest first, until it fits. The last few stay whole: they’re what it’s working from now. */
-export function fitted(turns: LoopTurn[], most = conversationMost): LoopTurn[] {
-  if (sizeOf(turns) <= most) return turns
-  let upTo = 0
-  let out = turns
-  while (upTo < turns.length - 8 && sizeOf(out) > most) out = cutBefore(turns, ++upTo)
-  return out
-}
-
-/**
- * fitted, for one run’s steps: past what’s sent, it cuts in one go to well under that, and keeps what it cut. What’s
- * sent then starts the same from one step to the next, for many steps, so a model server’s cache of it holds; cutting
- * a little more at each step changed its start every time, and the server read the whole of it again.
- */
-export function fitting(most = conversationMost, to = Math.round(most * 0.6)) {
-  let upTo = 0
-  return (turns: LoopTurn[]): LoopTurn[] => {
-    let out = upTo ? cutBefore(turns, upTo) : turns
-    if (sizeOf(out) <= most) return out
-    while (upTo < turns.length - 8 && sizeOf(out) > to) out = cutBefore(turns, ++upTo)
-    return out
-  }
-}
-
 /** The agent's model, asked through the hub: the hub has its address and key, and this machine has neither. */
 export function hubModel(hubUrl: string, token: string, send: typeof fetch = patientFetch, card?: string): StepModel {
   const fit = fitting()
@@ -354,6 +399,7 @@ export function hubModel(hubUrl: string, token: string, send: typeof fetch = pat
 }
 
 export { patientFetch }
+export { conversationMost, fitted, fitting } from '../../shared/fitting.ts'
 
 /** Why a request failed, with what fetch keeps in its cause ("fetch failed" alone says nothing). */
 export function failedBecause(err: unknown): string {
@@ -548,6 +594,39 @@ export function reminder(tools: Tool[], card: string | undefined): ((text: strin
   }
 }
 
+/** A command that runs a repo's tests: by the test runners' names, and the names test files and folders go by. */
+export const runsTests = (command: string) =>
+  /\b(py\.?test|unittest|nose2?|tox|nox|jest|vitest|mocha|go test|cargo (nextest|test)|swift test|ctest|rspec|phpunit|dotnet test|mix test|bun test|deno test|zig build test|node --test)\b|\b(npm|pnpm|yarn)( run)? test\b|\bmake (test|check)\b|\b(mvn|gradlew?)\b[^\n|;&]*\btest\b|(^|[\s/'"])(tests?|spec)\/|\btest_\w+\.py\b|_test\.(py|go)\b|\.(test|spec)\.[cm]?[jt]sx?\b/.test(command)
+
+const testsFirst = 'You changed the repo and haven’t run its tests since. Before you finish, run the tests that cover what you changed (search for them by the names of the files and functions you changed) and fix what fails. If nothing tests it, say so and finish.'
+
+/**
+ * Its tools, watched for one thing: a change it made and then didn't test. An agent that can run commands and goes to
+ * finish (answers with no tool to call, or calls complete_task) with a change it hasn't run any tests after is told
+ * once to run the tests that cover it. A rule saying so isn't enough: on the benchmark it checked a function it wrote
+ * from memory with a few examples of its own and stopped, where the repo's tests for it would have shown three failing.
+ */
+export function testedBeforeDone(tools: Tool[]): { tools: Tool[]; keepGoing: () => Promise<string | undefined> } {
+  const canRun = tools.some((tool) => tool.spec.name === 'run')
+  let changed = false
+  let told = false
+  const tell = () => {
+    if (!canRun || !changed || told) return undefined
+    told = true
+    return testsFirst
+  }
+  return {
+    tools: tools.map((tool): Tool => {
+      const name = tool.spec.name
+      if (name === 'edit_file' || name === 'write_file') return { ...tool, run: async (input, signal) => { const done = await tool.run(input, signal); changed = true; return done } }
+      if (name === 'run') return { ...tool, run: async (input, signal) => { const done = await tool.run(input, signal); if (runsTests(words((input as { command?: unknown } | null)?.command))) changed = false; return done } }
+      if (name === 'complete_task') return { ...tool, run: async (input, signal) => { const first = tell(); if (first) throw new Error(`${first} Then call complete_task again.`); return tool.run(input, signal) } }
+      return tool
+    }),
+    keepGoing: async () => tell(),
+  }
+}
+
 /** One run: the prompt the runner gave, worked on in the repo until the model says it's done. 0 when it ended well. */
 export async function work(options: WorkOptions): Promise<number> {
   const print = options.print ?? ((line: string) => { process.stdout.write(`${line}\n`) })
@@ -556,6 +635,7 @@ export async function work(options: WorkOptions): Promise<number> {
   try {
     hub = options.hub ?? await hubTools(options.hubUrl, options.token).catch((err) => { throw new Error(`The hub at ${options.hubUrl} couldn’t be reached for its tools: ${err instanceof Error ? err.message : String(err)}`) })
     const repo = repoTools(options.dir, options.access, options.env ?? process.env)
+    const checked = testedBeforeDone([...repo, ...hub.tools])
     const hubNames = new Set(hub.tools.map((tool) => tool.spec.name))
     // Its session: a new one, or the one it carries on. One that isn't on this machine starts afresh from the prompt,
     // which the runner writes for that.
@@ -568,9 +648,12 @@ export async function work(options: WorkOptions): Promise<number> {
       model: options.model ?? hubModel(options.hubUrl, options.token, patientFetch, env.BINDERS_CARD),
       system: [hub.instructions, workRules(options.access === 'full', hub.tools.length > 0)].filter(Boolean).join('\n\n'),
       ask: options.prompt,
-      tools: [...repo, ...hub.tools],
+      tools: checked.tools,
       limits: { ...workLimits, ...options.limits },
-      keepGoing: reminder(hub.tools, env.BINDERS_CARD),
+      keepGoing: (() => {
+        const card = reminder(hub.tools, env.BINDERS_CARD)
+        return async (text: string) => (await checked.keepGoing()) ?? (await card?.(text))
+      })(),
       hear: hearing(env),
       ...(start ? { start } : {}),
       keep: keeper.keep,

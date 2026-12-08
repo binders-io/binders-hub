@@ -21,7 +21,7 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, eventLine, failedBecause, fitted, fitting, globSpec, hearing, hubModel, inside, machineModel, reminder, repoTools, sessionTurns, work, workRules } from '../src/harness.ts'
+import { command, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
@@ -128,6 +128,55 @@ describe('the tools for a repo', () => {
     } finally {
       await remove()
     }
+  })
+
+  it('lists and searches a folder that isn’t a checkout of its own as it would one: one a repo around it ignores, or in no repo at all', async () => {
+    const outer = await mkdtemp(join(tmpdir(), 'binders-outer-'))
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: outer })
+      await writeFile(join(outer, '.gitignore'), 'work/\n')
+      for (const dir of [join(outer, 'work', 'task'), await mkdtemp(join(tmpdir(), 'binders-plain-'))]) {
+        try {
+          await mkdir(join(dir, 'src'), { recursive: true })
+          await mkdir(join(dir, 'node_modules', 'left'), { recursive: true })
+          await writeFile(join(dir, 'src', 'header.ts'), 'export const title = "Hello"\nexport const color = "blue"\nexport const size = 12\n')
+          await writeFile(join(dir, 'src', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0x62, 0x6c, 0x75, 0x65]))
+          await writeFile(join(dir, 'README.md'), '# Site\n\nThe header is blue.\n')
+          await writeFile(join(dir, 'node_modules', 'left', 'index.js'), 'blue\n')
+          const tools = repoTools(dir, 'edits')
+          assert.deepEqual((await tool(tools, 'list_files')({})).split('\n').sort(), ['README.md', 'src/header.ts', 'src/logo.png'])
+          assert.equal(await tool(tools, 'list_files')({ pattern: '*.ts' }), 'src/header.ts')
+          assert.equal(await tool(tools, 'list_files')({ path: 'src', pattern: 'head*' }), 'src/header.ts')
+          assert.equal(await tool(tools, 'search')({ pattern: 'blue' }), 'README.md:3:The header is blue.\nsrc/header.ts:2:export const color = "blue"')
+          assert.equal(await tool(tools, 'search')({ pattern: 'col(o|ou)r', path: 'src' }), 'src/header.ts:2:export const color = "blue"')
+          assert.equal(await tool(tools, 'search')({ pattern: 'purple' }), 'Nothing matches.')
+          assert.equal(await tool(tools, 'search')({ pattern: 'BLUE', ignore_case: true, glob: '*.ts' }), 'src/header.ts:2:export const color = "blue"')
+          assert.equal(await tool(tools, 'search')({ pattern: 'color', context: 1 }), 'src/header.ts-1-export const title = "Hello"\nsrc/header.ts:2:export const color = "blue"\nsrc/header.ts-3-export const size = 12')
+          assert.equal(await tool(tools, 'search')({ pattern: 'blue', files_only: true }), 'README.md\nsrc/header.ts')
+          assert.equal(await tool(tools, 'search')({ pattern: 'title|size', path: 'src/header.ts', context: 0 }), 'src/header.ts:1:export const title = "Hello"\nsrc/header.ts:3:export const size = 12')
+          await assert.rejects(() => tool(tools, 'search')({ pattern: '(unclosed' }), /./)
+        } finally {
+          if (!dir.startsWith(outer)) await rm(dir, { recursive: true, force: true })
+        }
+      }
+    } finally {
+      await rm(outer, { recursive: true, force: true })
+    }
+  })
+
+  it('reads a glob as git does: a name anywhere below the folder, a path from the folder down', () => {
+    const t = (folder: string, glob: string, file: string) => globTest(folder, glob)(file)
+    assert.equal(t('.', '*.py', 'a/b/c.py'), true)
+    assert.equal(t('.', '*.py', 'c.pyc'), false)
+    assert.equal(t('.', 'src/*.ts', 'src/a.ts'), true)
+    assert.equal(t('.', 'src/*.ts', 'src/lib/a.ts'), false)
+    assert.equal(t('.', 'src/**/*.ts', 'src/lib/deep/a.ts'), true)
+    assert.equal(t('.', 'src/**/*.ts', 'src/a.ts'), true)
+    assert.equal(t('src', 'test_?.py', 'src/x/test_1.py'), true)
+    assert.equal(t('src', 'test_?.py', 'lib/test_1.py'), false)
+    assert.equal(t('.', '*.{ts,tsx}', 'a/b.tsx'), true)
+    assert.equal(t('.', '*.{ts,tsx}', 'a/b.js'), false)
+    assert.equal(t('.', 'a+b.(c).md', 'a+b.(c).md'), true)
   })
 
   it('makes a glob a pathspec that finds names anywhere under the folder', () => {
@@ -284,6 +333,69 @@ describe('what it prints', () => {
   })
 })
 
+describe('testing what it changed before it finishes', () => {
+  it('knows a command that runs tests from one that doesn’t', () => {
+    for (const ran of ['python -m pytest -q tests/test_tables.py', 'pytest -x', 'py.test', 'python -m unittest discover', 'npm test', 'pnpm run test -- header', 'go test ./...', 'cargo test', 'make check', './gradlew :app:test', 'node --test test/header.test.ts', 'npx vitest run src/header.test.tsx', 'python tests/run.py', 'bundle exec rspec'])
+      assert.equal(runsTests(ran), true, ran)
+    for (const ran of ['python - <<EOF\nimport markdown\nprint(markdown.markdown("| a |"))\nEOF', 'git diff', 'ls src', 'grep -rn latest src', 'python -c "import header"', 'cat contest.txt'])
+      assert.equal(runsTests(ran), false, ran)
+  })
+
+  it('tells it once to run the tests for a change it made and didn’t test, as it goes to finish or to complete its card', async () => {
+    const { dir, remove } = await repo()
+    try {
+      const completed: unknown[] = []
+      const completeTask: Tool = { spec: { name: 'complete_task', description: 'Finishes the card.', input: { type: 'object', properties: {} } }, run: async (input) => { completed.push(input); return 'Done.' } }
+      const tools = (made: Tool[]) => (name: string) => made.find((tool) => tool.spec.name === name)!.run
+
+      // Nothing changed: nothing to say.
+      const quiet = testedBeforeDone(repoTools(dir, 'full'))
+      assert.equal(await quiet.keepGoing(), undefined)
+
+      // Changed, then finished with no test run since: told, once.
+      const once = testedBeforeDone(repoTools(dir, 'full'))
+      await tools(once.tools)('edit_file')({ path: 'src/header.ts', old: 'blue', new: 'green' })
+      await tools(once.tools)('run')({ command: 'git diff --stat' })
+      assert.match(String(await once.keepGoing()), /haven’t run its tests since/)
+      assert.equal(await once.keepGoing(), undefined)
+
+      // Changed, then tested: nothing to say.
+      const tested = testedBeforeDone(repoTools(dir, 'full'))
+      await tools(tested.tools)('write_file')({ path: 'src/footer.ts', content: 'export const footer = 1\n' })
+      await tools(tested.tools)('run')({ command: 'node --test src 2>&1; true' })
+      assert.equal(await tested.keepGoing(), undefined)
+
+      // A card agent finishing with complete_task is told in that call's answer, and completes when it calls again.
+      const card = testedBeforeDone([...repoTools(dir, 'full'), completeTask])
+      await tools(card.tools)('edit_file')({ path: 'src/header.ts', old: 'green', new: 'teal' })
+      await assert.rejects(() => tools(card.tools)('complete_task')({ id: 'card-1' }), /run the tests that cover what you changed.*call complete_task again/s)
+      assert.equal(await tools(card.tools)('complete_task')({ id: 'card-1' }), 'Done.')
+      assert.deepEqual(completed, [{ id: 'card-1' }])
+
+      // One that can't run commands isn't told to.
+      const editsOnly = testedBeforeDone(repoTools(dir, 'edits'))
+      await tools(editsOnly.tools)('edit_file')({ path: 'src/header.ts', old: 'teal', new: 'navy' })
+      assert.equal(await editsOnly.keepGoing(), undefined)
+    } finally {
+      await remove()
+    }
+  })
+
+  it('goes on in a run when told so, and finishes once it has tested', async () => {
+    const { dir, remove } = await repo()
+    try {
+      const seen: LoopTurn[][] = []
+      const answers = [wants(call('c1', 'edit_file', { path: 'src/header.ts', old: 'blue', new: 'green' })), says('Made it green.'), wants(call('c2', 'run', { command: 'node --test src 2>&1; true' })), says('Made it green; its tests pass.')]
+      const model: StepModel = { label: 'scripted', step: async (input) => { seen.push(structuredClone(input.turns)); return answers.shift()! } }
+      assert.equal(await work({ dir, hubUrl: '', token: '', access: 'full', prompt: 'Make the header green.', print: () => {}, model, hub: { instructions: '', tools: [] } }), 0)
+      assert.equal(seen.length, 4)
+      assert.match(String((seen[2].at(-1) as { text?: string }).text), /haven’t run its tests since/)
+    } finally {
+      await remove()
+    }
+  })
+})
+
 describe('its sessions and what people say while it works', () => {
   it('keeps the conversation under the session it names, and carries it on when asked to', async () => {
     const { dir, remove } = await repo()
@@ -343,7 +455,7 @@ describe('a run', () => {
       const done: string[] = []
       const printed: string[] = []
       const asked: { system: string; ask: string; tools: string[] }[] = []
-      const steps = [wants(call('c1', 'read_file', { path: 'src/header.ts' })), wants(call('c2', 'edit_file', { path: 'src/header.ts', old: '"blue"', new: '"green"' })), wants(call('c3', 'run', { command: 'git add -A && git commit -q -m "The header is green" && git log --oneline | head -1' })), wants(call('c4', 'complete_task', { id: 'card-1', summary: 'The header is green.' })), says('The header is green now, and committed.')]
+      const steps = [wants(call('c1', 'read_file', { path: 'src/header.ts' })), wants(call('c2', 'edit_file', { path: 'src/header.ts', old: '"blue"', new: '"green"' })), wants(call('c3', 'run', { command: 'node --test src 2>&1 | tail -1; git add -A && git commit -q -m "The header is green" && git log --oneline | head -1' })), wants(call('c4', 'complete_task', { id: 'card-1', summary: 'The header is green.' })), says('The header is green now, and committed.')]
       let n = 0
       const model: StepModel = { label: 'scripted', step: async (input) => { asked.push({ system: input.system, ask: (input.turns[0] as Extract<LoopTurn, { role: 'user' }>).text, tools: input.tools.map((t) => t.name) }); return steps[Math.min(n++, steps.length - 1)] } }
       const code = await work({ dir, hubUrl: 'http://unused', token: 'bnd_x', access: 'full', prompt: 'Make the header green.', print: (line) => printed.push(line), model, hub: hub(done) })
@@ -666,7 +778,7 @@ describe('Binders’ own agent on a machine, with a real hub and a real runner',
       { calls: [{ name: 'get_task', input: { id: cardId } }] },
       { text: 'The colour is set in src/header.ts.', calls: [{ name: 'read_file', input: { path: 'src/header.ts' } }] },
       { calls: [{ name: 'edit_file', input: { path: 'src/header.ts', old: '"blue"', new: '"green"' } }] },
-      { calls: [{ name: 'run', input: { command: 'grep -c green src/header.ts && git commit -qam "The header is green"' } }] },
+      { calls: [{ name: 'run', input: { command: 'grep -c green src/header.ts && node --test src 2>&1 | tail -1; git commit -qam "The header is green"' } }] },
       { calls: [{ name: 'complete_task', input: { id: cardId, summary: 'The header is green.' } }] },
       { text: 'The header is green now.' },
     ][n] ?? { text: 'Done.' }
@@ -698,7 +810,7 @@ describe('Binders’ own agent on a machine, with a real hub and a real runner',
       assert.match(await readFile(join(dir, 'src', 'header.ts'), 'utf8'), /color = "blue"/, 'the folder the runner was started in is left as it was')
       assert.ok(after.activity.some((a) => a.kind === 'completed' && /The header is green\./.test(a.text ?? '')))
       // What it did in the repo shows on the card as it would for any agent; its calls to the hub's own tools don't.
-      assert.deepEqual(after.activity.filter((a) => a.kind === 'step').map((a) => [a.tool, a.text]), [['Read', 'src/header.ts'], ['Edit', 'src/header.ts'], ['Bash', 'grep -c green src/header.ts && git commit -qam "The header is green"']])
+      assert.deepEqual(after.activity.filter((a) => a.kind === 'step').map((a) => [a.tool, a.text]), [['Read', 'src/header.ts'], ['Edit', 'src/header.ts'], ['Bash', 'grep -c green src/header.ts && node --test src 2>&1 | tail -1; git commit -qam "The header is green"']])
       assert.ok(after.activity.some((a) => a.kind === 'said' && a.text.includes('The colour is set in src/header.ts.')))
       const last = server.seen.at(-1)!.body
       assert.ok(last.messages.some((m) => m.role === 'tool' && /^1$/m.test(m.content ?? '')), 'it was given what its command printed')

@@ -1,12 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { runLoop, type LoopEvent, type LoopLimits, type Step, type StepModel, type Tool } from '../../../shared/agent.ts'
+import { runLoop, type LoopEvent, type LoopLimits, type LoopOutcome, type LoopTurn, type Step, type StepModel, type Tool } from '../../../shared/agent.ts'
+import { fitted, fitting } from '../../../shared/fitting.ts'
 import type { Entry } from '../../../shared/state.ts'
 import type { Agent, AgentEndpoint } from '../../../shared/work.ts'
 import type { Actions } from '../actions.ts'
 import { ClaudeModel, OpenAICompatibleModel, type BrainModel } from '../brain/models.ts'
 import { guessModel } from '../inference/catalogue.ts'
 import { typingTo } from '../typing.ts'
+import { watchCard } from './watch.ts'
 import type { BrainSettingsStore } from '../brain/settings.ts'
 import type { Hub } from '../hub.ts'
 import type { JiraConnection } from '../jira.ts'
@@ -105,7 +107,25 @@ export async function triesTools(model: BrainModel): Promise<{ ok: boolean; why?
   }
 }
 
-type Job = { kind: 'card' | 'chat' | 'debrief' | 'challenge'; id: string; title?: string }
+type Job = { kind: 'card' | 'chat' | 'debrief' | 'challenge'; id: string; title?: string; resume?: boolean }
+
+/** What an agent the hub runs is told when a card comes back to it, with the conversation it had on it so far. */
+export const carryOn = 'This card is back with you, and above is the conversation you had on it so far. A person answered you, wrote on it, or gave it to you again: read it again with get_task to see what changed, take it with claim_task if it isn’t yours now, and carry on from where you were. Finish with complete_task (or release_task, saying why, if you can’t).'
+
+/** How long an agent's conversation on a card is kept, to carry on from when the card comes back to it. */
+const keptFor = 30 * 86_400
+
+/** A key in the Binder's own store for an agent's conversation on a card. */
+const sessionKey = (agentId: string, cardId: string) => `endpoint-session:${agentId}:${cardId}`
+
+/** Its reasoning, and anything else only the model that wrote it reads, left out: for another model to carry on from. */
+const plain = (turns: LoopTurn[]): LoopTurn[] => turns.map((turn) => (turn.role === 'assistant' && turn.raw !== undefined ? { role: 'assistant', text: turn.text, calls: turn.calls } : turn))
+
+/** A model whose conversation is made to fit what's sent (shared/fitting.ts), cut in one go so a server's cache of its start holds. */
+function fittingModel(model: StepModel): StepModel {
+  const fit = fitting()
+  return { label: model.label, step: (input) => model.step({ ...input, turns: fit(input.turns) }) }
+}
 
 /** How long a model found to call tools is taken to still do so, for the steps a machine's run asks for. */
 const provenMs = 10 * 60_000
@@ -355,6 +375,46 @@ export class EndpointAgents {
     return new Promise<void>((done) => { setTimeout(done, ms).unref?.() })
   }
 
+  /**
+   * Its conversation on a card from an earlier run, to carry on from: as it was, or, when it was had with another model,
+   * without what only that model reads. Nothing when there's none (or it can't be read).
+   */
+  private async keptSession(agentId: string, cardId: string, through: string): Promise<LoopTurn[] | undefined> {
+    const kept = await this.kv.get(sessionKey(agentId, cardId)).catch(() => undefined)
+    if (!kept) return undefined
+    try {
+      const session = JSON.parse(kept) as { through?: unknown; turns?: unknown }
+      if (!Array.isArray(session.turns) || !session.turns.length) return undefined
+      const turns = session.turns as LoopTurn[]
+      return session.through === through ? turns : plain(turns)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Keeps its conversation on a card as it grows, made to fit what's sent: one write at a time, the latest last, so a run
+   * stopped halfway is carried on from its last whole step.
+   */
+  private sessionKeeper(agentId: string, cardId: string, through: string) {
+    let writing: Promise<void> = Promise.resolve()
+    let next: LoopTurn[] | undefined
+    const write = async () => {
+      while (next) {
+        const turns = next
+        next = undefined
+        await this.kv.set(sessionKey(agentId, cardId), JSON.stringify({ through, turns: fitted(turns) }), keptFor)
+      }
+    }
+    return {
+      keep: (turns: LoopTurn[]) => {
+        next = structuredClone(turns)
+        writing = writing.then(write).catch((err: unknown) => log.warn({ agent: agentId, card: cardId, why: err instanceof Error ? err.message : String(err) }, 'An endpoint agent’s conversation couldn’t be kept'))
+      },
+      done: () => writing,
+    }
+  }
+
   /** One piece of work, start to finish. True when it was finished through the hub's tools. */
   private async job(agent: Agent, model: StepModel, tools: Tool[], job: Job, offered: string, call: (name: string, input?: Record<string, unknown>) => Promise<string>): Promise<boolean> {
     const how: Record<Job['kind'], string> = {
@@ -366,7 +426,27 @@ export class EndpointAgents {
     // A card's: what its model writes, shown on the card as it comes, each reply whole once the step is.
     const writing = job.kind === 'card' ? typingTo(this.hub, job.id) : undefined
     const on = writing ? (event: LoopEvent) => (event.type === 'typing' ? writing.piece(event) : writing.done()) : undefined
-    const outcome = await runLoop({ model, system: `${instructions}\n\n${endpointRules}`, ask: `${how[job.kind]}\n\n${offered}`, tools, limits: this.limits, ...(on ? { on } : {}) }).finally(() => writing?.done())
+    // A card's, watched as it works: stopped when a person takes it back, and told what people write on it.
+    const watch = job.kind === 'card' ? watchCard(this.hub, job.id, agent.id) : undefined
+    // A card's conversation, kept as it goes: when the card comes back to it (a person answers it, writes on it, or gives
+    // it to it again after stopping it), it carries on from there with what it read and did, as an agent on a machine
+    // does from its session.
+    const kept = job.kind === 'card' ? await this.keptSession(agent.id, job.id, model.label) : undefined
+    const keeper = job.kind === 'card' ? this.sessionKeeper(agent.id, job.id, model.label) : undefined
+    let outcome: LoopOutcome
+    try {
+      outcome = await runLoop({ model: fittingModel(model), system: `${instructions}\n\n${endpointRules}`, ask: `${kept ? carryOn : how[job.kind]}\n\n${offered}`, tools, limits: this.limits, ...(kept ? { start: kept } : {}), ...(keeper ? { keep: keeper.keep } : {}), ...(on ? { on } : {}), ...(watch ? { signal: watch.signal, hear: watch.hear } : {}) })
+    } catch (err) {
+      // Stopped by a person: where the card is now is theirs, and the agent leaves it there.
+      if (!watch?.signal.aborted) throw err
+      const why = watch.signal.reason instanceof Error ? watch.signal.reason.message : 'It was stopped.'
+      log.info({ agent: agent.id, job: job.id, why }, 'An endpoint agent was stopped')
+      return false
+    } finally {
+      watch?.close()
+      writing?.done()
+      await keeper?.done()
+    }
     const why = outcome.stopped === 'steps' || outcome.stopped === 'time' ? 'It ran out of room before it finished.' : outcome.stopped === 'refused' ? 'Its model declined.' : outcome.stopped === 'length' ? 'Its model was cut off.' : `It stopped without finishing${outcome.text ? `: ${clip(outcome.text, 300)}` : '.'}`
     log.info({ agent: agent.id, job: job.id, kind: job.kind, steps: outcome.steps, tokensIn: outcome.usage.in, tokensOut: outcome.usage.out, stopped: outcome.stopped }, 'An endpoint agent worked')
     const state = this.hub.state

@@ -372,7 +372,7 @@ export class ClaudeModel implements BrainModel {
    * One step with tools. What Claude said before goes back as it came (its own blocks, thinking included), and what a
    * tool returned goes as a tool result, marked when it failed.
    */
-  async step({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
+  async step({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
     const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn): Anthropic.Beta.BetaMessageParam => {
       if (turn.role === 'user') return { role: 'user', content: turn.text }
       if (turn.role === 'tool') return { role: 'user', content: turn.results.map((result) => ({ type: 'tool_result' as const, tool_use_id: result.id, content: result.text, ...(result.failed ? { is_error: true } : {}) })) }
@@ -400,7 +400,7 @@ export class ClaudeModel implements BrainModel {
     })
     // Its reply as it comes, to someone watching.
     const ask = () => {
-      const stream = this.client.beta.messages.stream(params(this.binds))
+      const stream = this.client.beta.messages.stream(params(this.binds), signal ? { signal } : undefined)
       if (onDelta) {
         stream.on('thinking', (piece) => onDelta({ kind: 'reasoning', text: piece }))
         stream.on('text', (piece) => onDelta({ kind: 'text', text: piece }))
@@ -536,7 +536,7 @@ async function post(url: string, apiKey: string | undefined, body: unknown, time
 }
 
 /** A request to a model's server, its answer as it comes: refused or failed, it says so in words, as post does. */
-async function reach(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via, patient = false): Promise<Response> {
+async function reach(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via, patient = false, stop?: AbortSignal): Promise<Response> {
   let response: Response
   try {
     // An agent's step can be long in coming: asked without fetch's own five-minute wait for an answer to begin.
@@ -544,9 +544,11 @@ async function reach(url: string, apiKey: string | undefined, body: unknown, tim
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      // Called off when its agent is stopped, too.
+      signal: stop ? AbortSignal.any([AbortSignal.timeout(timeoutMs), stop]) : AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
+    if (stop?.aborted) throw stop.reason
     // A machine that's away says so itself.
     if (err instanceof BrainUnavailable) throw err
     throw new BrainUnavailable(`The hub couldn’t reach ${lower(what)}.`)
@@ -653,13 +655,13 @@ export class OpenAICompatibleModel implements BrainModel {
   }
 
   /** One step in the Responses API, asked again a few times as a chat step is. */
-  private async responseStep({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
+  private async responseStep({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
     const what = `The model server at ${serverName(this.base, this.via)}`
     const streamed = !!onDelta && !this.via
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.responsesSent, stream: streamed && this.responsesSent.stream }
-        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true)
+        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true, signal)
         let answer: ResponsesAnswer
         try {
           answer = await readResponses(response, sent.stream ? onDelta : undefined)
@@ -680,7 +682,7 @@ export class OpenAICompatibleModel implements BrainModel {
     }
   }
 
-  private async chatStep({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
+  private async chatStep({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
     const what = `The model server at ${serverName(this.base, this.via)}`
     // Its reply as it comes when someone is watching, read straight from the server: a model on one of your machines
     // answers whole, through that machine's link.
@@ -689,7 +691,7 @@ export class OpenAICompatibleModel implements BrainModel {
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.sent, stream: streamed && this.sent.stream }
-        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true)
+        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true, signal)
         try {
           answer = await readChat(response, sent.stream ? onDelta : undefined)
         } catch {

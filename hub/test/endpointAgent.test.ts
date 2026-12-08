@@ -105,6 +105,67 @@ describe('an agent that is a model, run by the hub', () => {
     }
   })
 
+  it('stops when a person stops its card, even in the middle of a step whose model doesn’t heed it, and leaves the card where they put it', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Write a welcome note', brief: 'A short note.', stage: 'ready', meantFor: set.agent.id })
+      let asked = 0
+      let thinking = false
+      let finish: (step: Step) => void = () => {}
+      // A model whose request can't be called off: its step ends when it ends, whatever the agent's signal says.
+      set.model.step = async () => {
+        asked++
+        if (asked === 1) return wants(call('c1', 'claim_task', { id: card.id }))
+        thinking = true
+        return new Promise<Step>((done) => { finish = done })
+      }
+      await until(() => thinking && set.cardNow(card.id).stage === 'working')
+      await set.actions.stopCard('ana', card.id)
+      assert.equal(set.cardNow(card.id).stage, 'proposed')
+      // What the step comes back with, after the card was stopped, isn't acted on.
+      finish(wants(call('c2', 'complete_task', { id: card.id, summary: 'Wrote it.' })))
+      await new Promise((go) => setTimeout(go, 300))
+      assert.equal(set.cardNow(card.id).stage, 'proposed')
+      assert.equal(set.cardNow(card.id).activity.some((a) => a.kind === 'completed' || a.kind === 'released'), false, 'neither finished nor given back by the agent')
+      assert.equal(asked, 2, 'its model isn’t asked again')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('reads what a person writes on its card while it works, at its next step', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Write a welcome note', brief: 'A short note.', stage: 'ready', meantFor: set.agent.id })
+      const seen: LoopTurn[][] = []
+      let reading = false
+      let go: () => void = () => {}
+      const gate = new Promise<void>((done) => { go = done })
+      set.model.step = async (input) => {
+        seen.push(structuredClone(input.turns))
+        const n = seen.length
+        if (n === 1) return wants(call('c1', 'claim_task', { id: card.id }))
+        if (n === 2) {
+          reading = true
+          await gate
+          return wants(call('c2', 'create_note', { binder: 'b1', text: '# Welcome\n' }))
+        }
+        if (n === 3) return wants(call('c3', 'complete_task', { id: card.id, summary: 'Wrote it, in the brand green.' }))
+        return says('Done.')
+      }
+      await until(() => reading)
+      await set.actions.comment('ana', card.id, 'Use the brand green for the heading.')
+      go()
+      await until(() => set.cardNow(card.id).stage === 'live')
+      const told = seen[2].at(-1) as Extract<LoopTurn, { role: 'user' }>
+      assert.equal(told.role, 'user')
+      assert.equal(told.text, 'People wrote on your Binders card while you were working:\nana: Use the brand green for the heading.\nTake it into account and carry on.')
+      assert.equal(seen.slice(3).some((turns) => turns.filter((t) => t.role === 'user' && t.text.startsWith('People wrote')).length > 1), false, 'told once')
+    } finally {
+      await set.close()
+    }
+  })
+
   it('distills a note when a folder’s rule names it: reads the note, proposes its work items, and finishes', async () => {
     const set = await setUp()
     try {
@@ -214,6 +275,98 @@ describe('an agent that is a model, run by the hub', () => {
       await until(() => !!set.cardNow(card.id).needsYou)
       assert.equal(set.cardNow(card.id).needsYou, 'Which name: Aurora or Borealis?')
       assert.equal(set.cardNow(card.id).agentId, set.agent.id, 'it still holds the card')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('carries on from where it was when a person answers its question, with what it read and did so far', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Name the release', stage: 'ready', meantFor: set.agent.id })
+      const seen: LoopTurn[][] = []
+      set.model.step = async (input) => {
+        seen.push(structuredClone(input.turns))
+        return [
+          wants(call('c1', 'claim_task', { id: card.id })),
+          wants(call('c2', 'get_note', { id: 'n1' })),
+          wants(call('c3', 'ask', { id: card.id, question: 'Which name: Aurora or Borealis?' })),
+          says('Asked.'),
+          wants(call('c4', 'complete_task', { id: card.id, summary: 'Named it Aurora.' })),
+          says('Done.'),
+        ][seen.length - 1] ?? says('Done.')
+      }
+      await until(() => !!set.cardNow(card.id).needsYou)
+      await set.actions.comment('ana', card.id, 'Aurora.')
+      await until(() => set.cardNow(card.id).stage === 'live')
+      // The step after the answer: the conversation it had, then the card again and what to do with it.
+      const after = seen[4]
+      const said = (turn: LoopTurn | undefined) => (turn?.role === 'user' ? turn.text : '')
+      assert.match(said(after[0]), /^This card is meant for you/, 'its first ask, as it was')
+      assert.deepEqual(after.filter((t) => t.role === 'assistant').flatMap((t) => (t.role === 'assistant' ? t.calls.map((c) => c.name) : [])), ['claim_task', 'get_note', 'ask'], 'what it did before it asked')
+      assert.ok(after.some((t) => t.role === 'tool' && t.results.some((r) => r.name === 'get_note' && /First note/.test(r.text))), 'what it read')
+      assert.match(said(after.at(-1)), /^This card is back with you/)
+      assert.match(said(after.at(-1)), /Aurora\./, 'the card as it is now, with the answer')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('carries on after a person stops it and gives it the card again', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Write a welcome note', brief: 'A short note.', stage: 'ready', meantFor: set.agent.id })
+      const seen: LoopTurn[][] = []
+      let thinking = false
+      set.model.step = async (input) => {
+        seen.push(structuredClone(input.turns))
+        if (seen.length === 1) return wants(call('c1', 'claim_task', { id: card.id }))
+        if (seen.length === 2) return wants(call('c2', 'get_note', { id: 'n1' }))
+        if (seen.length === 3) {
+          thinking = true
+          // Stopped here: this step's answer is never acted on.
+          await new Promise((go) => setTimeout(go, 200))
+          return wants(call('c3', 'complete_task', { id: card.id, summary: 'Wrote it.' }))
+        }
+        if (input.turns.at(-1)?.role === 'user' && seen.length === 4) return wants(call('c4', 'claim_task', { id: card.id }))
+        if (seen.length === 5) return wants(call('c5', 'complete_task', { id: card.id, summary: 'Wrote it.' }))
+        return says('Done.')
+      }
+      await until(() => thinking)
+      await set.actions.stopCard('ana', card.id)
+      await new Promise((go) => setTimeout(go, 300))
+      await set.hub.record({ kind: 'user', login: 'ana' }, { type: 'card.update', id: card.id, fields: { stage: 'ready', meantFor: set.agent.id }, activity: { at: new Date().toISOString(), by: 'ana', kind: 'moved', text: 'Gave it to Foundry: Ready' } })
+      await until(() => set.cardNow(card.id).stage === 'live')
+      const back = seen[3]
+      assert.ok(back.length > 1, 'not a fresh start')
+      assert.deepEqual(back.flatMap((t) => (t.role === 'assistant' ? t.calls.map((c) => c.name) : [])), ['claim_task', 'get_note'], 'its last whole step is where it carries on from')
+      assert.match((back.at(-1) as Extract<LoopTurn, { role: 'user' }>).text, /^This card is back with you/)
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('sends a long conversation cut to fit, and cuts it in one go so its start stays the same from step to step', async () => {
+    const set = await setUp(foundry, { steps: 40 })
+    try {
+      await set.hub.record({ kind: 'user', login: 'ana' }, { type: 'note.put', note: note('big', 'Big note', { text: `# Big note\n\n${'All work and no play. '.repeat(4000)}` }) })
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Read the big note', stage: 'ready', meantFor: set.agent.id })
+      const sizes: number[] = []
+      const starts: string[] = []
+      set.model.step = async (input) => {
+        sizes.push(JSON.stringify(input.turns).length)
+        // Its start, once there's more than its first few steps.
+        if (input.turns.length >= 8) starts.push(JSON.stringify(input.turns.slice(0, 6)))
+        const n = sizes.length
+        if (n === 1) return wants(call('c1', 'claim_task', { id: card.id }))
+        if (n <= 26) return wants(call(`r${n}`, 'get_note', { id: 'big' }))
+        if (n === 27) return wants(call('c2', 'complete_task', { id: card.id, summary: 'Read it.' }))
+        return says('Done.')
+      }
+      await until(() => set.cardNow(card.id).stage === 'live')
+      assert.ok(Math.max(...sizes) < 480_000, `at most ${Math.max(...sizes)} characters sent`)
+      const changed = starts.slice(1).filter((start, i) => start !== starts[i]).length
+      assert.ok(changed <= 1, `its start changed at ${changed} of ${starts.length} steps`)
     } finally {
       await set.close()
     }

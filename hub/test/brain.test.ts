@@ -451,6 +451,32 @@ describe('a model taking one step with tools', () => {
     }
   })
 
+  it('an OpenAI-style server: calls off a step when its agent is stopped, and says why', async () => {
+    let asked = false
+    let hungUp = false
+    // A server that takes its time: it never answers, and notices when the hub hangs up.
+    const server = createServer((request) => {
+      asked = true
+      request.on('close', () => { hungUp = true })
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    try {
+      const stop = new AbortController()
+      const why = new Error('Its card was taken back.')
+      const model = new OpenAICompatibleModel({ baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, model: 'm' })
+      const step = model.step({ system: '', turns: [{ role: 'user', text: 'x' }], tools: [], signal: stop.signal })
+      while (!asked) await new Promise((go) => setTimeout(go, 5))
+      const started = Date.now()
+      stop.abort(why)
+      await assert.rejects(() => step, (err) => err === why)
+      assert.ok(Date.now() - started < 1000, 'at once')
+      while (!hungUp) await new Promise((go) => setTimeout(go, 5))
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((done) => server.close(() => done()))
+    }
+  })
+
   it('an OpenAI-style server: asks a busy one again, and gives up on one that stays busy or refuses the request', async () => {
     const { stepRetries } = await import('../src/brain/models.ts')
     const waits = stepRetries.splice(0, stepRetries.length, 1, 1, 1)
