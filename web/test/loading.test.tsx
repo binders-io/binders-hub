@@ -40,7 +40,7 @@ describe('before the hub has answered', () => {
     expect(screen.queryByText('Loading…')).toBeNull()
   })
 
-  it('the board says it’s loading in each column, then that they’re empty', async () => {
+  it('the board says it’s loading in each column, then what each is for, as a new board does', async () => {
     const answered = slowHub(hubState({ agents: [], cards: [] }))
     render(<StoreProvider><UIContext.Provider value={ui}><Flow /></UIContext.Provider></StoreProvider>)
     await settle(50)
@@ -48,7 +48,8 @@ describe('before the hub has answered', () => {
     expect(within(screen.getByRole('region', { name: 'Ready' })).getByText('Loading…')).toBeTruthy()
     expect(screen.getAllByText('Loading…').length).toBeGreaterThanOrEqual(6)
     await answered()
-    expect((await screen.findAllByText('Nothing here')).length).toBe(6)
+    expect(await within(screen.getByRole('region', { name: 'Ready' })).findByText('An agent can take these.')).toBeTruthy()
+    expect(screen.queryByText('Nothing here')).toBeNull()
     expect(screen.queryByText('Loading…')).toBeNull()
   })
 

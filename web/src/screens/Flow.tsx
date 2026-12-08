@@ -315,7 +315,7 @@ export function Flow() {
           <div className="columns" ref={board}>
             <QuietCommit view={`${view}|${boardDistilled}|${boardOlder}`} pending={pending} />
             {columns.map(({ stage, cards: here, older }) => (
-              <Column key={stage.id} view={`${view}|${boardDistilled}`} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} older={older} olderShown={boardOlder} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
+              <Column key={stage.id} view={`${view}|${boardDistilled}`} stage={stage} cards={here} proposals={stage.id === 'proposed' ? proposalItems : noItems} hidden={stage.id === 'proposed' ? proposals.length - shownProposals.length : 0} explain={loaded && !filtering} older={older} olderShown={boardOlder} toggleOlder={toggleOlder} agents={agents} loaded={loaded} drop={dropOn === stage.id} dragging={dragging} setDropOn={setDropOn} />
             ))}
           </div>
         </LayoutGroup>
@@ -433,6 +433,8 @@ interface ColumnProps {
   view: string
   /** How many proposals are set aside, for saying why an empty column is empty. */
   hidden: number
+  /** The board has nothing at all yet: each column says what comes into it, in place of Nothing here. */
+  explain: boolean
   /** Done only: how many finished before the last month. */
   older: number
   olderShown: boolean
@@ -449,9 +451,10 @@ interface ColumnProps {
  * One stage: drawn again when its cards change or a drag comes over it, not for what happens in the others. Its lists
  * are filtered afresh on every change to the board, so they're compared card by card.
  */
-const Column = memo(function Column({ stage, cards, proposals, view, hidden, older, olderShown, toggleOlder, agents, loaded, drop, dragging, setDropOn }: ColumnProps) {
+const Column = memo(function Column({ stage, cards, proposals, view, hidden, explain, older, olderShown, toggleOlder, agents, loaded, drop, dragging, setDropOn }: ColumnProps) {
   const store = useActions()
   const may = useMayChangeBinder()
+  const { newSpec } = useUI()
   const count = cards.length + proposals.length
   // The newest cards first, a page at a time: a column of hundreds is drawn as it's scrolled, so a busy binder's board
   // opens and moves as quickly as a new one's.
@@ -508,7 +511,15 @@ const Column = memo(function Column({ stage, cards, proposals, view, hidden, old
               <span className="card-skeleton" aria-hidden="true"><Skeleton width="30%" height={10} /><Skeleton width="80%" height={12} /></span>
             </div>
           )
-          : <div className="column-empty">{hidden ? `${hidden} proposed hidden` : 'Nothing here'}</div>)}
+          : explain
+            ? (
+              // A new board: what each stage is for, and the way in where work starts.
+              <div className="column-empty column-explain">
+                <span>{stage.hint}.</span>
+                {stage.id === 'proposed' && may && newSpec && <button type="button" className="button small" onClick={() => newSpec()}><Plus size={14} aria-hidden="true" />Write a spec</button>}
+              </div>
+            )
+            : <div className="column-empty">{hidden ? `${hidden} proposed hidden` : 'Nothing here'}</div>)}
         {cards.length > shown && <MoreCards left={cards.length - shown} onMore={more} />}
         {older > 0 && (
           <div className="column-more">

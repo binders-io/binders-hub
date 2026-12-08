@@ -150,7 +150,7 @@ export function NoteChat({ note, agents: given, initial, onFocusChange }: { note
 
   if (!agents.length && !model) {
     if (reads) return model === undefined ? null : <p className="distill-with">The hub has no model of its own to answer with yet. An admin can give it one in <SettingsLink section="brain" />.</p>
-    return model === undefined ? null : <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a> to talk with it about this note, or an admin can give the hub a model of its own in <SettingsLink section="brain" />.</p>
+    return model === undefined ? null : <p className="distill-with"><a href={href({ screen: 'agents', id: 'add' })}>Add an agent</a> to talk with it about this note, or an admin can give the hub a model of its own in <SettingsLink section="brain" />.</p>
   }
 
   const name = withHub ? 'The hub' : agent?.name

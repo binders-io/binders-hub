@@ -99,8 +99,8 @@ describe('who to talk with', () => {
 
   it('with no agents and no model, says to set one up, and where', async () => {
     await open({ agents: [], model: false })
-    const line = await screen.findByText(/Set up an agent in/)
-    expect(within(line).getByRole('link', { name: 'Agents' })).toBeTruthy()
+    const line = await screen.findByText(/to talk with it about this note/)
+    expect(within(line).getByRole('link', { name: 'Add an agent' }).getAttribute('href')).toBe('#/agents/add')
     expect(within(line).getByRole('link', { name: /Settings → Inference providers/ })).toBeTruthy()
     expect(screen.queryByRole('textbox')).toBeNull()
   })

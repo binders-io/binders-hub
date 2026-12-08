@@ -5,6 +5,7 @@ import type { Entry } from '../../../shared/state.ts'
 import type { Agent, AgentEndpoint } from '../../../shared/work.ts'
 import type { Actions } from '../actions.ts'
 import { ClaudeModel, OpenAICompatibleModel, type BrainModel } from '../brain/models.ts'
+import { guessModel } from '../inference/catalogue.ts'
 import type { BrainSettingsStore } from '../brain/settings.ts'
 import type { Hub } from '../hub.ts'
 import type { JiraConnection } from '../jira.ts'
@@ -204,7 +205,7 @@ export class EndpointAgents {
       const via = this.brain.machineVia(endpoint.machine, endpoint.baseUrl!)
       return typeof via === 'string' ? via : new OpenAICompatibleModel({ baseURL: endpoint.baseUrl!, model: endpoint.model!, apiKey: key, via })
     }
-    return new OpenAICompatibleModel({ baseURL: endpoint.baseUrl!, model: endpoint.model!, apiKey: key })
+    return new OpenAICompatibleModel({ baseURL: endpoint.baseUrl!, model: endpoint.model!, apiKey: key, api: responsesOnly(endpoint) ? 'responses' : 'chat' })
   }
 
   /** Whether an endpoint can do an agent's work: it's reached, and its model calls a tool when asked to. */
@@ -390,5 +391,20 @@ export class EndpointAgents {
     const calls = outcome.calls.filter((c) => !c.result.failed).map((c) => c.call.name)
     return calls.includes(job.kind === 'debrief' ? 'send_debrief' : 'send_challenge')
   }
+}
+
+/**
+ * Whether an agent's own endpoint is asked in OpenAI's Responses API: OpenAI's newer models (GPT-5 and its Codex
+ * models, the o-series) at OpenAI or in Azure, as the hub's catalogue takes them. Another server is asked in the chat
+ * API, which they all speak.
+ */
+export function responsesOnly(endpoint: AgentEndpoint) {
+  let host = ''
+  try {
+    host = new URL(endpoint.baseUrl ?? '').hostname
+  } catch {
+    return false
+  }
+  return (host === 'api.openai.com' || host.endsWith('.openai.azure.com')) && guessModel('openai', endpoint.model ?? '').api === 'openai-responses'
 }
 

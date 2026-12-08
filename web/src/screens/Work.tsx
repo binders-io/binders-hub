@@ -10,6 +10,7 @@ import { DebriefButton, DebriefView } from '../components/Debrief'
 import { ChallengeButton, ChallengeView } from '../components/Challenge'
 import { AgentPicker } from '../components/AgentPicker'
 import { sessionLines } from '../data/session'
+import { useTyping } from '../data/typing'
 import { attempt, toast } from '../components/Toast'
 import { ConfirmButton } from '../components/ConfirmButton'
 import { copyCardLink, moveAsk, movesOf, stopHolding } from '../components/CardMenu'
@@ -462,6 +463,7 @@ export function Work({ id }: { id: string }) {
                     </li>
                   )
                 })}
+                {working && <WritingNow card={card.id} latest={stream.length} />}
                 {working && (
                   <li className="stream-now" aria-live="polite">
                     <span className="stream-now-dot" aria-hidden="true" />
@@ -689,5 +691,25 @@ function JumpBar({ items }: { items: { id: string; label: string; count?: string
         </button>
       ))}
     </nav>
+  )
+}
+
+/**
+ * What the card's agent is writing now, as its words come: its reply, or its reasoning before it. Once the reply is
+ * whole it stays until the session's next line arrives (the same words, as what it said), so nothing blinks out
+ * between. Not read out as it comes: the whole reply is, as what it said.
+ */
+function WritingNow({ card, latest }: { card: string; latest: number }) {
+  const now = useTyping(card)
+  // How long the session was when this reply was done: one line more, and the reply is there in its place.
+  const [wholeAt, setWholeAt] = useState<{ at: number; length: number }>()
+  if (now?.whole && wholeAt?.at !== now.at) setWholeAt({ at: now.at, length: latest })
+  if (!now?.text || (now.whole && wholeAt?.at === now.at && latest > wholeAt.length)) return null
+  const shown = now.text.length > 320 ? `…${now.text.slice(-320).replace(/^\S*\s/, '')}` : now.text
+  return (
+    <li className={`stream-writing${now.kind === 'reasoning' ? ' thinking' : ''}`} aria-hidden="true">
+      {now.kind === 'reasoning' && <span className="stream-writing-label">Thinking</span>}
+      <span className="stream-writing-text">{shown}{!now.whole && <i className="stream-writing-caret" />}</span>
+    </li>
   )
 }

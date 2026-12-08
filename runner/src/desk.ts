@@ -120,7 +120,7 @@ export async function writeShim(folder: string, node: string, runner: string) {
   return file
 }
 
-function ask(path: string, secret: string, verb: string, args: Record<string, unknown>) {
+export function ask(path: string, secret: string, verb: string, args: Record<string, unknown>) {
   return new Promise<DeskAnswer>((resolve, reject) => {
     const socket = connect(path)
     let text = ''

@@ -36,3 +36,12 @@
 .session-stream li.stream-now { display: flex; align-items: center; gap: 10px; padding: 2px 0 2px 6px; font-size: var(--font-13); color: var(--accent); }
 .stream-now-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-wash); animation: pulse 1.6s ease-in-out infinite; }
 .session-section .reply { margin-top: var(--space-4); }
+
+/* What the agent is writing now, as it comes (WritingNow in Work.tsx): its words, or its reasoning dimmed. */
+.session-stream li.stream-writing { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 6px; font-size: var(--font-13); line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-stream li.stream-writing.thinking .stream-writing-text { color: var(--muted); font-style: italic; }
+.stream-writing-label { font-size: var(--font-12); font-weight: 600; letter-spacing: .02em; color: var(--muted); text-transform: uppercase; }
+.stream-writing-text { display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.stream-writing-caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent); animation: writing-caret 1s steps(1) infinite; }
+@keyframes writing-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .stream-writing-caret { animation: none; } }

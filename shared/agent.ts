@@ -51,13 +51,16 @@ export interface Step {
 
 export interface StepModel {
   readonly label: string
-  step(input: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; signal?: AbortSignal }): Promise<Step>
+  /** `onDelta` is given the reply as it's written, by a model that streams it. */
+  step(input: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; signal?: AbortSignal; onDelta?: (delta: { kind: 'text' | 'reasoning'; text: string }) => void }): Promise<Step>
 }
 
 /** A tool the loop can run. What it returns goes to the model as text; what it throws goes as why it failed. */
 export interface Tool {
   spec: ToolSpec
   run(input: unknown, signal?: AbortSignal): Promise<string>
+  /** It only looks: calls to such tools that come together in one step run at the same time. */
+  readOnly?: boolean
 }
 
 export interface LoopLimits {
@@ -76,6 +79,8 @@ export const loopLimits: LoopLimits = { steps: 8, ms: 120_000, resultChars: 8000
 /** One thing the loop did, for whoever is watching. */
 export type LoopEvent =
   | { type: 'said'; text: string }
+  /** A piece of the reply as it's being written, before the step is whole: its words, or its reasoning. */
+  | { type: 'typing'; kind: 'text' | 'reasoning'; text: string }
   | { type: 'call'; call: ToolCall }
   | { type: 'result'; result: ToolResult }
 
@@ -90,6 +95,12 @@ export interface LoopOutcome {
   usage: Usage
   model?: string
 }
+
+/**
+ * How many replies in a row may be cut off at the model's length limit before the loop stops: a thinking model can run
+ * past it while it works something out, and goes on from where it was when told so, as Claude Code lets it.
+ */
+export const cutsInARow = 3
 
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}\n(The rest was left out: ${text.length - most} more characters.)` : text)
 
@@ -111,20 +122,35 @@ export async function runLoop(options: {
    * holds), or nothing to let it end. Asked again each time, so it says how often it reminds.
    */
   keepGoing?: (text: string) => Promise<string | undefined>
+  /**
+   * Asked between steps: what people wrote to it since it last looked, as words to give the model at its next step, or
+   * nothing. It hears them while it works, with no need to stop and start again.
+   */
+  hear?: () => Promise<string | undefined>
+  /** The conversation of an earlier run to carry on from: the ask is added to its end. */
+  start?: LoopTurn[]
+  /** Given the conversation each time it grows, to keep it for a run that carries on from it. */
+  keep?: (turns: LoopTurn[]) => void
 }): Promise<LoopOutcome> {
   const limits = { ...loopLimits, ...options.limits }
   const now = options.now ?? (() => Date.now())
   const started = now()
   const byName = new Map(options.tools.map((tool) => [tool.spec.name, tool]))
   const specs = options.tools.map((tool) => tool.spec)
-  const turns: LoopTurn[] = [{ role: 'user', text: options.ask }]
+  const turns: LoopTurn[] = [...(options.start ?? []), { role: 'user', text: options.ask }]
+  const heard = async () => {
+    const said = await options.hear?.().catch(() => undefined)
+    if (said?.trim()) turns.push({ role: 'user', text: said })
+    return !!said?.trim()
+  }
   const calls: LoopOutcome['calls'] = []
   const usage: Usage = { in: 0, out: 0 }
   let model: string | undefined
   let steps = 0
+  let cuts = 0
 
   const ask = async (tools: ToolSpec[]) => {
-    const step = await options.model.step({ system: options.system, turns, tools, signal: options.signal })
+    const step = await options.model.step({ system: options.system, turns, tools, signal: options.signal, ...(options.on ? { onDelta: (delta) => options.on?.({ type: 'typing', ...delta }) } : {}) })
     steps++
     usage.in += step.usage?.in ?? 0
     usage.out += step.usage?.out ?? 0
@@ -137,34 +163,61 @@ export async function runLoop(options: {
   for (;;) {
     const step = await ask(specs)
     if (step.stop === 'refused') return outcome(step.text, 'refused')
-    if (!step.calls.length || step.stop === 'end') {
-      const more = step.stop !== 'length' && !step.calls.length ? await options.keepGoing?.(step.text).catch(() => undefined) : undefined
-      if (!more) return outcome(step.text, step.stop === 'length' ? 'length' : 'done')
+    // Cut off before it called anything: told so, and it carries on from there, a few times in a row at most.
+    if (step.stop === 'length' && !step.calls.length && cuts < cutsInARow && steps < limits.steps && now() - started < limits.ms) {
+      cuts++
       turns.push({ role: 'assistant', text: step.text, calls: [], ...(step.raw !== undefined ? { raw: step.raw } : {}) })
+      turns.push({ role: 'user', text: 'Your reply was cut off at the length limit. Carry on from where it stopped, more briefly; if you were about to call a tool, call it now.' })
+      continue
+    }
+    cuts = 0
+    if (!step.calls.length || step.stop === 'end') {
+      turns.push({ role: 'assistant', text: step.text, calls: [], ...(step.raw !== undefined ? { raw: step.raw } : {}) })
+      // Someone wrote while it was finishing: it reads that before it's done.
+      if (step.stop !== 'length' && !step.calls.length && await heard()) {
+        options.keep?.(turns)
+        continue
+      }
+      const more = step.stop !== 'length' && !step.calls.length ? await options.keepGoing?.(step.text).catch(() => undefined) : undefined
+      if (!more) {
+        options.keep?.(turns)
+        return outcome(step.text, step.stop === 'length' ? 'length' : 'done')
+      }
       turns.push({ role: 'user', text: more })
       continue
     }
     turns.push({ role: 'assistant', text: step.text, calls: step.calls, ...(step.raw !== undefined ? { raw: step.raw } : {}) })
 
-    const results: ToolResult[] = []
-    for (const [n, call] of step.calls.entries()) {
-      options.on?.({ type: 'call', call })
-      let result: ToolResult
+    const one = async (call: ToolCall, n: number): Promise<ToolResult> => {
       const tool = byName.get(call.name)
-      if (n >= limits.callsPerStep) result = { id: call.id, name: call.name, text: `Not run: at most ${limits.callsPerStep} tools are run at once. Ask again if it's still needed.`, failed: true }
-      else if (!tool) result = { id: call.id, name: call.name, text: `There is no tool called ${call.name}. The tools are: ${specs.map((spec) => spec.name).join(', ')}.`, failed: true }
-      else {
-        try {
-          result = { id: call.id, name: call.name, text: cut(await tool.run(call.input, options.signal), limits.resultChars) || '(Nothing.)' }
-        } catch (err) {
-          result = { id: call.id, name: call.name, text: err instanceof Error ? err.message : String(err), failed: true }
-        }
+      if (n >= limits.callsPerStep) return { id: call.id, name: call.name, text: `Not run: at most ${limits.callsPerStep} tools are run at once. Ask again if it's still needed.`, failed: true }
+      if (!tool) return { id: call.id, name: call.name, text: `There is no tool called ${call.name}. The tools are: ${specs.map((spec) => spec.name).join(', ')}.`, failed: true }
+      try {
+        return { id: call.id, name: call.name, text: cut(await tool.run(call.input, options.signal), limits.resultChars) || '(Nothing.)' }
+      } catch (err) {
+        return { id: call.id, name: call.name, text: err instanceof Error ? err.message : String(err), failed: true }
       }
-      results.push(result)
-      calls.push({ call, result })
-      options.on?.({ type: 'result', result })
+    }
+    // Calls that only look and come one after another run together; one that changes something runs on its own, in
+    // its place, so what it changes is there for the calls after it. Results go back in the order they were asked.
+    const results: ToolResult[] = []
+    const looks = (n: number) => n < limits.callsPerStep && !!byName.get(step.calls[n].name)?.readOnly
+    for (let n = 0; n < step.calls.length;) {
+      let end = n + 1
+      if (looks(n)) while (end < step.calls.length && looks(end)) end++
+      const batch = step.calls.slice(n, end)
+      batch.forEach((call) => options.on?.({ type: 'call', call }))
+      const done = await Promise.all(batch.map((call, i) => one(call, n + i)))
+      done.forEach((result, i) => {
+        results.push(result)
+        calls.push({ call: batch[i], result })
+        options.on?.({ type: 'result', result })
+      })
+      n = end
     }
     turns.push({ role: 'tool', results })
+    await heard()
+    options.keep?.(turns)
 
     const out = steps >= limits.steps ? 'steps' : now() - started >= limits.ms ? 'time' : undefined
     if (out) {

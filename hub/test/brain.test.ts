@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { MemoryKV } from '../src/kv.ts'
 import { BrainIndex, passages, words } from '../src/brain/index.ts'
 import { firstWords } from '../src/brain/captures.ts'
-import { ClaudeModel, OpenAICompatibleEmbedder, OpenAICompatibleModel, OpenAICompatibleSpeaker, OpenAICompatibleTranscriber, BrainUnavailable } from '../src/brain/models.ts'
+import { ClaudeModel, OpenAICompatibleEmbedder, OpenAICompatibleModel, OpenAICompatibleSpeaker, OpenAICompatibleTranscriber, BrainUnavailable, together } from '../src/brain/models.ts'
 import { speakersByOverlap, withTranscript } from '../src/brain/captures.ts'
 
 /** A stand-in embeddings model: a vector per word it knows, so texts sharing a meaning-word come out near. */
@@ -324,6 +324,20 @@ describe('the models the hub calls', () => {
 describe('a model taking one step with tools', () => {
   const tools = [{ name: 'read_note', description: 'Reads a note.', input: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } }]
 
+  it('Claude: gives its reply as it comes to someone watching, and the same step once it’s whole', async () => {
+    const server = await standIn(() => ({ body: message([{ type: 'text', text: 'It says pnpm.' }]) }))
+    try {
+      const model = new ClaudeModel({ model: 'claude-opus-5-5', client: new Anthropic({ apiKey: 'test-key', baseURL: server.url, maxRetries: 0 }) })
+      const pieces: { kind: string; text: string }[] = []
+      const step = await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }], tools, onDelta: (piece) => pieces.push(piece) })
+      assert.equal(server.seen[0].body.stream, true)
+      assert.deepEqual(pieces, [{ kind: 'text', text: 'It says pnpm.' }])
+      assert.deepEqual({ text: step.text, calls: step.calls, stop: step.stop }, { text: 'It says pnpm.', calls: [], stop: 'end' })
+    } finally {
+      await server.close()
+    }
+  })
+
   it('Claude: sends its tools and the conversation as Anthropic takes them, and reads the calls it comes back with', async () => {
     const own = [{ type: 'thinking', thinking: '…', signature: 'sig' }, { type: 'text', text: 'Let me look.' }, { type: 'tool_use', id: 'toolu_1', name: 'read_note', input: { id: 'n1' } }]
     let n = 0
@@ -334,16 +348,30 @@ describe('a model taking one step with tools', () => {
       const first = await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }], tools })
       assert.deepEqual({ text: first.text, calls: first.calls, stop: first.stop, usage: first.usage }, { text: 'Let me look.', calls: [{ id: 'toolu_1', name: 'read_note', input: { id: 'n1' } }], stop: 'tools', usage: { in: 10, out: 10 } })
       assert.deepEqual(server.seen[0].body.tools, [{ name: 'read_note', description: 'Reads a note.', input_schema: tools[0].input }])
-      assert.equal(server.seen[0].body.system, 'Answer from the notes.')
+      assert.deepEqual(server.seen[0].body.system, [{ type: 'text', text: 'Answer from the notes.', cache_control: { type: 'ephemeral' } }], 'the instructions are cached')
+      assert.deepEqual((server.seen[0].body.messages as unknown[]).at(-1), { role: 'user', content: [{ type: 'text', text: 'Which package manager?', cache_control: { type: 'ephemeral' } }] }, 'and so is the conversation, up to its end')
 
       const second = await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }, { role: 'assistant', text: first.text, calls: first.calls, raw: first.raw }, { role: 'tool', results: [{ id: 'toolu_1', name: 'read_note', text: 'We use pnpm.' }, { id: 'toolu_2', name: 'read_note', text: 'No such note.', failed: true }] }], tools })
       assert.deepEqual({ text: second.text, calls: second.calls, stop: second.stop }, { text: 'It says pnpm.', calls: [], stop: 'end' })
       const sent = server.seen[1].body.messages as { role: string; content: unknown }[]
       assert.deepEqual(sent[1], { role: 'assistant', content: own }, 'what it said before goes back as it came, thinking and all')
-      assert.deepEqual(sent[2], { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'We use pnpm.' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'No such note.', is_error: true }] })
+      assert.deepEqual(sent[2], { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'We use pnpm.' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'No such note.', is_error: true, cache_control: { type: 'ephemeral' } }] }, 'the last block, and only it, marked for the cache')
     } finally {
       await server.close()
     }
+  })
+
+  it('Claude: what tools returned and what a person wrote after go as one message, as its API wants', () => {
+    assert.deepEqual(together([
+      { role: 'user', content: 'Go' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'read_note', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Notes.' }] },
+      { role: 'user', content: 'People wrote: use pnpm.' },
+    ]), [
+      { role: 'user', content: 'Go' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'read_note', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Notes.' }, { type: 'text', text: 'People wrote: use pnpm.' }] },
+    ])
   })
 
   it('Claude: says when it declined or was cut off, and sends no tools when there are none', async () => {
@@ -368,7 +396,7 @@ describe('a model taking one step with tools', () => {
     try {
       const model = new OpenAICompatibleModel({ baseURL: `${server.url}/v1`, model: 'gpt-foundry', apiKey: 'k' })
       const first = await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }], tools })
-      assert.deepEqual(first, { text: '', calls: [{ id: 'call_1', name: 'read_note', input: { id: 'n1' } }, { id: 'call-1', name: 'read_note', input: { unreadable: '{not json' } }], stop: 'tools', usage: { in: 50, out: 7 } })
+      assert.deepEqual(first, { text: '', calls: [{ id: 'call_1', name: 'read_note', input: { id: 'n1' } }, { id: 'call-1', name: 'read_note', input: { unreadable: '{not json' } }], stop: 'tools', usage: { in: 50, out: 7 }, raw: { reasoning: 'hmm' } }, 'its thinking kept apart, to go back with it')
       assert.deepEqual(server.seen[0].body.tools, [{ type: 'function', function: { name: 'read_note', description: 'Reads a note.', parameters: tools[0].input } }])
       assert.equal(server.seen[0].headers.authorization, 'Bearer k')
 
@@ -403,6 +431,19 @@ describe('a model taking one step with tools', () => {
     } finally {
       stepRetries.splice(0, stepRetries.length, ...waits)
       await Promise.all([server.close(), always.close(), bad.close()])
+    }
+  })
+
+  it('an OpenAI-style server: a step asks for a long reply, and a server that refuses the field gets the next one, then none', async () => {
+    let n = 0
+    const server = await standIn(() => (n++ < 2 ? { status: 400, body: { error: { message: 'max_tokens is too large: 32000' } } } : { body: { choices: [{ message: { content: 'There.' }, finish_reason: 'stop' }] } }))
+    try {
+      const model = new OpenAICompatibleModel({ baseURL: `${server.url}/v1`, model: 'm' })
+      assert.equal((await model.step({ system: '', turns: [{ role: 'user', text: 'x' }], tools: [] })).text, 'There.')
+      await model.step({ system: '', turns: [{ role: 'user', text: 'x' }], tools: [] })
+      assert.deepEqual(server.seen.map((s) => [s.body.max_tokens, s.body.max_completion_tokens]), [[32000, undefined], [undefined, 32000], [undefined, undefined], [undefined, undefined]])
+    } finally {
+      await server.close()
     }
   })
 

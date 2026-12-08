@@ -365,7 +365,7 @@ function NoteScreen({ noteId, listFirst, onDeleted }: { noteId: string; listFirs
             <p className="faint">It reads the whole spec and proposes its work, leaving out what’s already on the board.</p>
           </div>
         ) : (
-          <p className="distill-with">Set up an agent in <a href={href({ screen: 'agents' })}>Agents</a>, and it can distill this spec into work items.</p>
+          <p className="distill-with"><a href={href({ screen: 'agents', id: 'add' })}>Add an agent</a>, and it can distill this spec into work items.</p>
         )}
         {mayChangeBinder && <NoteWorkSummary noteId={note.id} onOpen={() => setSettingsOpen(true)} />}
         {distillCard && distilling && <DistillStatus card={distillCard} />}

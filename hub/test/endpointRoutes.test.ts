@@ -28,7 +28,15 @@ async function modelServer(callsTools: boolean) {
     let raw = ''
     request.on('data', (chunk) => { raw += chunk })
     request.on('end', () => {
-      seen.push({ path: request.url ?? '', auth: request.headers.authorization, body: JSON.parse(raw || '{}') as Record<string, unknown> })
+      const body = JSON.parse(raw || '{}') as Record<string, unknown>
+      seen.push({ path: request.url ?? '', auth: request.headers.authorization, body })
+      // Asked for its reply as it comes: in pieces, as OpenAI's chat API sends them, saying a little before its call.
+      if (body.stream === true && callsTools) {
+        const chunk = (delta: unknown, finish: string | null = null) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(chunk({ reasoning_content: 'They want it ready.' }) + chunk({ content: 'Calling ' }) + chunk({ content: 'ready.' }) + chunk({ tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'ready', arguments: '{}' } }] }) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n')
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ choices: [callsTools ? { message: { content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ready', arguments: '{}' } }] }, finish_reason: 'tool_calls' } : { message: { content: 'I am ready!' }, finish_reason: 'stop' }] }))
     })
@@ -184,6 +192,71 @@ describe('a step of an agent’s model, taken by the hub for an agent on a machi
       const sent = good.seen.slice(before)
       assert.ok(sent.length >= 1 && sent.every((s) => s.auth === 'Bearer az-key-789'))
       assert.deepEqual((sent.at(-1)!.body.messages as { role: string; content: string }[]).map((m) => [m.role, m.content]), [['system', 'Work in the repo.'], ['user', 'Fix the header.']])
+    } finally {
+      await good.close()
+      await set.close()
+    }
+  })
+
+  it('passes what an agent is writing on the card it holds to the people watching, and keeps none of it', async () => {
+    const set = await setUp()
+    try {
+      const ana = await set.as('ana')
+      const made = (await ana('POST', '/api/agents', { name: 'On a machine', provider: 'other', repos: [], binders: [], skills: [] })).body as { agent: { id: string }; token: string }
+      const other = (await ana('POST', '/api/agents', { name: 'Another', provider: 'other', repos: [], binders: [], skills: [] })).body as { agent: { id: string }; token: string }
+      const { actions, hub } = set.space()
+      const card = await actions.createCard({ kind: 'user', login: 'ana' }, { binderId: hub.state.binders[0].id, title: 'Fix the header' })
+      await actions.claim(made.agent.id, card.id)
+      const heard: unknown[] = []
+      hub.on('typing', (t) => heard.push(t))
+      const version = hub.version
+      const typing = (token: string, body: unknown) => fetch(`${set.url}/api/runner/typing`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
+      assert.equal((await typing(made.token, { card: card.id, kind: 'reasoning', text: 'The header is in src/header.ts' })).status, 204)
+      assert.equal((await typing(made.token, { card: card.id, kind: 'text', text: 'x'.repeat(5000) })).status, 204)
+      assert.deepEqual(heard[0], { card: card.id, kind: 'reasoning', text: 'The header is in src/header.ts' })
+      assert.equal((heard[1] as { text: string }).text.length, 1500, 'the end of a long reply')
+      assert.equal(hub.version, version, 'nothing kept in the log')
+      // Not its card, not a card, or not words: refused.
+      assert.equal((await typing(other.token, { card: card.id, kind: 'text', text: 'hi' })).status, 404)
+      assert.equal((await typing(made.token, { card: 'nope', kind: 'text', text: 'hi' })).status, 404)
+      assert.equal((await typing(made.token, { card: card.id, kind: 'shout', text: 'hi' })).status, 400)
+      assert.equal((await typing('bnd_not-a-token', { card: card.id, kind: 'text', text: 'hi' })).status, 401)
+      assert.equal(heard.length, 2)
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('shows a step’s reply on the card its runner names as the model writes it, when the agent is working that card', async () => {
+    const set = await setUp()
+    const good = await modelServer(true)
+    try {
+      const ana = await set.as('ana')
+      const made = (await ana('POST', '/api/agents', { name: 'Hosted', provider: 'other', repos: [], binders: [], skills: [] })).body as { agent: { id: string }; token: string }
+      const { actions, hub, endpoints } = set.space()
+      const agent = hub.state.agents.find((a) => a.id === made.agent.id)!
+      await actions.putAgent('ana', { ...agent, endpoint: { kind: 'openai', baseUrl: good.url, model: 'gpt-deploy', takes: { cards: true, chats: true, debriefs: true, challenges: true } } }, agent.id)
+      await endpoints!.setKey(agent.id, 'az-key-789')
+      const card = await actions.createCard({ kind: 'user', login: 'ana' }, { binderId: hub.state.binders[0].id, title: 'Fix the header' })
+      const other = await actions.createCard({ kind: 'user', login: 'ana' }, { binderId: hub.state.binders[0].id, title: 'Not its card' })
+      await actions.claim(made.agent.id, card.id)
+      const heard: { card: string; kind: string; text: string }[] = []
+      hub.on('typing', (t) => heard.push(t))
+
+      const answer = await step(set.url, made.token, { ...asked, card: card.id })
+      assert.equal(answer.status, 200)
+      assert.deepEqual(answer.body, { text: 'Calling ready.', calls: [{ id: 'c1', name: 'ready', input: {} }], stop: 'tools', raw: { reasoning: 'They want it ready.' } })
+      assert.equal(good.seen.at(-1)!.body.stream, true, 'asked for its reply as it comes')
+      assert.ok(heard.length >= 2 && heard.every((t) => t.card === card.id))
+      assert.deepEqual(heard.at(-2), { card: card.id, kind: 'text', text: 'Calling ready.' })
+      assert.deepEqual(heard.at(-1), { card: card.id, kind: 'text', text: '' }, 'and whole once it’s done')
+
+      // A card it isn't working, or no card: answered whole, and shown nowhere.
+      heard.length = 0
+      assert.equal((await step(set.url, made.token, { ...asked, card: other.id })).status, 200)
+      assert.equal(good.seen.at(-1)!.body.stream, false)
+      assert.equal((await step(set.url, made.token, asked)).status, 200)
+      assert.deepEqual(heard, [])
     } finally {
       await good.close()
       await set.close()

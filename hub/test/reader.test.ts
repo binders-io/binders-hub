@@ -317,8 +317,8 @@ const notAPersonsRequest = [
   'POST /webhooks/in/:space/:listener',
   // The hook lets these through unsigned: a machine’s own token or a line made earlier is the proof.
   'POST /api/machines/join', 'POST /api/brain/machines/join',
-  // An agent's own token asks for a step of its model: no person is signed in.
-  'POST /api/agent/step',
+  // An agent's own token asks for a step of its model, or its runner passes on what it's writing: no person is signed in.
+  'POST /api/agent/step', 'POST /api/runner/typing',
   // A cloud run's machine says it's done, and asks its model, with its run's token: no person is signed in.
   'POST /api/cloud/run/end', 'PUT /api/cloud/run/session', 'POST /api/cloud/model/anthropic/v1/messages', 'POST /api/cloud/model/anthropic/v1/messages/count_tokens',
   'POST /api/cloud/model/openai/v1/chat/completions', 'POST /api/cloud/model/openai/v1/responses',

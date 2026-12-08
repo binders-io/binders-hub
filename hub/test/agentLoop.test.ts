@@ -75,6 +75,52 @@ describe('a model working in steps', () => {
     assert.equal(results[1].text, '(Nothing.)')
   })
 
+  it('runs calls that only look at the same time, and one that changes something on its own, in order', async () => {
+    const log: string[] = []
+    let open = 0
+    let most = 0
+    const slow = (name: string, readOnly: boolean): Tool => ({
+      readOnly,
+      spec: { name, description: name, input: { type: 'object', properties: {} } },
+      run: async (input) => {
+        open++
+        most = Math.max(most, open)
+        log.push(`start ${(input as { n: number }).n}`)
+        await new Promise((go) => setTimeout(go, 20))
+        log.push(`end ${(input as { n: number }).n}`)
+        open--
+        return `done ${(input as { n: number }).n}`
+      },
+    })
+    const { model, asked } = scripted(wants(call('a', 'look', { n: 1 }), call('b', 'look', { n: 2 }), call('c', 'change', { n: 3 }), call('d', 'look', { n: 4 })), says('Done.'))
+    await runLoop({ model, system: '', ask: 'Go', tools: [slow('look', true), slow('change', false)] })
+    assert.equal(most, 2, 'the first two looked together')
+    assert.ok(log.indexOf('end 1') < log.indexOf('start 3') && log.indexOf('end 2') < log.indexOf('start 3'), 'the change waited for them')
+    assert.ok(log.indexOf('end 3') < log.indexOf('start 4'), 'and the look after it waited for the change')
+    const results = asked[1].turns.at(-1)
+    assert.deepEqual(results?.role === 'tool' ? results.results.map((r) => r.text) : [], ['done 1', 'done 2', 'done 3', 'done 4'])
+  })
+
+  it('hears what people wrote between steps, and before it finishes', async () => {
+    const inbox = ['People wrote: use green, not red.', 'People wrote: and commit it.']
+    const { model, asked } = scripted(wants(call('a', 'look')), says('Done with red.'), says('Done, committed.'))
+    const outcome = await runLoop({ model, system: '', ask: 'Go', tools: [tool('look', () => 'looked')], hear: async () => inbox.shift() })
+    assert.equal(outcome.text, 'Done, committed.')
+    const texts = (turns: LoopTurn[]) => turns.flatMap((t) => (t.role === 'user' ? [t.text] : []))
+    assert.deepEqual(texts(asked[1].turns), ['Go', 'People wrote: use green, not red.'], 'after its tools ran, what was written is there')
+    assert.deepEqual(texts(asked[2].turns), ['Go', 'People wrote: use green, not red.', 'People wrote: and commit it.'], 'it read the rest before it was done')
+  })
+
+  it('carries on from an earlier conversation, and gives each one it grows to be kept', async () => {
+    const kept: LoopTurn[][] = []
+    const earlier: LoopTurn[] = [{ role: 'user', text: 'Make it green.' }, { role: 'assistant', text: 'Asked which green.', calls: [] }]
+    const { model, asked } = scripted(wants(call('a', 'look')), says('Done.'))
+    await runLoop({ model, system: '', ask: 'A person answered: forest green.', tools: [tool('look', () => 'looked')], start: earlier, keep: (turns) => kept.push(structuredClone(turns)) })
+    assert.deepEqual(asked[0].turns, [...earlier, { role: 'user', text: 'A person answered: forest green.' }])
+    assert.equal(kept.at(-1)?.at(-1)?.role, 'assistant', 'the last kept ends with its answer')
+    assert.equal(kept.at(-1)?.length, 6)
+  })
+
   it('runs only so many tools for one step', async () => {
     const { model, asked } = scripted(wants(call('c1', 'look'), call('c2', 'look'), call('c3', 'look')), says('Enough.'))
     let ran = 0
@@ -102,6 +148,22 @@ describe('a model working in steps', () => {
     const outcome = await runLoop({ model, system: '', ask: 'Go', tools: [tool('look', () => { clock += 5000; return 'seen' })], limits: { ms: 1000 }, now: () => clock })
     assert.equal(outcome.stopped, 'time')
     assert.equal(outcome.text, 'Out of time, but here it is.')
+  })
+
+  it('carries on after a reply cut off at the length limit, telling the model so', async () => {
+    const { model, asked } = scripted({ text: 'Thinking about the', calls: [], stop: 'length' }, says('Done.'))
+    const outcome = await runLoop({ model, system: '', ask: 'Go', tools: [] })
+    assert.equal(outcome.stopped, 'done')
+    assert.equal(outcome.text, 'Done.')
+    const last = asked[1].turns.at(-1)
+    assert.equal(last?.role, 'user')
+    assert.match(last?.role === 'user' ? last.text : '', /cut off at the length limit/)
+  })
+
+  it('stops when it’s cut off too many times in a row', async () => {
+    const { model, asked } = scripted({ text: 'Again', calls: [], stop: 'length' })
+    assert.equal((await runLoop({ model, system: '', ask: 'Go', tools: [] })).stopped, 'length')
+    assert.equal(asked.length, 4)
   })
 
   it('says when the model declined or was cut off', async () => {

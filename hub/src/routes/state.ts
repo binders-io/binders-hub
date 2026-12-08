@@ -5,7 +5,7 @@ import { lightChange, lightState, withoutKept } from '../../../shared/light.ts'
 import { slug } from '../../../shared/notes.ts'
 import { historyOf, putBack, trashOf } from '../history.ts'
 import { isChange } from '../log.ts'
-import { Refused, type Hub } from '../hub.ts'
+import { Refused, type Hub, type Typing } from '../hub.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Binder } from '../../../shared/notes.ts'
 import type { Change, Entry, Outgoing } from '../../../shared/state.ts'
@@ -160,6 +160,9 @@ export async function stateRoutes(app: FastifyInstance, context: Context) {
     const presence = (now: Record<string, unknown>) => socket.readyState === socket.OPEN && socket.send(JSON.stringify({ type: 'presence', presence: now }))
     presence(hub.presence())
     hub.on('presence', presence)
+    // An agent writing on a card, as it writes: the card shows it until the reply is whole.
+    const typing = (now: Typing) => socket.readyState === socket.OPEN && socket.send(JSON.stringify({ type: 'typing', ...now }))
+    hub.on('typing', typing)
     // Something came in through a listener, or was taken back: the page asks for the rows again.
     const heard = () => socket.readyState === socket.OPEN && socket.send(JSON.stringify({ type: 'heard' }))
     hub.on('heard', heard)
@@ -171,6 +174,7 @@ export async function stateRoutes(app: FastifyInstance, context: Context) {
       terminals.off('change', terminalsOf)
       hub.off('entries', live)
       hub.off('presence', presence)
+      hub.off('typing', typing)
       hub.off('heard', heard)
       hub.off('first', first)
       clearInterval(ping)

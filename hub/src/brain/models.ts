@@ -2,7 +2,8 @@ import Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 import { takeView, takeViewFromParts } from './viewBlock.ts'
 import type { Step, StepModel } from '../../../shared/agent.ts'
-import { chatBody, stepFrom, type ChatAnswer } from '../../../shared/openaiStep.ts'
+import { readResponses, responsesBody, responsesSendAll, responsesSentAfter, stepFromResponse, type ResponsesAnswer, type ResponsesSent } from '../../../shared/openaiResponses.ts'
+import { chatBody, readChat, sendAll, sentAfter, stepFrom, type ChatAnswer, type Sent } from '../../../shared/openaiStep.ts'
 
 // The models the hub calls itself, for what it does without an agent: summing up a dictation, conversation or meeting a
 // phone or Mac sent it, and answering a question from the notes and cards it found for it. Claude through Anthropic's
@@ -218,6 +219,32 @@ function captureMessage(capture: { kind: CaptureKind; text: string; title?: stri
 // recommends for it instead of coming back declined.
 const takesFallback = /^claude-(opus-5|sonnet-5-5|fable-5)/
 
+/**
+ * Messages one after another from the same side as one message, as Anthropic's API wants them: what tools returned and
+ * what a person wrote while the agent worked come back together.
+ */
+export function together(messages: Anthropic.Beta.BetaMessageParam[]): Anthropic.Beta.BetaMessageParam[] {
+  const blocks = (m: Anthropic.Beta.BetaMessageParam) => (typeof m.content === 'string' ? [{ type: 'text' as const, text: m.content }] : [...(m.content ?? [])])
+  const out: Anthropic.Beta.BetaMessageParam[] = []
+  for (const m of messages) {
+    const last = out.at(-1)
+    if (last && last.role === m.role) out[out.length - 1] = { ...last, content: [...blocks(last), ...blocks(m)] } as Anthropic.Beta.BetaMessageParam
+    else out.push(m)
+  }
+  return out
+}
+
+/** The conversation with its last block marked for Claude's prompt cache, so the next step reads all of it from there. */
+export function cachedUpTo(messages: Anthropic.Beta.BetaMessageParam[]): Anthropic.Beta.BetaMessageParam[] {
+  const last = messages.at(-1)
+  if (!last?.content) return messages
+  const blocks = typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : [...last.content]
+  const end = blocks.at(-1)
+  if (!end || end.type === 'thinking' || end.type === 'redacted_thinking') return messages
+  blocks[blocks.length - 1] = { ...end, cache_control: { type: 'ephemeral' } } as Anthropic.Beta.BetaContentBlockParam
+  return [...messages.slice(0, -1), { ...last, content: blocks }] as Anthropic.Beta.BetaMessageParam[]
+}
+
 /** Claude, through Anthropic's API. Without a key given, the SDK's own (ANTHROPIC_API_KEY and the rest) is used. */
 export class ClaudeModel implements BrainModel {
   readonly label: string
@@ -333,22 +360,33 @@ export class ClaudeModel implements BrainModel {
    * One step with tools. What Claude said before goes back as it came (its own blocks, thinking included), and what a
    * tool returned goes as a tool result, marked when it failed.
    */
-  async step({ system, turns, tools }: StepInput): Promise<Step> {
+  async step({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
     const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn): Anthropic.Beta.BetaMessageParam => {
       if (turn.role === 'user') return { role: 'user', content: turn.text }
       if (turn.role === 'tool') return { role: 'user', content: turn.results.map((result) => ({ type: 'tool_result' as const, tool_use_id: result.id, content: result.text, ...(result.failed ? { is_error: true } : {}) })) }
-      const own = turn.raw as Anthropic.Beta.BetaContentBlockParam[] | undefined
+      // Claude's own blocks; a step another kind of model took keeps something else there, and isn't sent as blocks.
+      const own = Array.isArray(turn.raw) ? turn.raw as Anthropic.Beta.BetaContentBlockParam[] : undefined
       return { role: 'assistant', content: own ?? [...(turn.text ? [{ type: 'text' as const, text: turn.text }] : []), ...turn.calls.map((call) => ({ type: 'tool_use' as const, id: call.id, name: call.name, input: call.input }))] }
     })
-    const response = await this.call(() => this.client.beta.messages.create({
+    const params: Anthropic.Beta.MessageCreateParamsNonStreaming = {
       model: this.model,
       max_tokens: 16000,
       ...this.fallback(),
       output_config: { effort: 'medium' },
-      system,
+      // The instructions, the tools and the conversation so far are cached: each step of an agent's run reads them again
+      // from the cache, where it would read the whole of them at full price and speed.
+      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
       ...(tools.length ? { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input as Anthropic.Beta.BetaTool.InputSchema })) } : {}),
-      messages,
-    }))
+      messages: cachedUpTo(together(messages)),
+    }
+    // Its reply as it comes, when someone is watching; whole otherwise.
+    const response = await this.call<Anthropic.Beta.BetaMessage>(() => {
+      if (!onDelta) return this.client.beta.messages.create(params)
+      const stream = this.client.beta.messages.stream(params)
+      stream.on('thinking', (piece) => onDelta({ kind: 'reasoning', text: piece }))
+      stream.on('text', (piece) => onDelta({ kind: 'text', text: piece }))
+      return stream.finalMessage()
+    })
     const text = response.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
     const calls = response.content.flatMap((block) => (block.type === 'tool_use' ? [{ id: block.id, name: block.name, input: block.input }] : []))
     const stop: Step['stop'] = response.stop_reason === 'refusal' ? 'refused' : response.stop_reason === 'max_tokens' || response.stop_reason === 'model_context_window_exceeded' ? 'length' : calls.length ? 'tools' : 'end'
@@ -459,6 +497,16 @@ function at(base: string, path: string) {
 }
 
 async function post(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via) {
+  const response = await reach(url, apiKey, body, timeoutMs, what, via)
+  try {
+    return (await response.json()) as unknown
+  } catch {
+    throw new BrainUnavailable(`${what} answered with something other than JSON.`)
+  }
+}
+
+/** A request to a model's server, its answer as it comes: refused or failed, it says so in words, as post does. */
+async function reach(url: string, apiKey: string | undefined, body: unknown, timeoutMs: number, what: string, via?: Via): Promise<Response> {
   let response: Response
   try {
     response = await (via?.fetch ?? fetch)(url, {
@@ -474,12 +522,13 @@ async function post(url: string, apiKey: string | undefined, body: unknown, time
   }
   if (response.status === 401 || response.status === 403) throw new BrainUnavailable(`${what} refused the hub’s key.`)
   if (response.status === 404) throw new BrainUnavailable(`${what} has no such model, or no such address.`)
-  if (!response.ok) throw new BrainUnavailable(`${what} answered ${response.status}.`)
-  try {
-    return (await response.json()) as unknown
-  } catch {
-    throw new BrainUnavailable(`${what} answered with something other than JSON.`)
+  // What a server says of a request it refused is how to send it again (a field it doesn't take): kept, briefly.
+  if (response.status === 400) {
+    const said = (await response.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 300)
+    throw new BrainUnavailable(`${what} answered 400.${said ? ` It said: ${said}` : ''}`)
   }
+  if (!response.ok) throw new BrainUnavailable(`${what} answered ${response.status}.`)
+  return response
 }
 
 /** The first JSON object in a model's words, when it put some around it. */
@@ -501,16 +550,32 @@ export class OpenAICompatibleModel implements BrainModel {
   private model: string
   private apiKey?: string
   private via?: Via
+  /** The API it's asked in: OpenAI's chat API, or its Responses API, which its newer models (GPT-5's Codex) only take. */
+  private api: 'chat' | 'responses'
 
-  constructor(options: { baseURL: string; model: string; apiKey?: string; via?: Via }) {
+  constructor(options: { baseURL: string; model: string; apiKey?: string; via?: Via; api?: 'chat' | 'responses' }) {
     this.base = options.baseURL
     this.model = options.model
     this.apiKey = options.apiKey
     this.via = options.via
+    this.api = options.api ?? 'chat'
     this.label = `${options.model}${where(options.baseURL, options.via)}`
   }
 
   private async complete(messages: { role: string; content: string }[], extra: Record<string, unknown> = {}) {
+    if (this.api === 'responses') {
+      // The same question in the Responses API: the instructions apart, JSON asked for as its text's format, and what
+      // only a chat server takes (a template's settings) left out.
+      const answer = await post(at(this.base, 'responses'), this.apiKey, {
+        model: this.model,
+        instructions: messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n'),
+        input: messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content })),
+        store: false,
+        stream: false,
+        ...(extra.response_format ? { text: { format: extra.response_format } } : {}),
+      }, this.via ? 20 * 60_000 : 300_000, `The model server at ${serverName(this.base, this.via)}`, this.via) as ResponsesAnswer
+      return stepFromResponse(answer).text
+    }
     const body = await post(at(this.base, 'chat/completions'), this.apiKey, {
       model: this.model,
       stream: false,
@@ -543,15 +608,70 @@ export class OpenAICompatibleModel implements BrainModel {
    * One step with tools, as OpenAI's chat API takes them (and the servers that speak it: Azure's, vLLM, Ollama, LM
    * Studio). A busy or briefly failing server is asked again a few times, a little later each time.
    */
-  async step({ system, turns, tools }: StepInput): Promise<Step> {
-    const body = chatBody(this.model, { system, turns, tools })
+  /**
+   * What this server takes besides the conversation: a reply's length, the model's reasoning back, and its reply as it
+   * comes (openaiStep.ts). A server that refuses one is asked without it from then on.
+   */
+  private sent: Sent = { ...sendAll }
+
+  /** What this server takes of the Responses API besides the conversation: the model's reasoning back, and streaming. */
+  private responsesSent: ResponsesSent = { ...responsesSendAll }
+
+  async step(input: StepInput): Promise<Step> {
+    return this.api === 'responses' ? this.responseStep(input) : this.chatStep(input)
+  }
+
+  /** One step in the Responses API, asked again a few times as a chat step is. */
+  private async responseStep({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
     const what = `The model server at ${serverName(this.base, this.via)}`
+    const streamed = !!onDelta && !this.via
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const sent = { ...this.responsesSent, stream: streamed && this.responsesSent.stream }
+        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), this.via ? 20 * 60_000 : 300_000, what, this.via)
+        let answer: ResponsesAnswer
+        try {
+          answer = await readResponses(response, sent.stream ? onDelta : undefined)
+        } catch (err) {
+          throw new BrainUnavailable(`${what} answered in a way the hub couldn’t read${err instanceof Error ? `: ${err.message}` : '.'}`)
+        }
+        return stepFromResponse(answer)
+      } catch (err) {
+        const next = err instanceof BrainUnavailable && /answered 400\./.test(err.message) ? responsesSentAfter(this.responsesSent, err.message) : undefined
+        if (next) {
+          this.responsesSent = next
+          attempt--
+          continue
+        }
+        if (attempt >= stepRetries.length || !(err instanceof BrainUnavailable) || !/answered (429|500|502|503|504)\./.test(err.message)) throw err
+        await new Promise((go) => setTimeout(go, stepRetries[attempt]))
+      }
+    }
+  }
+
+  private async chatStep({ system, turns, tools, onDelta }: StepInput): Promise<Step> {
+    const what = `The model server at ${serverName(this.base, this.via)}`
+    // Its reply as it comes when someone is watching, read straight from the server: a model on one of your machines
+    // answers whole, through that machine's link.
+    const streamed = !!onDelta && !this.via
     let answer: ChatAnswer | undefined
     for (let attempt = 0; ; attempt++) {
       try {
-        answer = await post(at(this.base, 'chat/completions'), this.apiKey, body, this.via ? 20 * 60_000 : 300_000, what, this.via) as typeof answer
+        const sent = { ...this.sent, stream: streamed && this.sent.stream }
+        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), this.via ? 20 * 60_000 : 300_000, what, this.via)
+        try {
+          answer = await readChat(response, sent.stream ? onDelta : undefined)
+        } catch {
+          throw new BrainUnavailable(`${what} answered with something other than JSON.`)
+        }
         break
       } catch (err) {
+        const next = err instanceof BrainUnavailable && /answered 400\./.test(err.message) ? sentAfter(this.sent, err.message) : undefined
+        if (next) {
+          this.sent = next
+          attempt--
+          continue
+        }
         if (attempt >= stepRetries.length || !(err instanceof BrainUnavailable) || !/answered (429|500|502|503|504)\./.test(err.message)) throw err
         await new Promise((go) => setTimeout(go, stepRetries[attempt]))
       }

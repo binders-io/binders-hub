@@ -155,8 +155,9 @@ export async function buildServer(spaces: Spaces, deps: { auth: Auth; options?: 
     // A runner's live link says who it is in its first message: its agent's token. So does a brain machine's, and its
     // who-am-I takes the machine's own token.
     // An agent on a machine asking the hub for a step of its model says who it is with its own token, as its tools do.
-    // A cloud run's machine says who it is with its run's token, as its tools do.
-    if (['/api/runner/live', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end', '/api/cloud/run/session'].includes(request.url.split('?')[0])) return
+    // A cloud run's machine says who it is with its run's token, as its tools do. So does a runner passing on what its
+    // agent is writing.
+    if (['/api/runner/live', '/api/runner/typing', '/api/brain/machine', '/api/brain/machine/me', '/api/brain/machines/join', '/api/machines/join', '/api/agent/step', '/api/cloud/run', '/api/cloud/run/git', '/api/cloud/run/end', '/api/cloud/run/session'].includes(request.url.split('?')[0])) return
     // An agent's tool asking its model through the hub, with a run's token, its agent's or a model key as its key; and
     // its runner making that model key with its agent's token.
     if (request.url.startsWith('/api/cloud/model/') || request.url.startsWith('/api/model/')) return

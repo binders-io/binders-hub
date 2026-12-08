@@ -91,6 +91,23 @@ export class StreamReader {
     return this.reading.servers
   }
 
+  /**
+   * Given the reply it's writing as each piece comes (Claude Code's partial messages, which Binders' own agent prints):
+   * its words, or its reasoning before them, so far. Empty text when the reply is whole, and on the card.
+   */
+  onTyping?: (now: { kind: 'text' | 'reasoning'; text: string }) => void
+  private writing = { kind: 'text' as 'text' | 'reasoning', text: '' }
+  private written(kind: 'text' | 'reasoning', piece: string) {
+    // Its reasoning comes before its words: a new kind starts the line again.
+    this.writing = { kind, text: (this.writing.kind === kind ? this.writing.text + piece : piece).slice(-4000) }
+    this.onTyping?.({ ...this.writing })
+  }
+  private wholeNow() {
+    if (!this.writing.text) return
+    this.writing = { kind: 'text', text: '' }
+    this.onTyping?.({ ...this.writing })
+  }
+
   /** Whether it has printed any JSON events; a tool that prints plain text has its lines shown as they come. */
   private sawJson = false
   private text: string[] = []
@@ -115,6 +132,13 @@ export class StreamReader {
     const type = event.type as string | undefined
 
     // Claude Code ------------------------------------------------------------------------------------------------
+    if (type === 'stream_event') {
+      const inner = event.event as { type?: string; delta?: { type?: string; text?: unknown; thinking?: unknown } } | undefined
+      if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta' && typeof inner.delta.text === 'string') this.written('text', inner.delta.text)
+      if (inner?.type === 'content_block_delta' && inner.delta?.type === 'thinking_delta' && typeof inner.delta.thinking === 'string') this.written('reasoning', inner.delta.thinking)
+      return
+    }
+    if (type === 'assistant' || type === 'result') this.wholeNow()
     if (type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') this.reading.sessionId = event.session_id
     if (type === 'system' && event.subtype === 'init' && typeof event.permissionMode === 'string') this.reading.permissionMode = event.permissionMode
     if (type === 'system' && event.subtype === 'init' && Array.isArray(event.mcp_servers)) {

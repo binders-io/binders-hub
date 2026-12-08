@@ -312,3 +312,23 @@ describe('a new piece of work', () => {
   })
 })
 
+describe('a new board, with nothing on it yet', () => {
+  it('says in each column what comes into it, and has the way in where work starts', async () => {
+    const newSpec = vi.fn()
+    standInHub(() => hubState({ cards: [], agents: [] }))
+    await mount(<UIContext.Provider value={{ ...ui, newSpec }}><Flow /></UIContext.Provider>)
+    expect(await within(column('Ready')).findByText('An agent can take these.')).toBeTruthy()
+    expect(within(column('Done')).getByText('Merged, or finished.')).toBeTruthy()
+    expect(screen.queryByText('Nothing here')).toBeNull()
+    fireEvent.click(within(column('Proposed')).getByRole('button', { name: 'Write a spec' }))
+    expect(newSpec).toHaveBeenCalledTimes(1)
+  })
+
+  it('says Nothing here in an empty column once anything is on it', async () => {
+    standInHub(() => hubState({ cards: [card('c1', 'ready')], agents: [] }))
+    await mount(<UIContext.Provider value={ui}><Flow /></UIContext.Provider>)
+    expect(await within(column('Done')).findByText('Nothing here')).toBeTruthy()
+    expect(screen.queryByText('An agent can take these.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Write a spec' })).toBeNull()
+  })
+})

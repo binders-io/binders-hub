@@ -1,4 +1,5 @@
 import { applyChange as apply, type Change, type Entry, type HubState, type Outgoing } from '../../../shared/state.ts'
+import { setTyping } from './typing'
 import { forWire, isOld, leftCard, type Activity, type Card, type Presence } from '../../../shared/work.ts'
 import { lightNote, type Note } from '../../../shared/notes.ts'
 import { firstEvent } from './firstEvent'
@@ -394,7 +395,7 @@ export class HubConnection {
       this.onStatus('live')
     }
     socket.onmessage = (event) => {
-      const message = JSON.parse(String(event.data)) as { type: string; entries?: Entry[]; presence?: Record<string, Presence>; agentId?: string; online?: boolean }
+      const message = JSON.parse(String(event.data)) as { type: string; entries?: Entry[]; presence?: Record<string, Presence>; agentId?: string; online?: boolean; card?: string; kind?: string; text?: string }
       // The hub's log doesn't go back to where this page is: the state is asked for whole, and the feed opened again from it.
       if (message.type === 'behind') {
         if (this.socket === socket) {
@@ -407,6 +408,8 @@ export class HubConnection {
       }
       if (message.type === 'entries' && message.entries) this.onEntries(message.entries)
       if (message.type === 'presence' && message.presence) this.onPresence(message.presence)
+      // An agent writing on a card: the card shows it as it comes.
+      if (message.type === 'typing' && message.card && typeof message.text === 'string') setTyping(message.card, message.kind === 'reasoning' ? 'reasoning' : 'text', message.text)
       // Something came in through a listener, or was taken back: whatever shows it asks again.
       if (message.type === 'heard') window.dispatchEvent(new Event(heardEvent))
       // The Brain has a draft ready for a card that waits on someone: the list of waiting cards asks again.

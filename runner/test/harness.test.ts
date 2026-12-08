@@ -21,7 +21,9 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, eventLine, fitted, hubModel, inside, machineModel, reminder, repoTools, work, workRules } from '../src/harness.ts'
+import { command, eventLine, fitted, fitting, globSpec, hearing, hubModel, inside, machineModel, reminder, repoTools, sessionTurns, work, workRules } from '../src/harness.ts'
+import { Desk } from '../src/desk.ts'
+import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
 import type { LoopTurn, Step, StepModel, Tool } from '../../shared/agent.ts'
 
@@ -105,9 +107,22 @@ describe('the tools for a repo', () => {
       assert.equal(await tool(tools, 'search')({ pattern: 'col(o|ou)r', path: 'src' }), 'src/header.ts:2:export const color = "blue"')
       assert.equal(await tool(tools, 'search')({ pattern: 'purple' }), 'Nothing matches.')
       await assert.rejects(() => tool(tools, 'search')({ pattern: '' }), /Say what to look for/)
+
+      // By file name, ignoring case, with lines around, or the files alone.
+      assert.deepEqual((await tool(tools, 'list_files')({ pattern: '*.ts' })).split('\n').sort(), ['src/fresh.ts', 'src/header.ts'])
+      assert.equal(await tool(tools, 'list_files')({ path: 'src', pattern: 'head*' }), 'src/header.ts')
+      assert.equal(await tool(tools, 'search')({ pattern: 'BLUE', ignore_case: true, glob: '*.ts' }), 'src/header.ts:2:export const color = "blue"')
+      assert.equal(await tool(tools, 'search')({ pattern: 'color', context: 1 }), 'src/header.ts-1-export const title = "Hello"\nsrc/header.ts:2:export const color = "blue"\nsrc/header.ts-3-export const size = 12')
+      assert.equal(await tool(tools, 'search')({ pattern: 'blue', files_only: true }), 'README.md\nsrc/header.ts')
     } finally {
       await remove()
     }
+  })
+
+  it('makes a glob a pathspec that finds names anywhere under the folder', () => {
+    assert.equal(globSpec('.', '*.py'), '":(glob)**/*.py"')
+    assert.equal(globSpec('src', 'lib/**/*.ts'), '":(glob)src/lib/**/*.ts"')
+    assert.equal(globSpec('src/', './*.ts'), '":(glob)src/*.ts"')
   })
 
   it('changes exact text that’s there once, and says why when it can’t', async () => {
@@ -177,6 +192,24 @@ describe('the conversation, as it’s sent', () => {
     assert.equal(fitted(turns, 5000), turns)
   })
 
+  it('is cut in one go well under what’s sent, and the cut kept, so it starts the same from one step to the next', () => {
+    const fit = fitting(20_000, 12_000)
+    const turns: LoopTurn[] = [{ role: 'user', text: 'Go' }]
+    const sent: LoopTurn[][] = []
+    for (let i = 0; i < 40; i++) {
+      turns.push({ role: 'assistant', text: `step ${i}`, calls: [{ id: `c${i}`, name: 'read_file', input: { path: `f${i}` } }] }, toolTurn(`${i}:${'x'.repeat(1000)}`))
+      sent.push(fit([...turns]))
+    }
+    const size = (all: LoopTurn[]) => JSON.stringify(all).length
+    assert.ok(sent.every((one) => size(one) < 26_000), 'never far past what’s sent')
+    // Each step sends what the step before sent, and more after it: the start a server cached is the same, except at
+    // the few steps where it was cut again, all at once.
+    const changes = (all: LoopTurn[][]) => all.slice(1).filter((one, i) => JSON.stringify(one.slice(0, all[i].length)) !== JSON.stringify(all[i])).length
+    // fitted, which cuts as little as it can, changes the start at every step past the most.
+    const each = Array.from({ length: 40 }, (_, n) => fitted(turns.slice(0, 1 + 2 * (n + 1)), 20_000))
+    assert.ok(changes(sent) > 0 && changes(sent) * 3 <= changes(each), `cut again at ${changes(sent)} of 39 steps, where fitted changed ${changes(each)}`)
+  })
+
   it('has what older tools returned cut to its first lines once it has grown past what’s sent, and the last turns left whole', () => {
     const turns: LoopTurn[] = [{ role: 'user', text: 'Go' }, ...Array.from({ length: 12 }, (_x, i) => toolTurn(`${i}:${'x'.repeat(2000)}`))]
     const sent = fitted(turns, 12_000)
@@ -188,7 +221,39 @@ describe('the conversation, as it’s sent', () => {
   })
 })
 
+describe('a command’s output', () => {
+  it('keeps what it printed apart from what it said on the side, for a tool that reads its results', async () => {
+    const ran = await command('echo found; echo "a warning" >&2; echo more', process.cwd(), { ms: 10_000 })
+    assert.equal(ran.code, 0)
+    assert.equal(ran.printed, 'found\nmore\n')
+    assert.match(ran.out, /found/)
+    assert.match(ran.out, /a warning/)
+  })
+})
+
 describe('what it prints', () => {
+  it('prints a reply’s pieces as they come, which the runner reads as what it’s writing, until the reply is whole', () => {
+    const reader = new StreamReader()
+    const seen: { kind: string; text: string }[] = []
+    reader.onTyping = (now) => seen.push(now)
+    const hub = new Set<string>()
+    for (const event of [
+      { type: 'typing' as const, kind: 'reasoning' as const, text: 'The header ' },
+      { type: 'typing' as const, kind: 'reasoning' as const, text: 'is blue.' },
+      { type: 'typing' as const, kind: 'text' as const, text: 'Making it ' },
+      { type: 'typing' as const, kind: 'text' as const, text: 'green.' },
+      { type: 'said' as const, text: 'Making it green.' },
+    ]) reader.line(eventLine(event, hub)!)
+    assert.deepEqual(seen, [
+      { kind: 'reasoning', text: 'The header ' },
+      { kind: 'reasoning', text: 'The header is blue.' },
+      { kind: 'text', text: 'Making it ' },
+      { kind: 'text', text: 'Making it green.' },
+      { kind: 'text', text: '' },
+    ])
+    assert.deepEqual(reader.take(true).said, ['Making it green.'], 'the pieces aren’t said twice: the whole reply is')
+  })
+
   it('is the events the runner reads: what it said, each tool with what it was run on, and what came back', () => {
     const reader = new StreamReader()
     const hub = new Set(['complete_task'])
@@ -205,6 +270,56 @@ describe('what it prints', () => {
     assert.deepEqual(reading.said, ['Let me look at the header.'])
     assert.deepEqual(reading.steps, [{ tool: 'Read', text: 'src/header.ts', result: '1\texport const title = "Hello"' }, { tool: 'Bash', text: 'npm test', result: 'Failed: It ended with 1.' }], 'its calls to the hub’s own tools aren’t steps: the card shows those already')
     assert.equal(eventLine({ type: 'said', text: '   ' }, hub), undefined)
+  })
+})
+
+describe('its sessions and what people say while it works', () => {
+  it('keeps the conversation under the session it names, and carries it on when asked to', async () => {
+    const { dir, remove } = await repo()
+    try {
+      const printed: string[] = []
+      const seen: LoopTurn[][] = []
+      const answers = [wants(call('c1', 'read_file', { path: 'src/header.ts' })), says('Which green?'), says('Made it forest green.')]
+      const model: StepModel = { label: 'scripted', step: async (input) => { seen.push(structuredClone(input.turns)); return answers.shift()! } }
+      const hub = { instructions: '', tools: [] }
+      assert.equal(await work({ dir, hubUrl: '', token: '', access: 'edits', prompt: 'Make the header green.', print: (line) => printed.push(line), model, hub }), 0)
+      const session = (JSON.parse(printed[0]) as { session_id?: string }).session_id!
+      assert.match(session, /^[\w-]{36}$/)
+      assert.equal((await sessionTurns(session))?.length, 4, 'the ask, its read, what it read and its question')
+
+      printed.length = 0
+      assert.equal(await work({ dir, hubUrl: '', token: '', access: 'edits', prompt: 'A person answered: forest green.', print: (line) => printed.push(line), model, hub, resume: session }), 0)
+      assert.equal((JSON.parse(printed[0]) as { session_id?: string }).session_id, session, 'the same session')
+      assert.deepEqual(seen.at(-1)!.flatMap((t) => (t.role === 'user' ? [t.text] : [])), ['Make the header green.', 'A person answered: forest green.'])
+      assert.equal((await sessionTurns(session))?.length, 6)
+
+      // One this machine doesn't have: a new session, from the prompt alone.
+      printed.length = 0
+      answers.push(says('Done.'))
+      await work({ dir, hubUrl: '', token: '', access: 'edits', prompt: 'Start again.', print: (line) => printed.push(line), model, hub, resume: 'not-here' })
+      assert.notEqual((JSON.parse(printed[0]) as { session_id?: string }).session_id, 'not-here')
+      assert.deepEqual(seen.at(-1), [{ role: 'user', text: 'Start again.' }])
+    } finally {
+      await remove()
+    }
+  })
+
+  it('hears what people wrote on its card from its runner’s desk', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'desk-'))
+    const box = [{ by: '@ana', text: 'Use green.' }]
+    const desk = new Desk(join(home, 'desk'), async (run, verb) => ({ result: verb === 'inbox' && run.card === 'c1' ? box.splice(0) : [] }))
+    await desk.listen()
+    try {
+      desk.add('secret', { card: 'c1', dir: home })
+      const hear = hearing({ BINDERS_DESK: desk.path, BINDERS_RUN: 'secret' })!
+      assert.match((await hear())!, /@ana: Use green\./)
+      assert.equal(await hear(), undefined, 'each thing once')
+      assert.equal(hearing({}), undefined, 'and nothing to hear with no runner')
+      assert.equal(await hearing({ BINDERS_DESK: join(home, 'gone'), BINDERS_RUN: 'secret' })!(), undefined, 'a runner that’s gone is nothing heard')
+    } finally {
+      desk.close()
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })
 
@@ -234,7 +349,7 @@ describe('a run', () => {
       for (const line of printed) reader.line(line)
       assert.deepEqual(reader.take(true).steps.map((s) => s.tool), ['Read', 'Edit', 'Bash'])
       const reading = reader.summary
-      assert.equal(reading.sessionId, undefined, 'no session is named: each run starts from the card')
+      assert.match(reading.sessionId ?? '', /^[\w-]{36}$/, 'its session is named, for the runner to carry it on with an answer or what a person wrote')
       assert.equal(reading.reply, 'The header is green now, and committed.')
       assert.ok(!reading.failed)
       assert.equal(reading.tokens, 4 * 120 + 15)
@@ -313,7 +428,7 @@ describe('the agent’s model, by way of the hub', () => {
 
 describe('the agent’s model, on its own machine', () => {
   const server = (answers: { status: number; body: unknown }[]) => {
-    const seen: { url: string; auth?: string; apiKey?: string; body: { model: string; messages: { role: string; content?: string }[]; tools?: unknown[] } }[] = []
+    const seen: { url: string; auth?: string; apiKey?: string; body: { model: string; messages: { role: string; content?: string; reasoning_content?: string }[]; tools?: unknown[]; max_tokens?: number; max_completion_tokens?: number } }[] = []
     const send = (async (url: string | URL | Request, init?: RequestInit) => {
       const headers = (init?.headers ?? {}) as Record<string, string>
       seen.push({ url: String(url), auth: headers.authorization, apiKey: headers['api-key'], body: JSON.parse(String(init?.body)) })
@@ -334,6 +449,68 @@ describe('the agent’s model, on its own machine', () => {
     assert.equal(seen[0].body.model, 'DeepSeek-Deploy')
     assert.deepEqual(seen[0].body.messages.map((m) => [m.role, m.content]), [['system', 'Work.'], ['user', 'Go']])
     assert.equal(model.label, 'DeepSeek-Deploy at 127.0.0.1:8000, from this machine')
+  })
+
+  it('asks for a long reply, in the field the server takes, and remembers which', async () => {
+    const { seen, send } = server([{ status: 400, body: { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } } }, { status: 200, body: calls }, { status: 200, body: calls }])
+    const model = machineModel('http://127.0.0.1:8000/v1', 'm', undefined, send)
+    await model.step(input)
+    await model.step(input)
+    assert.deepEqual(seen.map((s) => [s.body.max_tokens, s.body.max_completion_tokens]), [[32000, undefined], [undefined, 32000], [undefined, 32000]])
+  })
+
+  it('sends a thinking model’s reasoning back with what it said, unless the server refuses it', async () => {
+    const thought = { choices: [{ message: { content: null, reasoning_content: 'The header is in src/header.ts.', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{"path":"src/header.ts"}' } }] }, finish_reason: 'tool_calls' }] }
+    const { seen, send } = server([{ status: 200, body: thought }, { status: 400, body: { error: { message: 'reasoning_content is not allowed in messages' } } }, { status: 200, body: calls }, { status: 200, body: calls }])
+    const model = machineModel('http://127.0.0.1:8000/v1', 'm', undefined, send)
+    const first = await model.step(input)
+    assert.deepEqual(first.raw, { reasoning: 'The header is in src/header.ts.' })
+    const turns: LoopTurn[] = [...input.turns, { role: 'assistant', text: first.text, calls: first.calls, raw: first.raw }, { role: 'tool', results: [{ id: 'c1', name: 'read_file', text: 'export const header = 1' }] }]
+    const next = { ...input, turns }
+    await model.step(next)
+    await model.step(next)
+    assert.equal(seen[1].body.messages[2].reasoning_content, 'The header is in src/header.ts.')
+    assert.equal(seen[2].body.messages[2].reasoning_content, undefined, 'asked again without it')
+    assert.equal(seen[3].body.messages[2].reasoning_content, undefined, 'and kept to that')
+  })
+
+  it('reads a streamed reply as it comes, piece by piece, into one step', async () => {
+    const events = [
+      { model: 'm', choices: [{ delta: { reasoning_content: 'Read the ' } }] },
+      { choices: [{ delta: { reasoning_content: 'header.' } }] },
+      { choices: [{ delta: { content: 'Looking.' } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"pa' } }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'th":"src/header.ts"}' } }] } }] },
+      { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      { choices: [], usage: { prompt_tokens: 40, completion_tokens: 12 } },
+    ]
+    const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') + 'data: [DONE]\n\n'
+    const seen: { body: Record<string, unknown> }[] = []
+    const send = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push({ body: JSON.parse(String(init?.body)) })
+      // Cut anywhere, as a network does.
+      const bytes = new TextEncoder().encode(body)
+      const stream = new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7)); c.close() } })
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch
+    const pieces: string[] = []
+    const step = await machineModel('http://127.0.0.1:8000/v1', 'm', undefined, send).step({ ...input, onDelta: (d) => pieces.push(`${d.kind}:${d.text}`) })
+    assert.deepEqual(step, { text: 'Looking.', calls: [{ id: 'c1', name: 'read_file', input: { path: 'src/header.ts' } }], stop: 'tools', usage: { in: 40, out: 12 }, raw: { reasoning: 'Read the header.' } })
+    assert.deepEqual(pieces, ['reasoning:Read the ', 'reasoning:header.', 'text:Looking.'])
+    assert.equal(seen[0].body.stream, true)
+    assert.deepEqual(seen[0].body.stream_options, { include_usage: true })
+  })
+
+  it('asks for the whole reply at once from a server that won’t stream', async () => {
+    const { seen, send } = server([{ status: 400, body: { error: { message: "stream_options is not supported" } } }, { status: 200, body: calls }])
+    await machineModel('http://127.0.0.1:8000/v1', 'm', undefined, send).step(input)
+    assert.deepEqual(seen.map((s) => (s.body as { stream?: boolean }).stream), [true, false])
+  })
+
+  it('reads reasoning a server left in what the model said', () => {
+    const step = stepFrom({ choices: [{ message: { content: '<think>Look at the tests first.</think>Done.' }, finish_reason: 'stop' }] })
+    assert.equal(step.text, 'Done.')
+    assert.deepEqual(step.raw, { reasoning: 'Look at the tests first.' })
   })
 
   it('sends the machine’s own key both ways a server may want it', async () => {

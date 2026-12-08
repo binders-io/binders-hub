@@ -52,3 +52,7 @@
 .board-filters .board-pop footer .text-button { height: auto; padding: 4px 6px; border: 0; border-radius: var(--r-sm); }
 .board-pop li label:focus-within { outline: none; }
 .board-pop li label:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: -2px; }
+
+/* A new board: each column says what comes into it; Proposed has the way in (Flow.tsx). */
+.column-empty.column-explain { display: grid; justify-items: center; gap: var(--space-12); padding: var(--space-16) var(--space-12); color: var(--muted); text-wrap: balance; }
+.column-explain .button { gap: 6px; }

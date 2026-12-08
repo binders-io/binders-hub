@@ -1,6 +1,6 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Desk, framed, notAPerson, writeShim, type HookReply } from './desk.ts'
+import { sessionFile } from './harness.ts'
 import { canHold, Held, heldIn, type HeldMeta } from './held.ts'
 import { claudeSettingsFile, trustForClaude } from './claudeTrust.ts'
 import { reasonOf } from './network.ts'
@@ -68,6 +69,8 @@ const writingTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 // may not reach. What the runner alone (or the agent's tool) reads goes in ~/.binders (BINDERS_HOME); what the agent
 // writes goes in a .binders folder in the folder it works in, which ignores itself in git.
 const runnerHome = () => process.env.BINDERS_HOME ?? join(homedir(), '.binders')
+/** How often what an agent is writing goes to the hub, at most. */
+const typingEvery = 400
 
 /** A file of the runner's own, in ~/.binders/run. */
 async function ownFile(name: string) {
@@ -413,6 +416,8 @@ export interface RunnerOptions {
 
 /** The most of a conversation a cloud run keeps on the hub, base64: past it, the next run starts from the card. */
 const cloudTranscriptMost = 24 * 1024 * 1024
+/** The agents whose conversation a cloud run keeps on the hub for the next: Claude Code's, and Binders' own. */
+const keepsConversation = (tool: string) => tool === 'claude' || tool === 'binders'
 
 /** Claude Code's folder for a working directory's conversations: its path with every other character a dash. */
 export const claudeProject = (dir: string) => dir.replace(/[^A-Za-z0-9]/g, '-')
@@ -962,6 +967,28 @@ export class Runner {
   }
   // A cloud run's work, kept past its machine -----------------------------------------------------------------------
 
+  /**
+   * What its agent is writing on a card, passed to the hub as it comes, for the people watching the card: the latest of
+   * it, a few times a second at most. Lost on the way is no matter: the reply reaches the card whole either way.
+   */
+  private typingOn(card: string) {
+    let last = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let next: { kind: 'text' | 'reasoning'; text: string } | undefined
+    const send = () => {
+      timer = undefined
+      last = Date.now()
+      const now = next
+      next = undefined
+      if (!now) return
+      void fetch(`${this.options.hubUrl}/api/runner/typing`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${this.options.token}` }, body: JSON.stringify({ card, kind: now.kind, text: now.text.slice(-1500) }), signal: AbortSignal.timeout(5000) }).catch(() => {})
+    }
+    return (now: { kind: 'text' | 'reasoning'; text: string }) => {
+      next = now
+      timer ??= setTimeout(send, Math.max(0, last + typingEvery - Date.now()))
+    }
+  }
+
   /** The hub's address for what a cloud run keeps of a card. */
   private cloudSessionUrl(cardId: string) {
     return `${this.options.hubUrl}/api/cloud/run/session?card=${encodeURIComponent(cardId)}`
@@ -992,8 +1019,9 @@ export class Runner {
       this.log(`“${card.title}”: its work so far is on ${branch} in ${basename(repo)}, for the next run.`)
     }
     const session = this.sessions.get(card.id)
-    if (settings.tool !== 'claude' || !session) return
-    const file = await claudeTranscript(session)
+    if (!keepsConversation(settings.tool) || !session) return
+    // Claude Code's transcript, or the conversation Binders' own agent keeps as it goes.
+    const file = settings.tool === 'claude' ? await claudeTranscript(session) : await stat(sessionFile(session)).then(() => sessionFile(session), () => undefined)
     if (!file) return
     const transcript = (await readFile(file)).toString('base64')
     if (transcript.length > cloudTranscriptMost) return this.log(`“${card.title}”: its conversation is too long to keep on the hub; the next run starts from the card.`)
@@ -1001,16 +1029,16 @@ export class Runner {
     if (!kept.ok) throw new Error(`the hub didn’t keep its conversation (${kept.status})`)
   }
 
-  /** A conversation a run before this one kept on the hub, put where Claude Code finds it to carry on (--resume). */
-  private async restoreCloudSession(card: CardJSON, dir: string) {
+  /** A conversation a run before this one kept on the hub, put where its agent finds it to carry on (--resume). */
+  private async restoreCloudSession(card: CardJSON, dir: string, tool: string) {
     const answer = await fetch(this.cloudSessionUrl(card.id), { headers: { authorization: `Bearer ${this.options.token}` } })
     if (answer.status === 404) return
     if (!answer.ok) throw new Error(`the hub answered ${answer.status}`)
     const kept = (await answer.json()) as { session?: string; transcript?: string }
     if (!kept.session || !/^[\w-]{8,80}$/.test(kept.session) || !kept.transcript) return
-    const folder = join(homedir(), '.claude', 'projects', claudeProject(dir))
-    await mkdir(folder, { recursive: true })
-    await writeFile(join(folder, `${kept.session}.jsonl`), Buffer.from(kept.transcript, 'base64'), { mode: 0o600 })
+    const file = tool === 'claude' ? join(homedir(), '.claude', 'projects', claudeProject(dir), `${kept.session}.jsonl`) : sessionFile(kept.session)
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+    await writeFile(file, Buffer.from(kept.transcript, 'base64'), { mode: 0o600 })
     this.sessions.set(card.id, kept.session)
     this.log(`“${card.title}”: carrying on in the conversation its last run kept.`)
   }
@@ -1631,7 +1659,7 @@ export class Runner {
     const github = await this.repoAccess(card.id, card.title, dir)
     if (github.refused) return this.tokenRefused(card, github.refused)
     // A cloud run carrying on a card a run before it left: its agent's conversation, as the hub kept it.
-    if (this.options.cloud && card.resume && settings.tool === 'claude') await this.restoreCloudSession(card, dir).catch((error: Error) => this.log(`“${card.title}”: its conversation wasn’t brought back (${error.message}): it starts from the card.`))
+    if (this.options.cloud && card.resume && keepsConversation(settings.tool)) await this.restoreCloudSession(card, dir, settings.tool).catch((error: Error) => this.log(`“${card.title}”: its conversation wasn’t brought back (${error.message}): it starts from the card.`))
     let left = false
     try {
       left = (await this.workIn(card, settings, tool, dir, github.env, { github: github.folder })) === 'left'
@@ -1685,8 +1713,9 @@ export class Runner {
       let ticks = 0
       let passedOn = 0
       let waitingSince: number | undefined
-      // Hears people while it works: with the binders command, or Claude Code's hooks, in a run that has them.
-      const hears = shared || !!settings.cli || (!!settings.held && (settings.tool === 'claude' || !!settings.live) && canHold())
+      // Hears people while it works: with the binders command, Claude Code's hooks in a run that has them, or, for
+      // Binders' own agent, its inbox at each step.
+      const hears = shared || !!settings.cli || settings.tool === 'binders' || (!!settings.held && (settings.tool === 'claude' || !!settings.live) && canHold())
       let ran: Awaited<ReturnType<Runner['run']>>
       try {
         ran = await this.run(settings, card.id, next, dir, { ...githubEnv, BINDERS_CARD: card.id, BINDERS_RESUME: resume ? '1' : '' }, settings.timeoutMinutes,
@@ -1730,7 +1759,7 @@ export class Runner {
               }
             }
           }).catch(() => {})
-        }, { held: !!settings.held, adopt, before, github: how.github, card: card.id, cli: !!settings.cli, hooks: hears && settings.tool === 'claude', shared, live: !!settings.live && !!settings.held && reports && canHold() && (settings.tool === 'claude' || settings.tool === 'custom') })
+        }, { held: !!settings.held, adopt, before, github: how.github, card: card.id, cli: !!settings.cli, hooks: hears && settings.tool === 'claude', desk: settings.tool === 'binders', shared, live: !!settings.live && !!settings.held && reports && canHold() && (settings.tool === 'claude' || settings.tool === 'custom') })
       } catch (error) {
         // It couldn't start (the tool isn't there, say): the card goes back on the board with why.
         await this.giveBack(card.id, (error as Error).message, true)
@@ -2258,8 +2287,9 @@ export class Runner {
     return again
   }
 
-  private async run(settings: RunnerSettings, key: string, prompt: string, dir: string, env: Record<string, string>, minutes: number, tick: (reader: StreamReader, stop: (why: string) => void) => void, how: { held?: boolean; adopt?: Held; before?: number; github?: string; card?: string; cli?: boolean; hooks?: boolean; live?: boolean; shared?: boolean } = {}) {
+  private async run(settings: RunnerSettings, key: string, prompt: string, dir: string, env: Record<string, string>, minutes: number, tick: (reader: StreamReader, stop: (why: string) => void) => void, how: { held?: boolean; adopt?: Held; before?: number; github?: string; card?: string; cli?: boolean; hooks?: boolean; live?: boolean; shared?: boolean; desk?: boolean } = {}) {
     const reader = new StreamReader()
+    if (how.card) reader.onTyping = this.typingOn(how.card)
     const config = how.adopt || how.cli ? { path: how.adopt?.meta.config, env: {} as Record<string, string>, quiet: undefined } : await this.mcpConfig(settings)
     // Binders' server in this run, when it's Claude Code's and the runner's own to give: the name it goes by, whose
     // calls aren't steps, and whether Claude Code started with it.
@@ -2270,7 +2300,7 @@ export class Runner {
     if (settings.tool === 'opencode') await this.learnOpencode()
     // The agent's binders command, in a run that has it, and its secret for the card it's on.
     const live = how.live || !!how.adopt?.meta.live
-    const wantsDesk = !!how.card && (!!how.cli || !!how.hooks || live || !!how.adopt?.meta.desk)
+    const wantsDesk = !!how.card && (!!how.cli || !!how.hooks || !!how.desk || live || !!how.adopt?.meta.desk)
     const deskSecret = how.adopt?.meta.desk ?? (wantsDesk ? randomBytes(24).toString('base64url') : undefined)
     let deskEnv: Record<string, string> = {}
     if (wantsDesk && deskSecret) {
@@ -3597,7 +3627,8 @@ export class Runner {
         const main = basename(self) === 'runner.ts' ? join(dirname(self), 'main.ts') : self
         // Its model on this machine, when its owner gave one: asked from here. Otherwise the hub takes each step.
         const here = settings.modelUrl && model ? ['--model-url', settings.modelUrl, '--model', model] : []
-        return plain(process.execPath, [...process.execArgv, main, 'work', '--dir', dir, '--access', full ? 'full' : 'edits', ...here, prompt])
+        // Its session, when it's carrying one on (an answer, or what a person wrote): kept on this machine by the session's id.
+        return plain(process.execPath, [...process.execArgv, main, 'work', '--dir', dir, '--access', full ? 'full' : 'edits', ...here, ...(session ? ['--resume', session] : []), prompt])
       }
       default: {
         if (process.platform === 'win32') {

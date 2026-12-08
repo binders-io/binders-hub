@@ -29,7 +29,15 @@ export const clientOf = (actor: Actor) => (actor.kind === 'user' ? `user:${actor
  * The hub's state: the log applied in order. Every change goes into the log first and is applied when it's read back,
  * so every hub on the same log, and every client, applies the same changes in the same order.
  */
-export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<string, Presence>] }> {
+/** What an agent is writing on a card now, as its words come: its reply, or its reasoning before it. */
+export interface Typing {
+  card: string
+  kind: 'text' | 'reasoning'
+  /** The end of what it has written so far in this reply: empty when the reply is whole and on the card. */
+  text: string
+}
+
+export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<string, Presence>]; typing: [Typing] }> {
   state: HubState = emptyState()
   version = 0
   readonly log: ChangeLog
@@ -44,6 +52,14 @@ export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<st
   private skipped = new Set<number>()
   /** Agents' presence: live, so not in the log. How many waits each has open says whether it's listening. */
   private seen = new Map<string, { at: number; waiting: number }>()
+
+  /**
+   * An agent's words as it writes them, for the people watching its card: passed on as they come and never kept, as
+   * the card has the reply once it's whole.
+   */
+  typing(now: Typing) {
+    this.emit('typing', now)
+  }
   /** When this hub started: what it hasn't heard since then, it hasn't heard at all, as `seen` begins empty. */
   readonly startedAt = Date.now()
   /** Questions people's Brains put to their own agents: live, private to each asker, and never in the log. */

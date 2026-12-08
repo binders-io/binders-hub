@@ -733,7 +733,7 @@ export class BrainSettingsStore {
         if (!found.apiKey) return `${name} needs its provider’s key.`
         return new ClaudeModel({ model: name, apiKey: found.apiKey, ...(found.baseURL ? { baseURL: found.baseURL } : {}), fallbacks: !!found.native })
       }
-      return new OpenAICompatibleModel({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via })
+      return new OpenAICompatibleModel({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via, api: found.api === 'openai-responses' ? 'responses' : 'chat' })
     }
     if (found.api === 'anthropic') return `${name} is asked in Anthropic’s API, which has no ${jobWords[job]}.`
     if (job === 'embeddings') return new OpenAICompatibleEmbedder({ baseURL: found.baseURL!, model: name, apiKey: found.apiKey, via })
