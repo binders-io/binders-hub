@@ -54,7 +54,8 @@ function unwrapped(message: string) {
 
 /** What a tool was run on, in a few words: the file, the command, the pattern, the address. */
 function target(input: Record<string, unknown> = {}) {
-  for (const key of ['file_path', 'path', 'command', 'pattern', 'url', 'query', 'description', 'prompt']) {
+  // A background command's name last: what Binders' agent and Claude Code read or stop one by.
+  for (const key of ['file_path', 'path', 'command', 'pattern', 'url', 'query', 'description', 'prompt', 'bash_id', 'shell_id', 'id']) {
     const value = input[key]
     if (typeof value === 'string' && value.trim()) return short(value, 200)
   }

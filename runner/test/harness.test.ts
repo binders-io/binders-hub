@@ -1,5 +1,5 @@
 import './tidy.ts'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -21,7 +21,7 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, commandMemoryMost, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
+import { Background, command, commandMemoryMost, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
@@ -332,6 +332,89 @@ describe('a command whose memory can’t be read', () => {
   })
 })
 
+describe('commands that go on running', () => {
+  // A dev server started with & held the run tool until its two minutes were up, and it was reported as stopped: the
+  // model took it for a hang. Claude Code runs such a command in the background; so does this agent now.
+  // Whether a process whose command line has `pattern` is running: from /proc where there is one (the hub's test
+  // container has no ps or pgrep), else pgrep.
+  const alive = (pattern: string) => {
+    if (existsSync('/proc/self/cmdline')) {
+      return readdirSync('/proc').some((name) => {
+        if (!/^\d+$/.test(name)) return false
+        try { return readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ').includes(pattern) } catch { return false }
+      })
+    }
+    try { execFileSync('pgrep', ['-f', pattern]); return true } catch { return false }
+  }
+
+  it('in the foreground, ends a moment after its shell does, stopping what it left printing, and says so', async () => {
+    const mark = `sleep 31.${process.pid}`
+    const started = Date.now()
+    const ran = await command(`${mark} & echo started`, process.cwd(), { ms: 20_000 })
+    assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`)
+    assert.deepEqual({ code: ran.code, timedOut: ran.timedOut, leftRunning: ran.leftRunning, out: ran.out }, { code: 0, timedOut: false, leftRunning: true, out: 'started\n' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(alive(mark), false, 'what it left is gone')
+    // One that sends its output elsewhere holds nothing: it ends at once, as before, and isn't touched.
+    const quiet = await command('echo done', process.cwd(), { ms: 20_000 })
+    assert.equal(quiet.leftRunning, undefined)
+  })
+
+  it('in the background, runs on, is read as it goes, and stops when asked', async () => {
+    const { dir, remove } = await repo()
+    const background = new Background()
+    try {
+      const tools = repoTools(dir, 'full', process.env, background)
+      const run = tool(tools, 'run')
+      const output = tool(tools, 'command_output')
+      const stopIt = tool(tools, 'stop_command')
+      assert.equal(tools.find((t) => t.spec.name === 'command_output')?.readOnly, true, 'it only looks, so it goes with other looks')
+      const server = `node -e "console.log('listening on 4999'); let n = 0; setInterval(() => console.log('tick ' + ++n), 200)"`
+      const started = Date.now()
+      const first = await run({ command: server, background: true })
+      assert.ok(Date.now() - started < 4_000)
+      assert.match(first, /^Started it as bg-1\.\nIt’s still running \(\d+ seconds so far\)\.\nlistening on 4999/)
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      const later = await output({ id: 'bg-1' })
+      assert.match(later, /^It’s still running/)
+      assert.match(later, /tick \d+/)
+      assert.doesNotMatch(later, /listening/, 'only what’s new')
+      const stopped = await stopIt({ id: 'bg-1' })
+      assert.match(stopped, /^It was stopped\./)
+      assert.doesNotMatch(stopped, /listening/, 'what was read already isn’t given again')
+      assert.match(await output({ id: 'bg-1' }), /^It (was stopped|ended with [^\n]*)\.\n\(Nothing new\.\)$/)
+
+      // One that ends on its own says how, and wait_seconds waits for it.
+      assert.match(await run({ command: 'sleep 4; echo built', background: true }), /^Started it as bg-2\.\nIt’s still running \(\d+ seconds so far\)\.\n\(Nothing new\.\)$/)
+      assert.match(await output({ id: 'bg-2', wait_seconds: 10 }), /^It ended with 0\.\nbuilt/)
+      // One that ends in its first seconds says so at once.
+      assert.match(await run({ command: 'echo quick', background: true }), /^Started it as bg-3\.\nIt ended with 0\.\nquick/)
+      await assert.rejects(() => output({ id: 'bg-9' }), /No command is called bg-9\. There are: bg-1, bg-2, bg-3\./)
+    } finally {
+      background.stopAll()
+      await remove()
+    }
+  })
+
+  it('keeps to four at once, and stops all it has when the run ends', async () => {
+    const background = new Background()
+    const { dir, remove } = await repo()
+    try {
+      const run = tool(repoTools(dir, 'full', process.env, background), 'run')
+      const mark = `sleep 32.${process.pid}`
+      for (let i = 0; i < 4; i++) assert.match(await run({ command: `echo up; ${mark}`, background: true }), /^Started it as bg-/)
+      await assert.rejects(() => run({ command: 'sleep 5', background: true }), /4 commands are already running: stop one first with stop_command \(bg-1: echo up; sleep 32/)
+      assert.equal(alive(mark), true)
+      background.stopAll()
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      assert.equal(alive(mark), false)
+    } finally {
+      background.stopAll()
+      await remove()
+    }
+  })
+})
+
 describe('a command’s output', () => {
   it('keeps what it printed apart from what it said on the side, for a tool that reads its results', async () => {
     const ran = await command('echo found; echo "a warning" >&2; echo more', process.cwd(), { ms: 10_000 })
@@ -381,6 +464,23 @@ describe('what it prints', () => {
     assert.deepEqual(reading.said, ['Let me look at the header.'])
     assert.deepEqual(reading.steps, [{ tool: 'Read', text: 'src/header.ts', result: '1\texport const title = "Hello"' }, { tool: 'Bash', text: 'npm test', result: 'Failed: It ended with 1.' }], 'its calls to the hub’s own tools aren’t steps: the card shows those already')
     assert.equal(eventLine({ type: 'said', text: '   ' }, hub), undefined)
+  })
+
+  it('shows a background command, and reading and stopping it, as Claude Code’s, by the command’s name', () => {
+    const reader = new StreamReader()
+    for (const event of [
+      { type: 'call' as const, call: call('c1', 'run', { command: 'npm run dev', background: true }) },
+      { type: 'result' as const, result: { id: 'c1', name: 'run', text: 'Started it as bg-1.' } },
+      { type: 'call' as const, call: call('c2', 'command_output', { id: 'bg-1', wait_seconds: 5 }) },
+      { type: 'result' as const, result: { id: 'c2', name: 'command_output', text: 'It’s still running.' } },
+      { type: 'call' as const, call: call('c3', 'stop_command', { id: 'bg-1' }) },
+      { type: 'result' as const, result: { id: 'c3', name: 'stop_command', text: 'It was stopped.' } },
+    ]) reader.line(eventLine(event, new Set())!)
+    assert.deepEqual(reader.take().steps, [
+      { tool: 'Bash', text: 'npm run dev', result: 'Started it as bg-1.' },
+      { tool: 'BashOutput', text: 'bg-1', result: 'It’s still running.' },
+      { tool: 'KillShell', text: 'bg-1', result: 'It was stopped.' },
+    ])
   })
 })
 
@@ -517,7 +617,7 @@ describe('a run', () => {
       assert.equal(asked[0].ask, 'Make the header green.')
       assert.ok(asked[0].system.startsWith('How to work: finish with complete_task.\n\n'))
       assert.ok(asked[0].system.includes(workRules(true)))
-      assert.deepEqual(asked[0].tools, ['read_file', 'list_files', 'search', 'edit_file', 'write_file', 'run', 'complete_task'])
+      assert.deepEqual(asked[0].tools, ['read_file', 'list_files', 'search', 'edit_file', 'write_file', 'run', 'command_output', 'stop_command', 'complete_task'])
 
       const reader = new StreamReader()
       for (const line of printed) reader.line(line)
