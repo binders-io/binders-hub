@@ -218,7 +218,7 @@ describe('the Brain answering in steps', () => {
   it('stops after its steps, and still answers from what it found', async () => {
     const set = await setUp({ canStep: true })
     try {
-      set.plays((turns) => (turns.at(-1)?.role === 'user' && turns.length > 1 ? says('From what I found: it’s Tuesdays.') : wants(call(`c${turns.length}`, 'list_cards'))))
+      set.plays((turns) => (turns.at(-1)?.role === 'user' && turns.length > 1 ? says('From what I found: it’s Tuesdays.') : wants(call(`c${turns.length}`, 'list_cards', { stage: (turns.length / 2) % 2 < 1 ? 'live' : 'ready' }))))
       const result = await set.go('When do we deploy?')
       assert.equal(result.answer?.text, 'From what I found: it’s Tuesdays.')
       assert.equal(set.asked.length, askSteps.steps + 1)

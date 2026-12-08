@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { callAsText, callsWritten, cutOff, loopLimits, runLoop, type LoopEvent, type LoopTurn, type Step, type StepModel, type Tool, type ToolSpec } from '../../shared/agent.ts'
+import { callAsText, callsAtEnd, callsWritten, cutOff, goingRound, outOfRoom, saidNothing, stuck, wrapUp, loopLimits, runLoop, type LoopEvent, type LoopTurn, type Step, type StepModel, type Tool, type ToolSpec } from '../../shared/agent.ts'
 
 const call = (id: string, name: string, input: unknown = {}) => ({ id, name, input })
 const says = (text: string): Step => ({ text, calls: [], stop: 'end' })
@@ -215,6 +215,67 @@ describe('a model working in steps', () => {
     assert.deepEqual(garbled.asked[1].turns.at(-1), { role: 'user', text: callAsText })
   })
 
+  it('runs a call its reasoning ends with when its reply has nothing, as Qwen4 wrote one on the benchmark', async () => {
+    // Its reasoning, the call written at its end; its reply empty, and no call read by its server.
+    const thought = 'The test expects None.\nLet me read the function.\n\n<tool_call>\n<function=look>\n<parameter=at>\npyparsing/core.py\n</parameter>\n</function>\n</tool_call>\n'
+    const looked: unknown[] = []
+    const { model, asked } = scripted({ text: '', calls: [], stop: 'end', raw: { reasoning: thought } }, says('Fixed.'))
+    const outcome = await runLoop({ model, system: '', ask: 'Fix it.', tools: [tool('look', (input) => { looked.push(input); return 'def parse(): ...' })] })
+    assert.equal(outcome.text, 'Fixed.')
+    assert.deepEqual(looked, [{ at: 'pyparsing/core.py' }])
+    assert.deepEqual(asked[1].turns[1], { role: 'assistant', text: '', calls: [{ id: 'written-1-0', name: 'look', input: { at: 'pyparsing/core.py' } }], raw: { reasoning: thought } }, 'its reasoning goes back with it')
+
+    // Only calls it ends with: one it wrote and then thought better of isn't one.
+    assert.equal(callsAtEnd('<tool_call>\n<function=look>\n</function>\n</tool_call>\nNo, that file is wrong. I’ll stop here.'), undefined)
+    assert.equal(callsAtEnd('<tool_call>a</tool_call>\nNo.\n<tool_call>b</tool_call>\n<tool_call>c</tool_call>\n'), '<tool_call>b</tool_call>\n<tool_call>c</tool_call>')
+    assert.equal(callsAtEnd('Nothing to call.'), undefined)
+  })
+
+  it('tells a model that called nothing and said nothing to carry on, twice in a row at most', async () => {
+    const { model, asked } = scripted({ text: '  ', calls: [], stop: 'end' }, wants(call('c1', 'look')), { text: '', calls: [], stop: 'end' }, says('Done: it passes.'))
+    const outcome = await runLoop({ model, system: '', ask: 'Fix it.', tools: [tool('look', () => 'x')] })
+    assert.equal(outcome.text, 'Done: it passes.')
+    assert.equal(outcome.steps, 4)
+    assert.deepEqual(asked[1].turns.at(-1), { role: 'user', text: saidNothing })
+    assert.deepEqual(asked[3].turns.at(-1), { role: 'user', text: saidNothing }, 'told again after it made a call in between')
+
+    const silent = scripted({ text: '', calls: [], stop: 'end' })
+    const ended = await runLoop({ model: silent.model, system: '', ask: 'Go', tools: [tool('look', () => 'x')] })
+    assert.equal(ended.stopped, 'done')
+    assert.equal(silent.asked.length, 3, 'told twice, then it ends')
+  })
+
+  it('tells a model at work to wrap up a few steps before its last, once, and at its limit to say where it stands', async () => {
+    const { model, asked } = scripted(wants(call('c1', 'look')), says('Where it stands: half done.'))
+    const outcome = await runLoop({ work: true, model, system: '', ask: 'Fix it.', tools: [tool('look', () => 'x')], limits: { steps: 40 } })
+    assert.equal(outcome.stopped, 'done')
+    assert.ok(!asked.flatMap((a) => a.turns).some((t) => t.role === 'user' && t.text.startsWith('You have')), 'far from its limits: nothing said')
+
+    // Each look finds something new, as a model going round the same call and result is stopped sooner (repeatsEnd).
+    const ticking = () => { let n = 0; return tool('look', () => `x${++n}`) }
+    const busy = scripted(wants(call('c1', 'look')))
+    const capped = await runLoop({ work: true, model: busy.model, system: '', ask: 'Fix it.', tools: [ticking()], limits: { steps: 40 } })
+    assert.equal(capped.stopped, 'steps')
+    const told = busy.asked.map((a) => a.turns.at(-1)).filter((t) => t?.role === 'user' && t.text.startsWith('You have'))
+    assert.equal(told.length, 1, 'told once')
+    assert.deepEqual(busy.asked[37].turns.at(-1), { role: 'user', text: wrapUp({ steps: 3 }) }, '3 steps before its last of 40')
+    assert.deepEqual(busy.asked[40].turns.at(-1), { role: 'user', text: outOfRoom })
+    assert.deepEqual(busy.asked[40].tools, [], 'with no tools')
+
+    // By the clock: its time nearly up.
+    let clock = 0
+    const slow = scripted(() => { clock += 3 * 60_000; return wants(call('c1', 'look')) })
+    await runLoop({ work: true, model: slow.model, system: '', ask: 'Fix it.', tools: [ticking()], limits: { steps: 100, ms: 20 * 60_000 }, now: () => clock })
+    assert.deepEqual(slow.asked[6].turns.at(-1), { role: 'user', text: wrapUp({ minutes: 2 }) }, 'with 2 minutes left of 20 (told from 2 minutes or 8% before, whichever is more)')
+    assert.equal(slow.asked.filter((a) => a.turns.at(-1)?.role === 'user' && (a.turns.at(-1) as { text: string }).text.startsWith('You have')).length, 1)
+
+    // A question isn't work: nothing said before its limit, and at it, answered from what it found.
+    const question = scripted(wants(call('c1', 'look')))
+    await runLoop({ model: question.model, system: '', ask: 'What is it?', tools: [ticking()] })
+    assert.ok(!question.asked.some((a) => a.turns.at(-1)?.role === 'user' && (a.turns.at(-1) as { text: string }).text.startsWith('You have')))
+    assert.match((question.asked.at(-1)!.turns.at(-1) as { text: string }).text, /looking up there is room for/)
+  })
+
   it('stops when it’s cut off too many times in a row', async () => {
     const { model, asked } = scripted({ text: 'Again', calls: [], stop: 'length' })
     assert.equal((await runLoop({ model, system: '', ask: 'Go', tools: [] })).stopped, 'length')
@@ -235,6 +296,35 @@ describe('a model working in steps', () => {
     assert.equal(outcome.steps, 3)
     assert.deepEqual(asked[1].turns.slice(1), [{ role: 'assistant', text: 'Let me look at the file.', calls: [] }, { role: 'user', text: 'Carry on with your tools.' }])
     assert.equal(told, 2, 'asked again when it ended the second time, and let it end')
+  })
+
+  it('tells a model making the same call with the same result a third time in a row so, and stops it at the sixth', async () => {
+    const same = wants(call('c1', 'run', { command: 'grep -rn undefined src' }))
+    const { model, asked } = scripted(same, same, same, wants(call('c2', 'read', { path: 'a.py' })), says('Fixed.'))
+    const outcome = await runLoop({ work: true, model, system: '', ask: 'Fix it.', tools: [tool('run', () => 'src/a.py:3: undefined'), tool('read', () => 'x = 1')], limits: { steps: 40 } })
+    assert.equal(outcome.stopped, 'done')
+    assert.deepEqual(asked[3].turns.at(-1), { role: 'user', text: goingRound }, 'told after the third')
+    assert.deepEqual(asked[2].turns.at(-1)?.role, 'tool', 'not after the second')
+    assert.equal(asked[4].turns.filter((t) => t.role === 'user' && t.text === goingRound).length, 1)
+
+    const ran: unknown[] = []
+    const looping = scripted(same)
+    const ended = await runLoop({ work: true, model: looping.model, system: '', ask: 'Fix it.', tools: [tool('run', (input) => { ran.push(input); return 'src/a.py:3: undefined' })], limits: { steps: 100 } })
+    assert.equal(ended.stopped, 'stuck')
+    assert.equal(ran.length, 6)
+    assert.equal(looping.asked.length, 7)
+    assert.deepEqual(looping.asked[6].tools, [], 'its last step has no tools')
+    assert.deepEqual(looping.asked[6].turns.at(-1), { role: 'user', text: stuck })
+    assert.equal(looping.asked[6].turns.filter((t) => t.role === 'user' && t.text === goingRound).length, 1, 'told once on the way')
+  })
+
+  it('lets a model make the same call over and over while what it gets back changes', async () => {
+    let n = 0
+    const { model, asked } = scripted(...Array.from({ length: 7 }, () => wants(call('c1', 'command_output', { id: 'build' }))), says('It built.'))
+    const outcome = await runLoop({ work: true, model, system: '', ask: 'Build it.', tools: [tool('command_output', () => `It’s still running (${++n * 10} seconds so far).`)], limits: { steps: 40 } })
+    assert.equal(outcome.stopped, 'done')
+    assert.equal(outcome.text, 'It built.')
+    assert.equal(asked.flatMap((a) => a.turns).filter((t) => t.role === 'user' && (t.text === goingRound || t.text === stuck)).length, 0)
   })
 
   it('has limits of its own when none are given', () => {

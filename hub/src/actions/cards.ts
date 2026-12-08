@@ -619,9 +619,12 @@ export abstract class CardService extends ActionsBase {
     const card = this.held(agentId, cardId)
     const at = this.now()
     const fields: Partial<Card> = {}
-    if (report.doing !== undefined) fields.doing = report.doing.slice(0, 200)
+    // What comes in once the card is finished (a runner's last report, after its agent completed it) doesn't make it
+    // look under way again: its plan is all done, and it's doing nothing.
+    const finished = card.stage === 'review' || card.stage === 'live'
+    if (report.doing !== undefined && !finished) fields.doing = report.doing.slice(0, 200)
     if (report.progress !== undefined) fields.progress = Math.max(0, Math.min(1, report.progress))
-    if (report.plan) fields.plan = report.plan.slice(0, 40).map((p) => ({ text: p.text.slice(0, 200), done: !!p.done }))
+    if (report.plan) fields.plan = report.plan.slice(0, 40).map((p) => ({ text: p.text.slice(0, 200), done: finished || !!p.done }))
     // A run's cost, time and tokens add to the card's: a card may take several runs.
     if (report.cost !== undefined) fields.cost = (card.cost ?? 0) + report.cost
     if (report.minutes !== undefined) fields.minutes = (card.minutes ?? 0) + report.minutes

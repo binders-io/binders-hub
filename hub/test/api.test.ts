@@ -1133,6 +1133,10 @@ describe('agents over MCP', () => {
     const done = await builder.call('complete_task', { id: cardId, summary: 'Added /health with a test.', pull_request: 'acme/web#7' })
     assert.equal(done.value.stage, 'review')
     assert.ok(hub.state.cards.find((c) => c.id === cardId)!.plan!.every((step) => step.done), 'finishing ticks off the plan')
+    // A runner's last report comes after its agent finished, with the plan as the agent last wrote it: still all done.
+    await builder.call('report_progress', { id: cardId, doing: 'Running the tests', plan: [{ text: 'Route', done: true }, { text: 'Test', done: false }], steps: [{ tool: 'Bash', text: 'npm test' }] })
+    assert.deepEqual(hub.state.cards.find((c) => c.id === cardId)!.plan, [{ text: 'Route', done: true }, { text: 'Test', done: true }])
+    assert.equal(hub.state.cards.find((c) => c.id === cardId)!.doing, undefined, 'and it isn’t doing anything')
     card = hub.state.cards.find((c) => c.id === cardId)!
     const pull = hub.state.pulls.find((p) => p.id === 'acme/web#7')!
     assert.equal(pull.cardId, cardId)

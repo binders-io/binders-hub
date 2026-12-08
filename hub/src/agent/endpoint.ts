@@ -510,7 +510,7 @@ export class EndpointAgents {
     const keeper = job.kind === 'card' ? this.sessionKeeper(agent.id, job.id, model.label) : undefined
     let outcome: LoopOutcome | undefined
     try {
-      outcome = await runLoop({ model: fittingModel(model, efforts.find((e) => e === job.effort)), system: `${instructions}\n\n${endpointRules}`, ask: `${kept ? carryOn : how[job.kind]}\n\n${offered}`, tools, limits: this.limits, ...(kept ? { start: kept } : {}), ...(keeper ? { keep: keeper.keep } : {}), ...(on ? { on } : {}), ...(watch ? { signal: watch.signal, hear: watch.hear } : {}) })
+      outcome = await runLoop({ work: true, model: fittingModel(model, efforts.find((e) => e === job.effort)), system: `${instructions}\n\n${endpointRules}`, ask: `${kept ? carryOn : how[job.kind]}\n\n${offered}`, tools, limits: this.limits, ...(kept ? { start: kept } : {}), ...(keeper ? { keep: keeper.keep } : {}), ...(on ? { on } : {}), ...(watch ? { signal: watch.signal, hear: watch.hear } : {}) })
     } catch (err) {
       // Stopped by a person: where the card is now is theirs, and the agent leaves it there.
       if (!watch?.signal.aborted) throw err
@@ -523,7 +523,7 @@ export class EndpointAgents {
       await keeper?.done()
       await logged?.end(outcome, Date.now() - startedAt)
     }
-    const why = outcome.stopped === 'steps' || outcome.stopped === 'time' ? 'It ran out of room before it finished.' : outcome.stopped === 'refused' ? 'Its model declined.' : outcome.stopped === 'length' ? 'Its model was cut off.' : `It stopped without finishing${outcome.text ? `: ${clip(outcome.text, 300)}` : '.'}`
+    const why = outcome.stopped === 'steps' || outcome.stopped === 'time' ? 'It ran out of room before it finished.' : outcome.stopped === 'refused' ? 'Its model declined.' : outcome.stopped === 'stuck' ? 'It kept making the same call over and over.' : outcome.stopped === 'length' ? 'Its model was cut off.' : `It stopped without finishing${outcome.text ? `: ${clip(outcome.text, 300)}` : '.'}`
     log.info({ agent: agent.id, job: job.id, kind: job.kind, steps: outcome.steps, tokensIn: outcome.usage.in, tokensOut: outcome.usage.out, stopped: outcome.stopped }, 'An endpoint agent worked')
     const state = this.hub.state
     if (job.kind === 'card') {

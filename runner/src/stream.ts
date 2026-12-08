@@ -11,6 +11,47 @@ export interface Step {
   result?: string
 }
 
+/** A step of the agent's own plan, as the card shows it. */
+export interface PlanStep {
+  text: string
+  done: boolean
+}
+
+/**
+ * What an agent's to-do list says it's doing now: the step in progress, as Claude Code words it while it's at it
+ * (`activeForm`, "Running the tests"), or Codex's first step not done. Nothing when no step is under way.
+ */
+export function doingOf(list: unknown): string | undefined {
+  if (!Array.isArray(list)) return undefined
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const one = item as { content?: unknown; activeForm?: unknown; status?: unknown; text?: unknown; completed?: unknown }
+    if (one.status === 'in_progress') {
+      const words = typeof one.activeForm === 'string' && one.activeForm.trim() ? one.activeForm : one.content
+      if (typeof words === 'string' && words.trim()) return short(words, 200)
+    }
+    if (one.status === undefined && one.completed === false && typeof one.text === 'string' && one.text.trim()) return short(one.text, 200)
+  }
+  return undefined
+}
+
+/**
+ * An agent's to-do list as its plan: Claude Code's TodoWrite (`todos`, each `content` and `status`), Binders' own
+ * agent's todo_write (the same), and Codex's todo_list items (`items`, each `text` and `completed`). Nothing when it
+ * isn't one.
+ */
+export function planOf(list: unknown): PlanStep[] | undefined {
+  if (!Array.isArray(list)) return undefined
+  const plan: PlanStep[] = []
+  for (const item of list.slice(0, 40)) {
+    if (!item || typeof item !== 'object') continue
+    const one = item as { content?: unknown; text?: unknown; status?: unknown; completed?: unknown }
+    const text = typeof one.content === 'string' ? one.content : typeof one.text === 'string' ? one.text : ''
+    if (text.trim()) plan.push({ text: short(text, 200), done: one.status === 'completed' || one.completed === true })
+  }
+  return plan
+}
+
 export interface Reading {
   steps: Step[]
   said: string[]
@@ -74,6 +115,10 @@ export class StreamReader {
   /** DeepSeek Harness's tool calls, by id: its results don't repeat what was called. */
   private calls = new Map<string, { tool_name?: string; tool_input?: Record<string, unknown> }>()
   private reading: Reading = { steps: [], said: [] }
+  /** Its plan as it last said it, until it's taken. */
+  private plan: PlanStep[] | undefined
+  /** What it's doing now, by its plan: the step in progress. */
+  private doing: string | undefined
   /** The names Binders' own server goes by in this run: its calls show on the card already, so they aren't steps. */
   private own = new Set<string>([mcpServer])
 
@@ -156,6 +201,15 @@ export class StreamReader {
         if (b.type === 'tool_use' && b.name) {
           // Its own calls to Binders show on the card already.
           if (this.isOwn(b.name)) continue
+          // Its to-do list is the card's plan, not a step.
+          if (b.name === 'TodoWrite') {
+            const plan = planOf(b.input?.todos)
+            if (plan) {
+              this.plan = plan
+              this.doing = doingOf(b.input?.todos)
+            }
+            continue
+          }
           const step: Step = { tool: b.name.replace(/^mcp__([^_]+)__/, '$1:'), text: target(b.input) }
           this.reading.steps.push(step)
           if (b.id) this.pending.set(b.id, step)
@@ -233,6 +287,14 @@ export class StreamReader {
 
     // Codex ------------------------------------------------------------------------------------------------------
     if (type === 'thread.started' && typeof event.thread_id === 'string') this.reading.sessionId = event.thread_id
+    if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
+      const item = event.item as { type?: string; items?: unknown } | undefined
+      const plan = item?.type === 'todo_list' ? planOf(item.items) : undefined
+      if (plan) {
+        this.plan = plan
+        this.doing = doingOf(item!.items)
+      }
+    }
     if (type === 'item.completed') {
       const item = event.item as { type?: string; text?: string; command?: string; aggregated_output?: string; exit_code?: number; changes?: { path: string; kind: string }[]; server?: string; tool?: string }
       if (item?.type === 'agent_message' && item.text?.trim()) {
@@ -266,8 +328,13 @@ export class StreamReader {
       said.push(this.text.join('\n').slice(-2000))
       this.text = []
     }
+    // Its plan as it last said it, once: the card keeps it. With it, what it's doing now, when a step is.
+    const plan = this.plan?.map((p) => ({ ...p, text: hideSecrets(p.text) }))
+    const doing = plan && this.doing ? hideSecrets(this.doing) : undefined
+    this.plan = undefined
+    this.doing = undefined
     // What goes on the card is read by everyone on the board: a token an agent wrote into a command isn't.
-    return { steps: steps.map((s) => ({ ...s, text: hideSecrets(s.text), ...(s.result !== undefined ? { result: hideSecrets(s.result) } : {}) })), said: said.map(hideSecrets) }
+    return { steps: steps.map((s) => ({ ...s, text: hideSecrets(s.text), ...(s.result !== undefined ? { result: hideSecrets(s.result) } : {}) })), said: said.map(hideSecrets), ...(plan ? { plan } : {}), ...(doing ? { doing } : {}) }
   }
 
   get summary() {

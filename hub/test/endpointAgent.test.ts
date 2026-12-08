@@ -407,7 +407,8 @@ describe('an agent that is a model, run by the hub', () => {
         if (input.turns.length >= 8) starts.push(JSON.stringify(input.turns.slice(0, 6)))
         const n = sizes.length
         if (n === 1) return wants(call('c1', 'claim_task', { id: card.id }))
-        if (n <= 26) return wants(call(`r${n}`, 'get_note', { id: 'big' }))
+        // By id and by title in turn: the same call with the same result over and over would be stopped (repeatsEnd).
+        if (n <= 26) return wants(call(`r${n}`, 'get_note', { id: n % 2 ? 'big' : 'Big note' }))
         if (n === 27) return wants(call('c2', 'complete_task', { id: card.id, summary: 'Read it.' }))
         return says('Done.')
       }

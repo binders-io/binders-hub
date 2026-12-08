@@ -67,6 +67,8 @@ if (mode === 'signedout') {
 if (mode === 'ask' && process.env.BINDERS_RESUME !== '1') {
   await call('ask', { id: process.env.BINDERS_CARD, question: 'Which port?' })
 } else if (mode !== 'quit') {
+  say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'p1', name: 'TodoWrite', input: { todos: [{ content: 'Read the card', status: 'completed', activeForm: 'Reading the card' }, { content: 'Run the tests', status: 'in_progress', activeForm: 'Running the tests' }] } }] } })
+  say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'Todos have been modified successfully.' }] } })
   say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm test' } }] } })
   say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: '✓ 3 passed' }] } })
   await call('complete_task', { id: process.env.BINDERS_CARD, summary: 'Done by the stand-in.' })
@@ -115,8 +117,11 @@ describe('the runner', () => {
     await running
     const after = hub.state.cards.find((c) => c.id === made.id)!
     assert.equal(after.stage, 'live')
-    assert.deepEqual(after.activity.filter((a) => a.kind === 'step').map((a) => [a.tool, a.text, a.result]), [['Read', 'src/app.ts', '120 lines'], ['Bash', 'npm test', '✓ 3 passed']])
+    assert.deepEqual(after.activity.filter((a) => a.kind === 'step').map((a) => [a.tool, a.text, a.result]), [['Read', 'src/app.ts', '120 lines'], ['Bash', 'npm test', '✓ 3 passed']], 'its to-do list isn’t a step')
     assert.ok(after.activity.some((a) => a.kind === 'said' && a.text.includes('Reading the card.')))
+    // Claude Code's to-do list is the card's plan: all done once the card is.
+    assert.deepEqual(after.plan, [{ text: 'Read the card', done: true }, { text: 'Run the tests', done: true }])
+    assert.equal(after.doing, undefined, 'finished: not doing anything')
     await close()
   })
 

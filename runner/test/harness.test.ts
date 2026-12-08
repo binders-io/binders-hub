@@ -21,11 +21,12 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { Background, command, commandMemoryMost, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
+import { Background, command, commandMemoryMost, eventLine, fetchMost, todoTool, webFetch, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
 import type { LoopTurn, Step, StepModel, Tool } from '../../shared/agent.ts'
+import { pageWords } from '../../shared/markup.ts'
 
 // The runner's own files (its sessions, its held runs) go in a home of the tests' own.
 process.env.BINDERS_HOME ??= mkdtempSync(join(tmpdir(), 'binders-home-'))
@@ -60,6 +61,104 @@ const scripted = (...steps: Step[]): StepModel => {
   let n = 0
   return { label: 'scripted', step: async () => steps[Math.min(n++, steps.length - 1)] }
 }
+
+describe('a web page as words', () => {
+  it('keeps its words, its code as it’s laid out and where its links go, and leaves out what it doesn’t show', () => {
+    const page = `<!doctype html><html><head><title>Retry &amp; backoff</title><style>pre { color: red }</style>
+      <script>const s = '<pre>not code</pre>'; if (a < b) go()</script></head>
+      <body><!-- <pre>a comment</pre> --><h1>Retrying</h1><p>Use <code>retry()</code> as in the <a href="/guide/start.html#top">guide</a>
+      or <a href="https://example.com/x">https://example.com/x</a>, never <a href="#note">here</a> or <a href="javascript:void(0)">this</a>.<a href="/"><img src="logo.png"></a></p>
+      <pre class="python"><span class="k">def</span> <span class="nf">go</span>():
+    <span class="k">if</span> a &lt; b:<br>        <span class="k">return</span> 1</pre>
+      <ul><li>One</li><li>Two</li></ul></body></html>`
+    const words = pageWords(page, 'https://docs.example.com/api/retry.html')
+    assert.equal(words, [
+      'Retry & backoff\n\nRetrying\nUse retry() as in the guide (https://docs.example.com/guide/start.html#top) or https://example.com/x, never here or this.',
+      '```\ndef go():\n    if a < b:\n        return 1\n```',
+      'One\nTwo',
+    ].join('\n\n'))
+  })
+
+  it('reads a page built to make it look again and again in about the time it takes to read it', () => {
+    for (const page of ['<pre>'.repeat(50_000), '<a href="x">'.repeat(50_000), '<script>'.repeat(50_000), '<!--'.repeat(50_000), `<a href="${'x'.repeat(100_000)}`, '<'.repeat(200_000)]) {
+      const started = performance.now()
+      pageWords(page, 'https://example.com/')
+      assert.ok(performance.now() - started < 500, `${page.slice(0, 12)}… took ${Math.round(performance.now() - started)} ms`)
+    }
+  })
+})
+
+describe('reading the web', () => {
+  const site = async (handle: (path: string) => { status?: number; type?: string; body: string | Buffer; location?: string }) => {
+    let asked = 0
+    const server = createServer((req, res) => {
+      asked++
+      const page = handle(req.url ?? '/')
+      res.writeHead(page.status ?? 200, { ...(page.type ? { 'content-type': page.type } : {}), ...(page.location ? { location: page.location } : {}) })
+      res.end(page.body)
+    })
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    return { base, asked: () => asked, close: () => new Promise<void>((ok) => server.close(() => ok())) }
+  }
+
+  it('reads a page as words, follows where it moved, and says what it answered', async () => {
+    const web = await site((path) =>
+      path === '/old' ? { status: 301, location: '/docs', body: '' }
+      : path === '/docs' ? { type: 'text/html; charset=utf-8', body: '<html><body><h1>Docs</h1><p>See <a href="/api">the API</a>.</p></body></html>' }
+      : path === '/notes.txt' ? { type: 'text/plain', body: 'line one\n    indented' }
+      : path === '/logo.png' ? { type: 'image/png', body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0]) }
+      : { status: 404, type: 'text/html', body: '<p>No such page</p>' })
+    const tool = webFetch()
+    assert.equal(tool.readOnly, true)
+    assert.equal(await tool.run({ url: `${web.base}/old` }), `${web.base}/docs (from ${web.base}/old)\n\nDocs\nSee the API (${web.base}/api).`)
+    assert.equal(await tool.run({ url: `${web.base}/notes.txt` }), `${web.base}/notes.txt\n\nline one\n    indented`)
+    assert.match(await tool.run({ url: `${web.base}/logo.png` }), /It’s image\/png, 7 bytes: nothing to read as words\./)
+    assert.equal(await tool.run({ url: `${web.base}/missing` }), `${web.base}/missing\nIt answered 404 Not Found.\n\nNo such page`)
+    await web.close()
+  })
+
+  it('gives a long page a part at a time, from what it read once', async () => {
+    const long = Array.from({ length: 3000 }, (_, i) => `Line ${i} of the changelog.`).join('\n')
+    const web = await site(() => ({ type: 'text/plain', body: long }))
+    const tool = webFetch()
+    const first = await tool.run({ url: `${web.base}/changes` })
+    const whole = `${web.base}/changes\n\n${long}`
+    assert.ok(first.startsWith(whole.slice(0, fetchMost.chars)))
+    assert.match(first, new RegExp(`\\(Characters 1 to ${fetchMost.chars.toLocaleString('en')} of ${whole.length.toLocaleString('en')}: read on from ${(fetchMost.chars + 1).toLocaleString('en')}\\.\\)$`))
+    const next = await tool.run({ url: `${web.base}/changes#later`, from: fetchMost.chars + 1 })
+    assert.ok(next.startsWith(whole.slice(fetchMost.chars, fetchMost.chars * 2)))
+    assert.equal(web.asked(), 1, 'reading on doesn’t fetch it again')
+    assert.match(await tool.run({ url: `${web.base}/changes`, from: whole.length + 5 }), /there’s nothing from/)
+    await web.close()
+  })
+
+  it('reads only so much of a page', async () => {
+    const web = await site(() => ({ type: 'text/plain', body: 'x'.repeat(fetchMost.bytes + 100_000) }))
+    const read = await webFetch().run({ url: `${web.base}/big` })
+    assert.match(read, /\(Only its first 5 MB were read\.\)/)
+    assert.match(read, new RegExp(`of ${(fetchMost.bytes + `${web.base}/big\n(Only its first 5 MB were read.)\n\n`.length).toLocaleString('en')}:`))
+    await web.close()
+  })
+
+  it('reads only http and https, without names or passwords, and says why one couldn’t be read', async () => {
+    const tool = webFetch()
+    await assert.rejects(() => tool.run({ url: 'file:///etc/passwd' }), /Only http and https/)
+    await assert.rejects(() => tool.run({ url: 'docs/page' }), /Give a whole address/)
+    await assert.rejects(() => tool.run({ url: 'https://me:secret@example.com/' }), /Leave names and passwords out/)
+    const web = await site(() => ({ body: '' }))
+    const gone = web.base
+    await web.close()
+    await assert.rejects(() => tool.run({ url: `${gone}/x` }), new RegExp(`Couldn’t read ${gone}/x: .*ECONNREFUSED`))
+  })
+
+  it('is only given with run: an agent that can’t run commands doesn’t reach the web either', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'binders-fetch-'))
+    assert.ok(repoTools(root, 'full').some((tool) => tool.spec.name === 'web_fetch'))
+    assert.ok(!repoTools(root, 'edits').some((tool) => tool.spec.name === 'web_fetch'))
+    await rm(root, { recursive: true, force: true })
+  })
+})
 
 describe('a place inside the repo', () => {
   it('is any path under it, there yet or not, and nothing that leads out', async () => {
@@ -466,6 +565,45 @@ describe('what it prints', () => {
     assert.equal(eventLine({ type: 'said', text: '   ' }, hub), undefined)
   })
 
+  it('reads an agent’s to-do list as its plan, once each time it changes: Claude Code’s, Codex’s and its own', () => {
+    const reader = new StreamReader()
+    const todo = (id: string, todos: unknown) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'TodoWrite', input: { todos } }] } })
+    reader.line(todo('p1', [{ content: 'Find the bug', status: 'in_progress', activeForm: 'Finding it' }, { content: 'Fix it', status: 'pending' }]))
+    reader.line(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'ok' }] } }))
+    const first = reader.take()
+    assert.deepEqual(first.plan, [{ text: 'Find the bug', done: false }, { text: 'Fix it', done: false }])
+    assert.equal(first.doing, 'Finding it', 'what it’s doing now, as Claude Code words it')
+    assert.deepEqual(first.steps, [], 'not a step')
+    assert.equal(reader.take().plan, undefined, 'sent once, until it changes')
+    reader.line(todo('p2', [{ content: 'Find the bug', status: 'completed' }, { content: 'Fix it', status: 'in_progress' }]))
+    reader.line(todo('p3', 'not a list'))
+    const second = reader.take()
+    assert.deepEqual(second.plan, [{ text: 'Find the bug', done: true }, { text: 'Fix it', done: false }], 'the last good one')
+    assert.equal(second.doing, 'Fix it', 'a step without its -ing words goes by its own')
+    reader.line(todo('p4', [{ content: 'Find the bug', status: 'completed' }, { content: 'Fix it', status: 'completed' }]))
+    assert.equal(reader.take().doing, undefined, 'nothing under way')
+
+    // Codex's todo_list, as it starts and as it's updated.
+    const codex = new StreamReader()
+    codex.line(JSON.stringify({ type: 'item.started', item: { id: 'i1', type: 'todo_list', items: [{ text: 'Read the code', completed: false }] } }))
+    codex.line(JSON.stringify({ type: 'item.updated', item: { id: 'i1', type: 'todo_list', items: [{ text: 'Read the code', completed: true }, { text: 'Change it', completed: false }] } }))
+    const fromCodex = codex.take()
+    assert.deepEqual(fromCodex.plan, [{ text: 'Read the code', done: true }, { text: 'Change it', done: false }])
+    assert.equal(fromCodex.doing, 'Change it', 'Codex’s first step not done')
+
+    // Its own todo_write, through the stream it prints.
+    const own = new StreamReader()
+    own.line(eventLine({ type: 'call', call: call('c1', 'todo_write', { todos: [{ content: 'Reproduce it', status: 'completed' }, { content: 'Fix it with key sk-ant-api03-abcdefghijklmnop', status: 'pending' }] }) }, new Set())!)
+    assert.deepEqual(own.take().plan, [{ text: 'Reproduce it', done: true }, { text: 'Fix it with key sk-ant-…', done: false }], 'with secrets hidden, as steps are')
+  })
+
+  it('keeps its own plan with todo_write, and says how far it is', async () => {
+    assert.equal(todoTool.readOnly, true)
+    assert.equal(await todoTool.run({ todos: [{ content: 'A', status: 'completed' }, { content: 'B', status: 'in_progress' }, { content: 'C', status: 'pending' }] }), 'The plan has 3 steps, 1 done.')
+    await assert.rejects(() => todoTool.run({ todos: [] }), /Give the plan as todos/)
+    await assert.rejects(() => todoTool.run({}), /Give the plan as todos/)
+  })
+
   it('shows a background command, and reading and stopping it, as Claude Code’s, by the command’s name', () => {
     const reader = new StreamReader()
     for (const event of [
@@ -617,7 +755,7 @@ describe('a run', () => {
       assert.equal(asked[0].ask, 'Make the header green.')
       assert.ok(asked[0].system.startsWith('How to work: finish with complete_task.\n\n'))
       assert.ok(asked[0].system.includes(workRules(true)))
-      assert.deepEqual(asked[0].tools, ['read_file', 'list_files', 'search', 'edit_file', 'write_file', 'run', 'command_output', 'stop_command', 'complete_task'])
+      assert.deepEqual(asked[0].tools, ['read_file', 'list_files', 'search', 'edit_file', 'write_file', 'run', 'command_output', 'stop_command', 'web_fetch', 'todo_write', 'complete_task'])
 
       const reader = new StreamReader()
       for (const line of printed) reader.line(line)

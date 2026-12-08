@@ -2648,12 +2648,14 @@ export class Runner {
 
   /** Steps and words since the last time, onto the card (a tool printing plain text has its lines as words). */
   private async relay(cardId: string, reader: StreamReader, final = false) {
-    const { steps, said } = reader.take(final)
+    const { steps, said, plan, doing } = reader.take(final)
     const summary = reader.summary
-    if (!steps.length && !said.length && !(final && (summary.cost !== undefined || summary.minutes !== undefined || summary.tokens !== undefined))) return
+    if (!steps.length && !said.length && !plan && !(final && (summary.cost !== undefined || summary.minutes !== undefined || summary.tokens !== undefined))) return
     try {
       await this.call('report_progress', {
         id: cardId,
+        ...(plan ? { plan } : {}),
+        ...(doing && !final ? { doing } : {}),
         steps: steps.map((s) => ({ tool: s.tool, text: s.text || s.tool, result: s.result })),
         said: said.length ? said.join('\n\n').slice(0, 2000) : undefined,
         ...(final && summary.cost !== undefined ? { cost: summary.cost } : {}),
