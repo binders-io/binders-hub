@@ -1933,7 +1933,9 @@ export class Runner {
    * debrief says so on the card.
    */
   async debrief(job: DebriefJSON): Promise<void> {
-    const settings = { ...(await this.settings()), effort: job.effort }
+    // As hard as the person asked it to reason, or as its agent is set to.
+    const base = await this.settings()
+    const settings = { ...base, effort: job.effort ?? base.effort }
     const mcp = this.usesMcp(settings)
     this.log(`${job.asked_by ?? 'Someone'} asked for a debrief of “${job.title}”.`)
     const doing = (text: string) => this.call('send_debrief', { id: job.id, doing: short(text, 120) }).catch(() => {})
@@ -2031,7 +2033,8 @@ export class Runner {
    * without Binders' tools gets the diff in its prompt and writes the findings as JSON, which the runner sends.
    */
   async challenge(job: ChallengeJSON): Promise<void> {
-    const settings = { ...(await this.settings()), effort: job.effort }
+    const base = await this.settings()
+    const settings = { ...base, effort: job.effort ?? base.effort }
     const mcp = this.usesMcp(settings)
     this.log(`${job.asked_by ?? 'Someone'} asked for a Challenge of “${job.title}”.`)
     const doing = (text: string) => this.call('send_challenge', { id: job.id, doing: short(text, 120) }).catch(() => {})
@@ -3566,7 +3569,7 @@ export class Runner {
     const full = settings.access === 'full'
     const model = toolModel(settings)
     const session = this.sessions.get(key)
-    const effort = (settings as RunnerSettings & { effort?: Effort }).effort
+    const effort = settings.effort
     const plain = (command: string, args: string[], env: Record<string, string> = {}) => ({ command, args, shell: false, env })
     switch (settings.tool) {
       case 'claude': {

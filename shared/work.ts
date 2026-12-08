@@ -2,7 +2,7 @@ import type { AgentEnv } from './agentEnv.ts'
 import { atLeast, tools, type AgentTool } from './agents.ts'
 import { sharedTreesSince } from './sharedTree.ts'
 import { trashKept } from './notes.ts'
-import { withTestResult, type Challenge, type Debrief, type TestResult, type WorktreeDiff } from './changeSet.ts'
+import { withTestResult, type Challenge, type Debrief, type Effort, type TestResult, type WorktreeDiff } from './changeSet.ts'
 import { runsKept, type Schedule, type ScheduleRun } from './schedule.ts'
 import type { Listener } from './listen.ts'
 // The work: cards on a binder's board, the agents that take them, their pull requests, the change sets those are
@@ -76,6 +76,12 @@ export interface RunnerSettings {
    * the owner's own under that name can't stand in for the agent's: the run is still the agent's, by its token.
    */
   mcpName?: string
+  /**
+   * How hard its model reasons over its cards and chats, for a tool that takes it (`reasons`): low answers sooner and
+   * writes fewer tokens, high takes longer over a hard problem. None: its model's own default. A debrief or Challenge
+   * that asks its own reasons as that asks.
+   */
+  effort?: Effort
   /** A card that runs longer is stopped and put back. */
   timeoutMinutes: number
   /** Minutes without a word from the agent before its run is stopped as stuck (15): a model it can't reach, a prompt

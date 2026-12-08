@@ -6,6 +6,7 @@ import { isListening, isOnline, useClock, useHub, usePresence, useStore, runnerP
 import { agentRepos, asksOf, builderOf, usualRules, defaultRunner, runnerShown, toolForProvider, type RunnerSettings } from '../../../shared/work.ts'
 import { endpointTools, type AgentEnv } from '../../../shared/agentEnv.ts'
 import { accessLines, accessNames, atLeast, restartSince, toolInfo, tools, type Access, type AgentTool } from '../../../shared/agents.ts'
+import { efforts, type Effort } from '../../../shared/changeSet.ts'
 import { call } from '../data/api'
 import { ToolIcon } from '../components/ToolIcon'
 import { AgentPulse } from '../components/AgentPulse'
@@ -31,6 +32,9 @@ import { ModelPicker } from '../components/InferenceProviders'
 import type { CatalogueModel } from '../../../shared/inference.ts'
 import { Dialog, EmptyState, Field, Guided, MenuButton, More, PageHeader, Section, type GuidedOption, type GuidedStep, type MenuItem } from '../kit'
 import { useMayChangeBinder, useMayManageBinder } from './settings/access'
+
+/** How hard an agent's model reasons, as its settings say it. */
+const effortNames: Record<Effort, string> = { low: 'Low', medium: 'Medium', high: 'High' }
 
 /** What an agent shows as, from the tool its runner starts. */
 const providerFor = (tool: AgentTool): Provider => (tool === 'codex' ? 'openai' : tool === 'custom' || tool === 'binders' ? 'other' : tool)
@@ -433,7 +437,7 @@ function AgentCard({ agent, onEdit, onModel, onToken, onRevoke, onStart, onCloud
             <dt>Access</dt>
             <dd className="agent-access">{shortAccess[run.access]}</dd>
             <dt>Runner</dt>
-            <dd className="runner-facts">{[`${run.parallel ?? 3} at once`, `${run.timeoutMinutes} min a card`, agent.runnerSeen && `version ${agent.runnerSeen.version}`].filter(Boolean).join(' · ')}</dd>
+            <dd className="runner-facts">{[`${run.parallel ?? 3} at once`, `${run.timeoutMinutes} min a card`, run.effort && toolInfo(run.tool).reasons && `${run.effort} reasoning`, agent.runnerSeen && `version ${agent.runnerSeen.version}`].filter(Boolean).join(' · ')}</dd>
             {run.workspace && <><dt>Folder</dt><dd className="mono">{run.workspace}</dd></>}
           </dl>
         </More>
@@ -703,6 +707,14 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
                   )}
                   <Field label="Time limit, minutes"><input id="runner-timeout" type="number" min={1} max={1440} value={runner.timeoutMinutes} onChange={(e) => setRun({ timeoutMinutes: Number(e.target.value) })} /></Field>
                 </div>
+                {tool.reasons && (
+                  <Field label="How hard it reasons" hint="For its cards and chats. Low answers sooner and writes fewer tokens. A debrief or Challenge asks its own.">
+                    <select id="runner-effort" value={runner.effort ?? ''} onChange={(e) => setRun({ effort: efforts.find((x) => x === e.target.value) as Effort | undefined })}>
+                      <option value="">Its model’s default</option>
+                      {efforts.map((x) => <option key={x} value={x}>{effortNames[x]}</option>)}
+                    </select>
+                  </Field>
+                )}
                 <Field label="Cards at once" group hint="Each in a worktree and branch of its own, never in your own checkout. Several agents can also work the same board.">
                   <div className="segmented" role="radiogroup" id="runner-parallel">
                     {[1, 2, 3, 4, 6, 8].map((n) => (
@@ -835,6 +847,14 @@ function AgentForm({ agent, onCancel, onDone, onMade }: { agent?: Agent; onCance
                 )}
                 <Field label="Time limit, minutes"><input id="runner-timeout" type="number" min={1} max={1440} value={runner.timeoutMinutes} onChange={(e) => setRun({ timeoutMinutes: Number(e.target.value) })} /></Field>
               </div>
+              {tool.reasons && (
+                <Field label="How hard it reasons" hint="For its cards and chats. Low answers sooner and writes fewer tokens. A debrief or Challenge asks its own.">
+                  <select id="runner-effort" value={runner.effort ?? ''} onChange={(e) => setRun({ effort: efforts.find((x) => x === e.target.value) as Effort | undefined })}>
+                    <option value="">Its model’s default</option>
+                    {efforts.map((x) => <option key={x} value={x}>{effortNames[x]}</option>)}
+                  </select>
+                </Field>
+              )}
               <Field label="Cards at once" group hint="Each in a worktree and branch of its own, never in your own checkout. Several agents can also work the same board.">
                 <div className="segmented" role="radiogroup" id="runner-parallel">
                   {[1, 2, 3, 4, 6, 8].map((n) => (

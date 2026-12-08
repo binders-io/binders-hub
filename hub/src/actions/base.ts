@@ -2,7 +2,7 @@ import { tools } from '../../../shared/agents.ts'
 import { cleanEnv, endpointTools, envProblem } from '../../../shared/agentEnv.ts'
 import { barredBecause, type AgentReach } from '../reach.ts'
 import type { Change } from '../../../shared/state.ts'
-import { cardChangeSet, type AskedEffort, type BlastRadius, type BlastSymbol, cardsOfSet, setChangeSet, setOfCard, type Challenge, type Debrief } from '../../../shared/changeSet.ts'
+import { cardChangeSet, efforts, type AskedEffort, type BlastRadius, type BlastSymbol, cardsOfSet, setChangeSet, setOfCard, type Challenge, type Debrief } from '../../../shared/changeSet.ts'
 import { allowRule, binderRepos, defaultRunner, type Activity, type Agent, type Card, type ChangeSet, type PullRequest, type RunnerSettings } from '../../../shared/work.ts'
 import type { GitHub } from '../github.ts'
 import { Refused, type Actor, type Hub } from '../hub.ts'
@@ -98,11 +98,15 @@ export function checkedRunner(runner: Partial<RunnerSettings>): RunnerSettings {
   const mcpName = runner.mcpName?.trim() || undefined
   // No two underscores together: Claude Code names a server's tools mcp__<server>__<tool>, and couldn't tell where the name ends.
   if (mcpName && (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(mcpName) || mcpName.includes('__'))) throw new Refused('The name Claude Code knows Binders’ server by is letters, digits, hyphens and underscores, such as binders-hub.')
+  // How hard its model reasons over its cards, for a tool that can be told: its model's own default when none is set.
+  const effort = runner.effort === undefined || runner.effort === null || (runner.effort as string) === '' ? undefined : runner.effort
+  if (effort !== undefined && !efforts.includes(effort)) throw new Refused('How hard it reasons is low, medium or high, or its model’s own default.')
+  const reasons = effort && tools.find((t) => t.id === tool)?.reasons ? effort : undefined
   // Variables its runs get on its machine: checked here and again by the runner, a secret only ever read there.
   const env = cleanEnv(runner.env)
   const envWrong = envProblem(env)
   if (envWrong) throw new Refused(envWrong)
-  return { tool, access, timeoutMinutes, ...(mcpName ? { mcpName } : {}), ...(modelUrl ? { modelUrl } : {}), ...(env.length ? { env } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
+  return { tool, access, timeoutMinutes, ...(mcpName ? { mcpName } : {}), ...(modelUrl ? { modelUrl } : {}), ...(env.length ? { env } : {}), ...(runner.held ? { held: true } : {}), ...(runner.cli ? { cli: true } : {}), ...(runner.live ? { live: true } : {}), ...(idle !== undefined ? { idleMinutes: idle } : {}), ...(reasons ? { effort: reasons } : {}), parallel, worktrees: true, model: runner.model?.trim() || undefined, command: tool === 'custom' ? runner.command!.trim() : undefined, workspace: runner.workspace?.trim() || undefined, ...(runner.commitAs === 'app' ? { commitAs: 'app' as const } : {}), ...(allow.length ? { allow } : {}) }
 }
 
 /** What every part of the hub's actions stands on: the hub, GitHub, and finding what an action is about. */

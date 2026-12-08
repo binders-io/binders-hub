@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, tmpdir, totalmem } from 'node:os'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -80,13 +80,71 @@ export async function inside(root: string, given: string) {
   return wanted
 }
 
+/**
+ * The most memory one command may hold, in bytes: a quarter of the machine's, and never less than 8 GB, or what
+ * BINDERS_COMMAND_MEMORY_GB says (0: no limit). A model's check that builds something without end (on the benchmark,
+ * `list(permutations(range(176)))`) fills a machine in seconds, and on one that serves a model, the model goes with it.
+ */
+export function commandMemoryMost(env: NodeJS.ProcessEnv = process.env, machine = totalmem()): number {
+  const said = env.BINDERS_COMMAND_MEMORY_GB?.trim()
+  if (said && Number.isFinite(Number(said)) && Number(said) >= 0) return Number(said) * 2 ** 30
+  return Math.max(8 * 2 ** 30, machine / 4)
+}
+
+/**
+ * What a process group holds in memory now, in bytes: all of its processes together. On Linux from /proc, as a
+ * container may have no ps; elsewhere as ps says. Nothing when neither can say: a sandbox can refuse to start ps.
+ */
+async function groupMemory(group: number): Promise<number | undefined> {
+  if (process.platform === 'linux') {
+    try {
+      let bytes = 0
+      for (const name of await fs.readdir('/proc')) {
+        if (!/^\d+$/.test(name)) continue
+        try {
+          const stat = await fs.readFile(`/proc/${name}/stat`, 'utf8')
+          // After the name in parentheses: state, parent, group.
+          if (Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2]) !== group) continue
+          const rss = /^VmRSS:\s+(\d+)\s+kB/m.exec(await fs.readFile(`/proc/${name}/status`, 'utf8'))
+          bytes += rss ? Number(rss[1]) * 1024 : 0
+        } catch {
+          // Gone while it was looked at.
+        }
+      }
+      return bytes
+    } catch {
+      // No /proc: ask ps.
+    }
+  }
+  return new Promise((resolve) => {
+    try {
+      execFile('ps', ['-axo', 'pgid=,rss='], { maxBuffer: 16 * 2 ** 20 }, (err, out) => {
+        if (err) return resolve(undefined)
+        let kib = 0
+        for (const line of out.split('\n')) {
+          const [g, rss] = line.trim().split(/\s+/)
+          if (Number(g) === group) kib += Number(rss) || 0
+        }
+        resolve(kib * 1024)
+      })
+    } catch {
+      // Refused at once (spawn EPERM in a macOS sandbox).
+      resolve(undefined)
+    }
+  })
+}
+
 /** Runs a command and gives what it printed, cut to its end when it's long; kills it, and what it started, when it takes too long. */
 /**
  * Runs a command line with a shell. `out` is all it printed, as a person at a terminal would see it; `printed` is its
- * output alone, without what it said on the side (warnings), for a tool that reads its results.
+ * output alone, without what it said on the side (warnings), for a tool that reads its results. It's stopped when it
+ * takes too long, or when it and what it started hold more memory than `memory` (commandMemoryMost), looked at twice a
+ * second: `tooBig` says how much it held.
  */
-export function command(line: string, cwd: string, options: { ms: number; env?: NodeJS.ProcessEnv; most?: number }): Promise<{ code: number | null; out: string; printed: string; timedOut: boolean }> {
+export function command(line: string, cwd: string, options: { ms: number; env?: NodeJS.ProcessEnv; most?: number; memory?: number; memoryOf?: (group: number) => Promise<number | undefined> }): Promise<{ code: number | null; out: string; printed: string; timedOut: boolean; tooBig?: number }> {
   const most = options.most ?? 30_000
+  const memory = options.memory ?? commandMemoryMost()
+  const memoryOf = options.memoryOf ?? groupMemory
   return new Promise((resolve) => {
     const windows = process.platform === 'win32'
     const child = spawn(windows ? 'cmd' : 'sh', windows ? ['/d', '/s', '/c', line] : ['-c', line], { cwd, env: options.env ?? process.env, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -116,10 +174,28 @@ export function command(line: string, cwd: string, options: { ms: number; env?: 
       stop('SIGTERM')
       setTimeout(() => stop('SIGKILL'), 3000).unref()
     }, options.ms)
+    // Its memory, in its own process group (all it started is in it): stopped at once past the most, as it can grow by
+    // gigabytes a second. Where its memory can't be read, it runs as it did before there was a most.
+    let tooBig: number | undefined
+    let looking = false
+    const watch = windows || !child.pid || !(memory > 0) ? undefined : setInterval(() => {
+      if (looking) return
+      looking = true
+      const held = (async () => memoryOf(child.pid!))().catch(() => undefined)
+      void held.then((bytes) => {
+        looking = false
+        if (bytes === undefined) return clearInterval(watch)
+        if (bytes > memory && tooBig === undefined) {
+          tooBig = bytes
+          stop('SIGKILL')
+        }
+      })
+    }, 500)
     const done = (code: number | null) => {
       clearTimeout(timer)
+      if (watch) clearInterval(watch)
       const fit = (text: string) => (text.length > most ? `(Its first ${text.length - most} characters were left out.)\n${text.slice(-most)}` : text)
-      resolve({ code, out: fit(out), printed: fit(printed), timedOut })
+      resolve({ code, out: fit(out), printed: fit(printed), timedOut, ...(tooBig !== undefined ? { tooBig } : {}) })
     }
     child.on('error', (err) => { out += `\n${err.message}`; done(null) })
     child.on('close', done)
@@ -353,8 +429,12 @@ export function repoTools(root: string, access: 'full' | 'edits', env: NodeJS.Pr
         if (!line.trim()) throw new Error('Say what to run.')
         const seconds = Math.min(600, Math.max(1, Math.floor(Number(given.timeout_seconds) || 120)))
         // $TMPDIR always names a folder it may write in, as its rules tell it to keep scratch files there.
-        const ran = await command(line, root, { ms: seconds * 1000, env: { ...forCommands, TMPDIR: forCommands.TMPDIR || tmpdir() } })
-        return `${ran.timedOut ? `It was stopped after ${seconds} seconds.` : `It ended with ${ran.code ?? 'a signal'}.`}\n${ran.out.trim() || '(It printed nothing.)'}`
+        const ran = await command(line, root, { ms: seconds * 1000, env: { ...forCommands, TMPDIR: forCommands.TMPDIR || tmpdir() }, memory: commandMemoryMost(forCommands) })
+        const gb = (bytes: number) => `${bytes < 10 * 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) : Math.round(bytes / 2 ** 30)} GB`
+        const ended = ran.tooBig !== undefined
+          ? `It was stopped: it held more than ${gb(commandMemoryMost(forCommands))} of memory (${gb(ran.tooBig)}). Check with less: a smaller input, or a loop with an end.`
+          : ran.timedOut ? `It was stopped after ${seconds} seconds.` : `It ended with ${ran.code ?? 'a signal'}.`
+        return `${ended}\n${ran.out.trim() || '(It printed nothing.)'}`
       },
     })
   }

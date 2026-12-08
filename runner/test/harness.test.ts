@@ -21,7 +21,7 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
+import { command, commandMemoryMost, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
@@ -278,6 +278,57 @@ describe('the conversation, as it’s sent', () => {
     assert.equal(texts.at(-1), `11:${'x'.repeat(2000)}`)
     assert.equal(texts.slice(-8).every((text) => text.length === text.indexOf(':') + 1 + 2000), true)
     assert.equal((turns[1] as Extract<LoopTurn, { role: 'tool' }>).results[0].text.length, 2002, 'the conversation itself isn’t changed')
+  })
+})
+
+describe('a command’s memory', () => {
+  // On the benchmark a model's check built list(permutations(range(176))): it took a Mac from 204 GB free to none in
+  // 20 seconds, and the model server on it went down with it.
+  const gb = 2 ** 30
+  it('is at most a quarter of the machine’s, never less than 8 GB, or what BINDERS_COMMAND_MEMORY_GB says', () => {
+    assert.equal(commandMemoryMost({}, 512 * gb), 128 * gb)
+    assert.equal(commandMemoryMost({}, 16 * gb), 8 * gb)
+    assert.equal(commandMemoryMost({ BINDERS_COMMAND_MEMORY_GB: '2' }, 512 * gb), 2 * gb)
+    assert.equal(commandMemoryMost({ BINDERS_COMMAND_MEMORY_GB: '0' }, 512 * gb), 0, 'no limit')
+    assert.equal(commandMemoryMost({ BINDERS_COMMAND_MEMORY_GB: 'lots' }, 512 * gb), 128 * gb)
+  })
+
+  it('stops a command, and what it started, that holds more, and says so to the model', async () => {
+    // Grows by 16 MB every 50 ms, up to 1.5 GB, and waits: stopped long before.
+    const grow = `node -e "const held = []; const t = setInterval(() => { held.push(Buffer.alloc(16 * 2 ** 20, 1)); if (held.length > 96) clearInterval(t) }, 50); setTimeout(() => {}, 20000)"`
+    const started = Date.now()
+    const ran = await command(`echo starting; ${grow}`, process.cwd(), { ms: 30_000, memory: 200 * 2 ** 20 })
+    assert.ok(ran.tooBig! > 200 * 2 ** 20 && ran.tooBig! < 1024 * 2 ** 20, `stopped at ${ran.tooBig}`)
+    assert.ok(Date.now() - started < 15_000, 'stopped as it grew, not when it ended')
+    assert.equal(ran.timedOut, false)
+    assert.match(ran.out, /starting/)
+
+    const { dir, remove } = await repo()
+    try {
+      const run = tool(repoTools(dir, 'full', { ...process.env, BINDERS_COMMAND_MEMORY_GB: '0.2' }), 'run')
+      assert.match(await run({ command: grow }), /^It was stopped: it held more than 0\.2 GB of memory \(0\.\d GB\)\. Check with less/)
+      assert.equal(await run({ command: 'echo small' }), 'It ended with 0.\nsmall', 'one that holds little runs as before')
+    } finally {
+      await remove()
+    }
+  })
+})
+
+describe('a command whose memory can’t be read', () => {
+  // In a macOS sandbox that won't start ps, the first version of the most crashed the agent at its first command.
+  it('runs as before, whether looking fails at once, later or says nothing, and isn’t asked again', async () => {
+    for (const memoryOf of [
+      () => { throw new Error('spawn EPERM') },
+      () => Promise.reject(new Error('ps: no such file')),
+      () => Promise.resolve(undefined),
+    ]) {
+      let asked = 0
+      const ran = await command('sleep 1.6; echo finished', process.cwd(), { ms: 10_000, memory: 2 ** 20, memoryOf: () => { asked++; return memoryOf() as Promise<number | undefined> } })
+      assert.equal(ran.code, 0)
+      assert.equal(ran.out, 'finished\n')
+      assert.equal(ran.tooBig, undefined)
+      assert.equal(asked, 1, 'it stops looking once it can’t')
+    }
   })
 })
 

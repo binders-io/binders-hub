@@ -37,6 +37,12 @@ export interface Sent {
   effort: boolean
   /** Levels it refused while taking others (inferd takes low and high, not medium): those are left to its default. */
   effortsRefused?: Effort[]
+  /**
+   * What its server put on its calls and replies besides OpenAI's fields (`extras`), sent back with them: Gemini's
+   * thought signatures, which a Gemini 3 model refuses the next step without, and OpenRouter's reasoning blocks. A
+   * server that refuses them, none.
+   */
+  extras?: boolean
 }
 export const sendAll: Sent = { length: 'max_tokens', reasoning: true, stream: true, tools: true, effort: true }
 
@@ -51,6 +57,7 @@ export function lengthFieldAfter(field: LengthField, refusal: string): LengthFie
 
 /** What to send next after a server refused a request for something in it, or undefined when it was something else. */
 export function sentAfter(sent: Sent, refusal: string, asked?: Effort): Sent | undefined {
+  if (sent.extras !== false && /extra_content|reasoning_details/i.test(refusal)) return { ...sent, extras: false }
   // Before reasoning: "reasoning_effort" names both. A refusal naming other levels is of the one asked for, which isn't
   // asked again; one naming none, of the field.
   if (sent.effort && /reasoning[_ .-]?effort/i.test(refusal)) {
@@ -70,6 +77,56 @@ export function sentAfter(sent: Sent, refusal: string, asked?: Effort): Sent | u
  * with no memory of why, and the server's cache of the conversation so far stops at its last reply.
  */
 export const reasoningOf = (raw: unknown) => (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as { reasoning?: unknown }).reasoning === 'string' ? (raw as { reasoning: string }).reasoning : undefined)
+
+/**
+ * What a server put on a reply besides OpenAI's own fields, kept with it (`raw`) to go back as it came: on each call by
+ * its id (Gemini's thought signature is on the first call of a step, in `extra_content.google.thought_signature`), and
+ * on the message itself, by field: Gemini's `extra_content`, and OpenRouter's `reasoning_details`, the model's reasoning
+ * blocks as it gave them (a Claude's signed thinking, a Gemini's encrypted thoughts), which go back unchanged.
+ */
+export interface Extras {
+  calls?: Record<string, unknown>
+  message?: { extra_content?: unknown; reasoning_details?: unknown[] }
+}
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+export const extrasOf = (raw: unknown): Extras | undefined => {
+  if (!isObject(raw)) return undefined
+  const calls = isObject(raw.calls) && Object.keys(raw.calls).length ? raw.calls : undefined
+  const given = isObject(raw.message) ? raw.message : {}
+  const message = { ...(given.extra_content !== undefined ? { extra_content: given.extra_content } : {}), ...(Array.isArray(given.reasoning_details) && given.reasoning_details.length ? { reasoning_details: given.reasoning_details } : {}) }
+  const onMessage = Object.keys(message).length ? message : undefined
+  return calls || onMessage ? { ...(calls ? { calls } : {}), ...(onMessage ? { message: onMessage } : {}) } : undefined
+}
+
+/**
+ * The extras of an older turn when its reasoning is cut to make room: Gemini's signatures stay (on its calls, and its
+ * encrypted reasoning blocks), the reasoning it wrote out doesn't.
+ */
+export function extrasCut(raw: unknown): Extras | undefined {
+  const extras = extrasOf(raw)
+  if (!extras?.message?.reasoning_details) return extras
+  const kept = extras.message.reasoning_details.filter((d) => isObject(d) && d.type === 'reasoning.encrypted')
+  const message = { ...extras.message, ...(kept.length ? { reasoning_details: kept } : {}) }
+  if (!kept.length) delete message.reasoning_details
+  return extrasOf({ ...extras, message })
+}
+
+/**
+ * A reasoning block as it streams in, joined to the ones before it: pieces of one block (the same index and kind) are
+ * one block, their text joined and their other fields as the latest piece has them; another block follows them.
+ */
+function joinedDetails(details: Record<string, unknown>[], piece: unknown) {
+  if (!isObject(piece)) return
+  const same = typeof piece.index === 'number' ? details.find((d) => d.index === piece.index && d.type === piece.type) : undefined
+  if (!same) {
+    details.push({ ...piece })
+    return
+  }
+  for (const [key, value] of Object.entries(piece)) {
+    if (value === undefined || value === null) continue
+    same[key] = ['text', 'summary', 'data'].includes(key) && typeof same[key] === 'string' && typeof value === 'string' ? same[key] + value : value
+  }
+}
 
 /**
  * Its tools in words, for a model whose server won't take them in the request: how to call one, written in its reply,
@@ -107,9 +164,12 @@ export function chatBody(model: string, { system, turns, tools, effort }: { syst
   }
   for (const turn of turns) {
     const reasoning = turn.role === 'assistant' && sent.reasoning ? reasoningOf(turn.raw) : undefined
+    const extras = turn.role === 'assistant' && native && sent.extras !== false ? extrasOf(turn.raw) : undefined
+    // Its reasoning blocks go back in place of its reasoning in words: they're the same reasoning.
+    const words = extras?.message?.reasoning_details ? undefined : reasoning
     if (turn.role === 'user') person(turn.text)
     else if (turn.role === 'assistant' && !native) messages.push({ role: 'assistant', content: [turn.text, callsInWords(turn.calls)].filter(Boolean).join('\n\n') || null, ...(reasoning ? { reasoning_content: reasoning } : {}) })
-    else if (turn.role === 'assistant') messages.push({ role: 'assistant', content: turn.text || null, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(turn.calls.length ? { tool_calls: turn.calls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) } })) } : {}) })
+    else if (turn.role === 'assistant') messages.push({ role: 'assistant', content: turn.text || null, ...(words ? { reasoning_content: words } : {}), ...(extras?.message ?? {}), ...(turn.calls.length ? { tool_calls: turn.calls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) }, ...(extras?.calls?.[call.id] !== undefined ? { extra_content: extras.calls[call.id] } : {}) })) } : {}) })
     else if (!native) person(turn.results.map((result) => (result.failed ? `${result.name} failed: ${result.text}` : `What ${result.name} returned:\n${result.text}`)).join('\n\n'))
     else for (const result of turn.results) messages.push({ role: 'tool', tool_call_id: result.id, content: result.failed ? `It failed: ${result.text}` : result.text })
   }
@@ -133,14 +193,16 @@ export async function readChat(response: Response, onDelta?: (delta: Delta) => v
   let finish: string | undefined
   let usage: ChatAnswer['usage']
   let model: string | undefined
-  const calls: { id?: string; function: { name?: string; arguments: string } }[] = []
+  const calls: { id?: string; function: { name?: string; arguments: string }; extra_content?: unknown }[] = []
+  let extra: unknown
+  const details: Record<string, unknown>[] = []
   const decoder = new TextDecoder()
   let buffer = ''
   const take = (line: string) => {
     if (!line.startsWith('data:')) return
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') return
-    let chunk: { model?: string; usage?: ChatAnswer['usage']; choices?: { delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string | null }[] }
+    let chunk: { model?: string; usage?: ChatAnswer['usage']; choices?: { delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; extra_content?: unknown; reasoning_details?: unknown[]; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string }; extra_content?: unknown }[] }; finish_reason?: string | null }[] }
     try { chunk = JSON.parse(data) } catch { return }
     model ??= chunk.model
     if (chunk.usage) usage = chunk.usage
@@ -157,12 +219,15 @@ export async function readChat(response: Response, onDelta?: (delta: Delta) => v
       content += delta.content
       onDelta?.({ kind: 'text', text: delta.content })
     }
+    if (delta.extra_content !== undefined && delta.extra_content !== null) extra = merged(extra, delta.extra_content)
+    if (Array.isArray(delta.reasoning_details)) for (const piece of delta.reasoning_details) joinedDetails(details, piece)
     for (const call of delta.tool_calls ?? []) {
       const at = call.index ?? calls.length
       calls[at] ??= { function: { arguments: '' } }
       if (call.id) calls[at].id = call.id
       if (call.function?.name) calls[at].function.name = (calls[at].function.name ?? '') + call.function.name
       if (call.function?.arguments) calls[at].function.arguments += call.function.arguments
+      if (call.extra_content !== undefined && call.extra_content !== null) calls[at].extra_content = merged(calls[at].extra_content, call.extra_content)
     }
   }
   for await (const piece of response.body as unknown as AsyncIterable<Uint8Array>) {
@@ -173,15 +238,26 @@ export async function readChat(response: Response, onDelta?: (delta: Delta) => v
   }
   take(buffer)
   return {
-    choices: [{ message: { content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(calls.length ? { tool_calls: calls.filter(Boolean) } : {}) }, finish_reason: finish }],
+    choices: [{ message: { content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(extra !== undefined ? { extra_content: extra } : {}), ...(details.length ? { reasoning_details: details } : {}), ...(calls.length ? { tool_calls: calls.filter(Boolean) } : {}) }, finish_reason: finish }],
     ...(usage ? { usage } : {}),
     ...(model ? { model } : {}),
   }
 }
 
+/**
+ * Extra fields as they come in pieces of a streamed reply: objects joined key by key (a later piece's value for a key
+ * replaces an earlier one's, unless both are objects), anything else as the later piece has it.
+ */
+function merged(was: unknown, piece: unknown): unknown {
+  if (!isObject(was) || !isObject(piece)) return piece
+  const out: Record<string, unknown> = { ...was }
+  for (const [key, value] of Object.entries(piece)) out[key] = key in out ? merged(out[key], value) : value
+  return out
+}
+
 /** What such a server answers with, as far as a step reads it. */
 export interface ChatAnswer {
-  choices?: { message?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string }[]
+  choices?: { message?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; extra_content?: unknown; reasoning_details?: unknown[]; tool_calls?: { id?: string; function?: { name?: string; arguments?: string }; extra_content?: unknown }[] }; finish_reason?: string }[]
   usage?: { prompt_tokens?: number; completion_tokens?: number }
   model?: string
 }
@@ -231,12 +307,16 @@ export function stepFrom(answer: ChatAnswer | undefined, tools: string[] = []): 
     let input: unknown = {}
     // What a model wrote for a tool's arguments may not be JSON: the tool is then called with them as they are, and says so.
     try { input = call.function.arguments ? JSON.parse(call.function.arguments) : {} } catch { input = { unreadable: call.function.arguments } }
-    return [{ id: call.id || `call-${n}`, name: call.function.name, input }]
+    return [{ id: call.id || `call-${n}`, name: call.function.name, input, extra: call.extra_content ?? undefined }]
   })
   // None read out by its server: the ones it wrote in its text, in its own format.
   const written = read.length || !said.includes('<tool_call>') ? undefined : callsInText(said, tools)
-  const calls = written ? written.calls.map((call, n) => ({ id: `call-text-${n}`, ...call })) : read
+  const calls = written ? written.calls.map((call, n) => ({ id: `call-text-${n}`, ...call })) : read.map(({ extra: _, ...call }) => call)
   const text = written ? written.text : said
   const stop: Step['stop'] = choice?.finish_reason === 'content_filter' ? 'refused' : choice?.finish_reason === 'length' ? 'length' : calls.length ? 'tools' : 'end'
-  return { text, calls, stop, ...(answer?.usage ? { usage: { in: answer.usage.prompt_tokens ?? 0, out: answer.usage.completion_tokens ?? 0 } } : {}), ...(reasoning ? { raw: { reasoning } } : {}) }
+  // What its server put on its calls and its message besides OpenAI's fields, to go back with them.
+  const onCalls = written ? [] : read.filter((call) => call.extra !== undefined).map((call) => [call.id, call.extra] as const)
+  const onMessage = extrasOf({ message: { extra_content: choice?.message?.extra_content ?? undefined, reasoning_details: choice?.message?.reasoning_details } })?.message
+  const raw = { ...(reasoning ? { reasoning } : {}), ...(onCalls.length ? { calls: Object.fromEntries(onCalls) } : {}), ...(onMessage ? { message: onMessage } : {}) }
+  return { text, calls, stop, ...(answer?.usage ? { usage: { in: answer.usage.prompt_tokens ?? 0, out: answer.usage.completion_tokens ?? 0 } } : {}), ...(Object.keys(raw).length ? { raw } : {}) }
 }

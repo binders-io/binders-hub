@@ -1,5 +1,5 @@
 import type { LoopTurn } from './agent.ts'
-import { reasoningOf } from './openaiStep.ts'
+import { extrasCut, extrasOf, reasoningOf } from './openaiStep.ts'
 import { responsesItems } from './openaiResponses.ts'
 
 // A long conversation, made to fit what's sent to its model: an agent on a machine (the runner) and one the hub runs
@@ -10,7 +10,7 @@ export const conversationMost = 400_000
 
 /** How big a conversation is, as it’s sent: its words, its calls, what its tools returned and its reasoning. */
 function sizeOf(all: LoopTurn[]) {
-  return all.reduce((sum, turn) => sum + (turn.role === 'tool' ? turn.results.reduce((n, r) => n + r.text.length, 0) : turn.text.length + (turn.role === 'assistant' ? JSON.stringify(turn.calls).length + (reasoningOf(turn.raw)?.length ?? 0) + (responsesItems(turn.raw) ? JSON.stringify(turn.raw).length : 0) : 0)), 0)
+  return all.reduce((sum, turn) => sum + (turn.role === 'tool' ? turn.results.reduce((n, r) => n + r.text.length, 0) : turn.text.length + (turn.role === 'assistant' ? JSON.stringify(turn.calls).length + (reasoningOf(turn.raw)?.length ?? 0) + (extrasOf(turn.raw) ? JSON.stringify(extrasOf(turn.raw)).length : 0) + (responsesItems(turn.raw) ? JSON.stringify(turn.raw).length : 0) : 0)), 0)
 }
 
 /** The conversation with its turns before `upTo` cut: their reasoning dropped, and what their tools returned cut to its first lines. */
@@ -19,7 +19,9 @@ function cutBefore(turns: LoopTurn[], upTo: number): LoopTurn[] {
     if (i >= upTo) return turn
     // Its reasoning dropped: what it said and called, as plain words and calls (a Responses API step's items name the
     // reasoning they came with, and can't go back without it).
-    if (turn.role === 'assistant') return reasoningOf(turn.raw) || responsesItems(turn.raw)?.some((item) => item.type === 'reasoning') ? { ...turn, raw: undefined } : turn
+    // What its server put on its calls (Gemini's thought signatures) stays, as do encrypted reasoning blocks: a Gemini 3
+    // model refuses calls without them. Reasoning in words, as text or blocks, goes.
+    if (turn.role === 'assistant') return responsesItems(turn.raw)?.some((item) => item.type === 'reasoning') ? { ...turn, raw: undefined } : reasoningOf(turn.raw) || extrasOf(turn.raw)?.message?.reasoning_details ? { ...turn, raw: extrasCut(turn.raw) } : turn
     if (turn.role !== 'tool') return turn
     return { ...turn, results: turn.results.map((r) => (r.text.length > 400 ? { ...r, text: `${r.text.slice(0, 300)}\n(The rest of what this returned was left out, to make room. Ask again if it’s needed.)` } : r)) }
   })

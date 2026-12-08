@@ -120,6 +120,30 @@ describe('setting up an agent is short', () => {
       await waitFor(() => expect(saved).toHaveLength(1))
       expect((saved[0] as { repos: string[] }).repos).toEqual([])
     })
+
+    it('sets how hard its model reasons over its cards, under Runner, for a tool that can be told', async () => {
+      await opened('Quick', { runner: run })
+      const saved = standInRoute('PATCH', `/api/agents/${agent.id}`, () => ({}))
+      const dialog = screen.getByRole('dialog', { name: 'Edit Quick' })
+      fireEvent.click(within(dialog).getByRole('tab', { name: 'Runner' }))
+      const picker = within(dialog).getByRole('combobox', { name: /How hard it reasons/ }) as HTMLSelectElement
+      expect(picker.value).toBe('')
+      expect([...picker.options].map((o) => o.textContent)).toEqual(['Its model’s default', 'Low', 'Medium', 'High'])
+      fireEvent.change(picker, { target: { value: 'low' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect((saved[0] as { runner: { effort?: string } }).runner.effort).toBe('low')
+    })
+
+    it('has no reasoning to set for a tool that can’t be told, and says it on the card of one set to low', async () => {
+      const dialog = within(await opened('Open', { runner: { ...run, tool: 'opencode' } }))
+      fireEvent.click(dialog.getByRole('tab', { name: 'Runner' }))
+      expect(dialog.queryByRole('combobox', { name: /How hard it reasons/ })).toBeNull()
+      cleanup()
+      standInHub(() => hubState({ agents: [{ ...agent, name: 'Quick', runner: { ...run, effort: 'low' } }] }))
+      await mount(<Agents />)
+      expect(screen.getByRole('heading', { name: 'Quick' }).closest('article')!.querySelector('.runner-facts')!.textContent).toContain('low reasoning')
+    })
   })
 
   it('says in a line what each access level lets it do without asking', async () => {

@@ -64,6 +64,14 @@ describe('a model server on the agent’s machine', () => {
     assert.equal(checkedRunner({ tool: 'codex', modelUrl: 'http://127.0.0.1:8000', model: 'x' }).modelUrl, undefined)
   })
 
+  it('keeps how hard its model reasons for a tool that can be told, and leaves it to the model otherwise', () => {
+    for (const tool of ['claude', 'codex', 'binders'] as const) assert.equal(checkedRunner({ tool, effort: 'low' }).effort, 'low')
+    assert.equal(checkedRunner({ tool: 'opencode', effort: 'high' }).effort, undefined)
+    assert.equal(checkedRunner({ tool: 'claude' }).effort, undefined)
+    assert.equal(checkedRunner({ tool: 'claude', effort: '' as never }).effort, undefined)
+    assert.throws(() => checkedRunner({ tool: 'claude', effort: 'max' as never }), /low, medium or high/)
+  })
+
   it('keeps the agent’s variables once checked, and refuses ones that can’t be used', () => {
     assert.deepEqual(checkedRunner({ tool: 'claude', env: [{ name: 'HTTPS_PROXY', value: 'http://proxy:3128' }] }).env, [{ name: 'HTTPS_PROXY', value: 'http://proxy:3128' }])
     assert.equal(checkedRunner({ tool: 'claude', env: [] }).env, undefined)

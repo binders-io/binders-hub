@@ -22,11 +22,13 @@ export interface ToolInfo {
   noTerminal?: string
   /** Models it takes, when they're fixed names; otherwise the runner lists them on the machine. */
   models?: string[]
+  /** How hard its model reasons can be set for its runs: Claude Code's thinking budget, Codex's reasoning effort, Binders' own agent's. */
+  reasons?: boolean
 }
 
 export const tools: ToolInfo[] = [
-  { id: 'claude', name: 'Claude Code', by: 'Anthropic', command: 'claude', mcp: true, access: ['full', 'auto', 'edits'], tried: true, models: ['opus', 'sonnet', 'haiku'] },
-  { id: 'codex', name: 'Codex', by: 'OpenAI', command: 'codex', mcp: true, access: ['full', 'edits'], tried: true },
+  { id: 'claude', name: 'Claude Code', by: 'Anthropic', command: 'claude', mcp: true, access: ['full', 'auto', 'edits'], tried: true, models: ['opus', 'sonnet', 'haiku'], reasons: true },
+  { id: 'codex', name: 'Codex', by: 'OpenAI', command: 'codex', mcp: true, access: ['full', 'edits'], tried: true, reasons: true },
   { id: 'opencode', name: 'OpenCode', by: 'SST', command: 'opencode', mcp: true, access: ['full', 'edits'], tried: true },
   { id: 'dsh', name: 'DeepSeek Harness', by: 'DeepSeek', command: 'dsh', mcp: true, access: ['full'], tried: true, noTerminal: 'DeepSeek Harness has no terminal app to open: its releases come with a headless mode, which takes this agent’s cards, and a web app (dsh web).' },
   { id: 'copilot', name: 'Copilot CLI', by: 'GitHub', command: 'copilot', mcp: true, access: ['full', 'edits'], tried: true },
@@ -39,7 +41,7 @@ export const tools: ToolInfo[] = [
   { id: 'qwen', name: 'Qwen Code', by: 'Alibaba', command: 'qwen', mcp: false, access: ['full', 'edits'], tried: false },
   // Binders' own: the runner itself does the work in the repo, and the hub takes each step of the agent's model
   // (runner/src/harness.ts), so there's no command to find on the machine and no model key there.
-  { id: 'binders', name: 'Binders', by: 'Your own model', command: '', mcp: true, access: ['full', 'edits'], tried: true, noTerminal: 'Binders’ own agent has no terminal app to open: it works its cards in the repo, and the hub takes each step of its model.' },
+  { id: 'binders', name: 'Binders', by: 'Your own model', command: '', mcp: true, access: ['full', 'edits'], tried: true, noTerminal: 'Binders’ own agent has no terminal app to open: it works its cards in the repo, and the hub takes each step of its model.', reasons: true },
   { id: 'custom', name: 'My own command', by: 'Anything that takes a prompt', command: '', mcp: false, access: ['full'], tried: true },
 ]
 
