@@ -3628,7 +3628,8 @@ export class Runner {
         // Its model on this machine, when its owner gave one: asked from here. Otherwise the hub takes each step.
         const here = settings.modelUrl && model ? ['--model-url', settings.modelUrl, '--model', model] : []
         // Its session, when it's carrying one on (an answer, or what a person wrote): kept on this machine by the session's id.
-        return plain(process.execPath, [...process.execArgv, main, 'work', '--dir', dir, '--access', full ? 'full' : 'edits', ...here, ...(session ? ['--resume', session] : []), prompt])
+        // How hard it thinks, when its job asks (a debrief's or a Challenge's reasoning).
+        return plain(process.execPath, [...process.execArgv, main, 'work', '--dir', dir, '--access', full ? 'full' : 'edits', ...here, ...(session ? ['--resume', session] : []), ...(effort ? ['--effort', effort] : []), prompt])
       }
       default: {
         if (process.platform === 'win32') {

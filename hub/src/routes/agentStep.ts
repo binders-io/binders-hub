@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { LoopTurn, ToolSpec } from '../../../shared/agent.ts'
+import { efforts } from '../../../shared/changeSet.ts'
 import type { Context } from './context.ts'
 import { typingMost, typingTo } from '../typing.ts'
 
@@ -43,14 +44,16 @@ export async function agentStepRoutes(app: FastifyInstance, context: Context) {
     const agent = space?.hub.state.agents.find((a) => a.id === known.id && !a.revoked)
     if (!space || !agent) return reply.code(401).send({ error: 'This hub doesn’t know that token.' })
     if (!space.endpoints) return reply.code(422).send({ error: 'This Binder can’t lend an agent a model.' })
-    const body = (request.body ?? {}) as { system?: unknown; turns?: unknown; tools?: unknown; card?: unknown }
+    const body = (request.body ?? {}) as { system?: unknown; turns?: unknown; tools?: unknown; card?: unknown; effort?: unknown }
     if (typeof body.system !== 'string' || body.system.length > most.system) return reply.code(400).send({ error: 'A step needs its instructions, as text.' })
     if (!Array.isArray(body.turns) || !body.turns.length || body.turns.length > most.turns || !body.turns.every(isTurn)) return reply.code(400).send({ error: 'A step needs the conversation so far.' })
     if (!Array.isArray(body.tools) || body.tools.length > most.tools || !body.tools.every(isTool)) return reply.code(400).send({ error: 'A step’s tools each need a name, a description and the shape of what they take.' })
     // The card it's working, when its runner names it: its reply is shown there as it comes.
     const card = typeof body.card === 'string' ? space.hub.state.cards.find((c) => c.id === body.card && c.agentId === agent.id && c.stage === 'working') : undefined
     const writing = card ? typingTo(space.hub, card.id) : undefined
-    const input = { system: body.system, turns: body.turns, tools: body.tools, ...(writing ? { onDelta: writing.piece } : {}) }
+    // How hard it thinks, when its job asks (a debrief's or a Challenge's reasoning): anything else is left to the model.
+    const effort = efforts.find((e) => e === body.effort)
+    const input = { system: body.system, turns: body.turns, tools: body.tools, ...(effort ? { effort } : {}), ...(writing ? { onDelta: writing.piece } : {}) }
     if (request.headers['x-binders-step'] === 'held') {
       reply.hijack()
       const out = reply.raw

@@ -60,3 +60,30 @@ describe('a server that won’t take tools in the request', () => {
     assert.deepEqual(stepFrom(said(body.messages[2].content!), ['get_task']).calls.map((c) => [c.name, c.input]), [['get_task', { id: 'c1' }]])
   })
 })
+
+describe('how hard a model thinks, when its job says', () => {
+  const turns = [{ role: 'user' as const, text: 'Go.' }]
+  const effortOf = (body: unknown) => (body as { reasoning_effort?: string }).reasoning_effort
+
+  it('asks for it as reasoning_effort, and leaves it out when no job says', () => {
+    assert.equal(effortOf(chatBody('m', { system: 'Work.', turns, tools: [], effort: 'low' })), 'low')
+    assert.equal('reasoning_effort' in chatBody('m', { system: 'Work.', turns, tools: [] }), false)
+  })
+
+  it('leaves a level the server refuses to its default, and asks for the others still: inferd takes low and high, not medium', () => {
+    const inferd = 'The model server at 127.0.0.1:8300 answered 400. Unexpected reasoning effort medium. Supported efforts are xhigh, high, low and off.'
+    const after = sentAfter(sendAll, inferd, 'medium')!
+    assert.deepEqual(after.effortsRefused, ['medium'])
+    assert.equal(effortOf(chatBody('m', { system: 'Work.', turns, tools: [], effort: 'medium' }, after)), undefined)
+    assert.equal(effortOf(chatBody('m', { system: 'Work.', turns, tools: [], effort: 'low' }, after)), 'low')
+    // Refused again for the same level: something else was wrong, and the field goes.
+    assert.equal(sentAfter(after, inferd, 'medium')!.effort, false)
+  })
+
+  it('leaves it out for good when the server takes no effort at all', () => {
+    const after = sentAfter(sendAll, 'Unrecognized request argument supplied: reasoning_effort', 'high')!
+    assert.equal(after.effort, false)
+    assert.equal(after.reasoning, true, 'its reasoning still goes back')
+    assert.equal(effortOf(chatBody('m', { system: 'Work.', turns, tools: [], effort: 'high' }, after)), undefined)
+  })
+})

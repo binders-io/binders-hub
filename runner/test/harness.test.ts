@@ -21,7 +21,7 @@ import { Webhooks } from '../../hub/src/webhooks.ts'
 import { BrainSettingsStore } from '../../hub/src/brain/settings.ts'
 import { EndpointAgents } from '../../hub/src/agent/endpoint.ts'
 import { Runner } from '../src/runner.ts'
-import { command, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, work, workRules } from '../src/harness.ts'
+import { command, eventLine, failedBecause, fitted, fitting, globSpec, globTest, hearing, hubModel, inside, machineModel, reminder, repoTools, runsTests, sessionTurns, testedBeforeDone, thinking, work, workRules } from '../src/harness.ts'
 import { Desk } from '../src/desk.ts'
 import { stepFrom } from '../../shared/openaiStep.ts'
 import { hideSecrets, StreamReader } from '../src/stream.ts'
@@ -523,7 +523,7 @@ describe('a run', () => {
 
 describe('the agent’s model, by way of the hub', () => {
   const answering = (answers: { status: number; body: unknown }[]) => {
-    const seen: { url: string; auth?: string; body: { system: string; turns: unknown[]; tools: unknown[] } }[] = []
+    const seen: { url: string; auth?: string; body: { system: string; turns: unknown[]; tools: unknown[]; effort?: string } }[] = []
     const send = (async (url: string | URL | Request, init?: RequestInit) => {
       seen.push({ url: String(url), auth: (init?.headers as Record<string, string>)?.authorization, body: JSON.parse(String(init?.body)) })
       const next = answers[Math.min(seen.length - 1, answers.length - 1)]
@@ -537,6 +537,16 @@ describe('the agent’s model, by way of the hub', () => {
     const { seen, send } = answering([{ status: 200, body: says('Done.') }])
     assert.deepEqual(await hubModel('http://hub.test/', 'bnd_token', send).step(input), says('Done.'))
     assert.deepEqual({ url: seen[0].url, auth: seen[0].auth, system: seen[0].body.system }, { url: 'http://hub.test/api/agent/step', auth: 'Bearer bnd_token', system: 'Work.' })
+    assert.equal('effort' in seen[0].body, false, 'no effort when no job says')
+  })
+
+  it('asks the hub for as hard a think as its job says, on every step', async () => {
+    const { seen, send } = answering([{ status: 200, body: says('One.') }, { status: 200, body: says('Two.') }])
+    const model = thinking(hubModel('http://hub.test', 'bnd_token', send), 'low')
+    await model.step(input)
+    await model.step({ ...input, effort: 'high' })
+    assert.deepEqual(seen.map((s) => s.body.effort), ['low', 'high'], 'a step that says otherwise keeps its own')
+    assert.equal(thinking(hubModel('http://hub.test', 'bnd_token', send), undefined).label, 'the agent’s model, by way of the hub')
   })
 
   it('says what the hub said when the model couldn’t be asked, and doesn’t ask again for what won’t change', async () => {

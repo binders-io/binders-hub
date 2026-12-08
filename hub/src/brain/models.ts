@@ -390,7 +390,7 @@ export class ClaudeModel implements BrainModel {
    * One step with tools. What Claude said before goes back as it came (its own blocks, thinking included), and what a
    * tool returned goes as a tool result, marked when it failed.
    */
-  async step({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
+  async step({ system, turns, tools, effort, onDelta, signal }: StepInput): Promise<Step> {
     const messages: Anthropic.Beta.BetaMessageParam[] = turns.map((turn): Anthropic.Beta.BetaMessageParam => {
       if (turn.role === 'user') return { role: 'user', content: turn.text }
       if (turn.role === 'tool') return { role: 'user', content: turn.results.map((result) => ({ type: 'tool_result' as const, tool_use_id: result.id, content: result.text, ...(result.failed ? { is_error: true } : {}) })) }
@@ -407,8 +407,9 @@ export class ClaudeModel implements BrainModel {
       max_tokens: this.asks.most,
       ...fallback,
       ...(adaptive && binds ? { betas: [...(fallback.betas ?? []), bindingBeta] } : {}),
-      // Coding is work the model does better for thinking more: high, where the API's default is medium on some models.
-      ...(this.asks.effort ? { output_config: { effort: 'high' as const } } : {}),
+      // Coding is work the model does better for thinking more: high unless its agent says otherwise, where the API's
+      // default is medium on some models.
+      ...(this.asks.effort ? { output_config: { effort: effort ?? 'high' } } : {}),
       ...(adaptive ? { thinking: { type: 'adaptive' as const, display: 'summarized' as const, ...(binds ? { block_binding: { prefix_mismatch_behavior: 'drop_block' as const } } : {}) } } : {}),
       // The instructions, the tools and the conversation so far are cached: each step of an agent's run reads them again
       // from the cache, where it would read the whole of them at full price and speed.
@@ -680,13 +681,13 @@ export class OpenAICompatibleModel implements BrainModel {
   }
 
   /** One step in the Responses API, asked again a few times as a chat step is. */
-  private async responseStep({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
+  private async responseStep({ system, turns, tools, effort, onDelta, signal }: StepInput): Promise<Step> {
     const what = `The model server at ${serverName(this.base, this.via)}`
     const streamed = !!onDelta && !this.via
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.responsesSent, stream: streamed && this.responsesSent.stream }
-        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true, signal)
+        const response = await reach(at(this.base, 'responses'), this.apiKey, responsesBody(this.model, { system, turns, tools, effort }, sent), stepMost, what, this.via, true, signal)
         let answer: ResponsesAnswer
         try {
           answer = await readResponses(response, sent.stream ? onDelta : undefined)
@@ -707,7 +708,7 @@ export class OpenAICompatibleModel implements BrainModel {
     }
   }
 
-  private async chatStep({ system, turns, tools, onDelta, signal }: StepInput): Promise<Step> {
+  private async chatStep({ system, turns, tools, effort, onDelta, signal }: StepInput): Promise<Step> {
     const what = `The model server at ${serverName(this.base, this.via)}`
     // Its reply as it comes when someone is watching, read straight from the server: a model on one of your machines
     // answers whole, through that machine's link.
@@ -716,7 +717,7 @@ export class OpenAICompatibleModel implements BrainModel {
     for (let attempt = 0; ; attempt++) {
       try {
         const sent = { ...this.sent, stream: streamed && this.sent.stream }
-        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools }, sent), stepMost, what, this.via, true, signal)
+        const response = await reach(at(this.base, 'chat/completions'), this.apiKey, chatBody(this.model, { system, turns, tools, effort }, sent), stepMost, what, this.via, true, signal)
         try {
           answer = await readChat(response, sent.stream ? onDelta : undefined)
         } catch {
@@ -724,7 +725,7 @@ export class OpenAICompatibleModel implements BrainModel {
         }
         break
       } catch (err) {
-        const next = err instanceof BrainUnavailable && /answered 400\./.test(err.message) ? sentAfter(this.sent, err.message) : undefined
+        const next = err instanceof BrainUnavailable && /answered 400\./.test(err.message) ? sentAfter(this.sent, err.message, effort) : undefined
         if (next) {
           this.sent = next
           attempt--

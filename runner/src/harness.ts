@@ -9,6 +9,7 @@ import { runLoop, type LoopEvent, type LoopLimits, type LoopTurn, type Step, typ
 import { chatBody, readChat, sendAll, sentAfter, stepFrom, type Sent } from '../../shared/openaiStep.ts'
 import { patientFetch } from '../../shared/patientFetch.ts'
 import { fitting } from '../../shared/fitting.ts'
+import { efforts, type Effort } from '../../shared/changeSet.ts'
 import { ask as askDesk, framed } from './desk.ts'
 
 // Binders' own agent for a card that needs code: `binders-runner work`, started by the runner like any other tool. What
@@ -367,9 +368,9 @@ export function hubModel(hubUrl: string, token: string, send: typeof fetch = pat
   const fit = fitting()
   return {
     label: 'the agent’s model, by way of the hub',
-    step: async ({ system, turns, tools }) => {
+    step: async ({ system, turns, tools, effort }) => {
       // The card it's working: the hub shows its reply there as the model writes it.
-      const body = JSON.stringify({ system, turns: fit(turns), tools, ...(card ? { card } : {}) })
+      const body = JSON.stringify({ system, turns: fit(turns), tools, ...(card ? { card } : {}), ...(effort ? { effort } : {}) })
       for (let attempt = 0; ; attempt++) {
         let response: Response
         try {
@@ -461,7 +462,7 @@ export function machineModel(baseUrl: string, model: string, key?: string, send:
         }
         const said = (await response.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 300)
         // A server that won't take the reply's length in that field, or the reasoning back: asked without it, from now on.
-        const next = response.status === 400 ? sentAfter(sent, said) : undefined
+        const next = response.status === 400 ? sentAfter(sent, said, input.effort) : undefined
         if (next) {
           sent = next
           body = bodyNow()
@@ -507,6 +508,13 @@ export interface WorkOptions {
   env?: NodeJS.ProcessEnv
   /** The session of an earlier run to carry on, as its init event named it: its conversation goes on with this prompt. */
   resume?: string
+  /** How hard its model thinks, when its job asks (a debrief's or a Challenge's reasoning): each step says so. */
+  effort?: Effort
+}
+
+/** A model asked to think as hard as a job says, on every step that doesn't say otherwise. */
+export function thinking(model: StepModel, effort: Effort | undefined): StepModel {
+  return effort ? { label: model.label, step: (input) => model.step({ ...input, effort: input.effort ?? effort }) } : model
 }
 
 // Its sessions ---------------------------------------------------------------------------------------------------------
@@ -645,7 +653,7 @@ export async function work(options: WorkOptions): Promise<number> {
     const keeper = sessionKeeper(session, env)
     print(JSON.stringify({ type: 'system', subtype: 'init', session_id: session, cwd: options.dir, tools: [...repo, ...hub.tools].map((tool) => tool.spec.name), permissionMode: options.access === 'full' ? 'bypassPermissions' : 'acceptEdits' }))
     const outcome = await runLoop({
-      model: options.model ?? hubModel(options.hubUrl, options.token, patientFetch, env.BINDERS_CARD),
+      model: thinking(options.model ?? hubModel(options.hubUrl, options.token, patientFetch, env.BINDERS_CARD), options.effort),
       system: [hub.instructions, workRules(options.access === 'full', hub.tools.length > 0)].filter(Boolean).join('\n\n'),
       ask: options.prompt,
       tools: checked.tools,
@@ -688,6 +696,7 @@ export async function workCommand(args: string[], env: NodeJS.ProcessEnv = proce
   let modelName: string | undefined
   let standalone = false
   let resume: string | undefined
+  let effort: Effort | undefined
   const rest: string[] = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--dir' && args[i + 1]) dir = args[++i]
@@ -696,6 +705,7 @@ export async function workCommand(args: string[], env: NodeJS.ProcessEnv = proce
     else if (args[i] === '--model' && args[i + 1]) modelName = args[++i]
     else if (args[i] === '--standalone') standalone = true
     else if (args[i] === '--resume' && args[i + 1]) resume = args[++i]
+    else if (args[i] === '--effort' && args[i + 1]) effort = efforts.find((e) => e === args[++i])
     else rest.push(args[i])
   }
   const prompt = rest.join(' ').trim()
@@ -703,10 +713,10 @@ export async function workCommand(args: string[], env: NodeJS.ProcessEnv = proce
   const model = modelUrl && modelName ? machineModel(modelUrl, modelName, env.BINDERS_MODEL_KEY?.trim() || undefined) : undefined
   if (standalone) {
     if (!model || !prompt) {
-      process.stderr.write('binders-runner work --standalone --model-url <address> --model <name> [--dir <folder>] [--access full|edits] <prompt>\n')
+      process.stderr.write('binders-runner work --standalone --model-url <address> --model <name> [--dir <folder>] [--access full|edits] [--effort low|medium|high] <prompt>\n')
       return 2
     }
-    return work({ dir, hubUrl: '', token: '', access, prompt, env, model, hub: { instructions: '', tools: [] }, ...(resume ? { resume } : {}) })
+    return work({ dir, hubUrl: '', token: '', access, prompt, env, model, hub: { instructions: '', tools: [] }, ...(resume ? { resume } : {}), ...(effort ? { effort } : {}) })
   }
   const hubUrl = env.BINDERS_URL
   const token = env.BINDERS_TOKEN
@@ -718,5 +728,5 @@ export async function workCommand(args: string[], env: NodeJS.ProcessEnv = proce
     process.stderr.write('Say what to work on: binders-runner work [--dir <folder>] [--access full|edits] <prompt>\n')
     return 2
   }
-  return work({ dir, hubUrl, token, access, prompt, env, ...(model ? { model } : {}), ...(resume ? { resume } : {}) })
+  return work({ dir, hubUrl, token, access, prompt, env, ...(model ? { model } : {}), ...(resume ? { resume } : {}), ...(effort ? { effort } : {}) })
 }

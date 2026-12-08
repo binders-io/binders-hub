@@ -194,6 +194,12 @@ describe('a step of an agent’s model, taken by the hub for an agent on a machi
       const sent = good.seen.slice(before)
       assert.ok(sent.length >= 1 && sent.every((s) => s.auth === 'Bearer az-key-789'))
       assert.deepEqual((sent.at(-1)!.body.messages as { role: string; content: string }[]).map((m) => [m.role, m.content]), [['system', 'Work in the repo.'], ['user', 'Fix the header.']])
+      assert.equal('reasoning_effort' in sent.at(-1)!.body, false, 'its server’s own effort, when no job says')
+      // A debrief asked at low reasoning: its runner says so on each step, and the model is asked for that.
+      assert.equal((await step(url, made.token, { ...asked, effort: 'low' })).status, 200)
+      assert.equal(good.seen.at(-1)!.body.reasoning_effort, 'low')
+      assert.equal((await step(url, made.token, { ...asked, effort: 'max' })).status, 200)
+      assert.equal('reasoning_effort' in good.seen.at(-1)!.body, false, 'a level it doesn’t know is left out')
     } finally {
       await good.close()
       await set.close()

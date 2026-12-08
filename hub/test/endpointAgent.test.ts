@@ -20,13 +20,13 @@ const foundry: AgentEndpoint = { kind: 'openai', baseUrl: 'https://acme.openai.a
 
 /** A model that plays a script once for each piece of work it's given, and keeps what it was asked. */
 function scripted() {
-  const asked: { system: string; turns: LoopTurn[]; tools: ToolSpec[] }[] = []
+  const asked: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; effort?: string }[] = []
   let play: (turns: LoopTurn[], n: number) => Step = () => says('Nothing to do.')
   let n = 0
   const model: StepModel = {
     label: 'scripted',
     step: async (input) => {
-      asked.push({ system: input.system, turns: structuredClone(input.turns), tools: input.tools })
+      asked.push({ system: input.system, turns: structuredClone(input.turns), tools: input.tools, ...(input.effort ? { effort: input.effort } : {}) })
       // A new piece of work starts with one turn: the count begins again.
       if (input.turns.length === 1) n = 0
       const step = play(input.turns, n++)
@@ -275,6 +275,54 @@ describe('an agent that is a model, run by the hub', () => {
       await until(() => !!set.cardNow(card.id).needsYou)
       assert.equal(set.cardNow(card.id).needsYou, 'Which name: Aurora or Borealis?')
       assert.equal(set.cardNow(card.id).agentId, set.agent.id, 'it still holds the card')
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('writes its Log on the card as it works: what it says, the tools it used with what came back, and what its run took', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Sum up the first note', stage: 'ready', meantFor: set.agent.id })
+      let n = 0
+      set.model.step = async () => {
+        n++
+        if (n === 1) return { ...wants(call('c1', 'claim_task', { id: card.id })), usage: { in: 100, out: 10 } }
+        if (n === 2) return { text: 'Reading the note first.', calls: [call('c2', 'get_note', { id: 'n1' }), call('c3', 'get_note', { id: 'nowhere' })], stop: 'tools', usage: { in: 200, out: 20 } }
+        if (n === 3) return { ...wants(call('c4', 'complete_task', { id: card.id, summary: 'Summed it up.' })), usage: { in: 300, out: 30 } }
+        return { ...says('Summed it up.'), usage: { in: 400, out: 40 } }
+      }
+      await until(() => set.cardNow(card.id).activity.some((a) => a.kind === 'ran'))
+      const log = set.cardNow(card.id).activity.filter((a) => a.by === set.agent.id && ['said', 'step', 'ran'].includes(a.kind)).map((a) => [a.kind, a.tool ?? '', a.text, a.result ?? ''])
+      assert.deepEqual(log.map(([kind, tool, text]) => [kind, tool, text]), [
+        ['said', '', 'Reading the note first.'],
+        ['step', 'binders:get_note', 'n1'],
+        ['step', 'binders:get_note', 'nowhere'],
+        ['said', '', 'Summed it up.'],
+        ['ran', '', 'A run ended: 1,100 tokens · 1 min'],
+      ])
+      assert.match(log[1][3], /First note/, 'what came back')
+      assert.match(log[2][3], /^Failed: /)
+      assert.equal(set.cardNow(card.id).tokens, 1100)
+    } finally {
+      await set.close()
+    }
+  })
+
+  it('writes a debrief as hard as the person asked it to think, and works a card at its model’s own', async () => {
+    const set = await setUp()
+    try {
+      const card = await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Add a health check', stage: 'review' })
+      set.plays((_turns, n) => n === 0 ? wants(call('d1', 'send_debrief', { id: card.id, doing: 'Reading the Change Set' })) : says('Done.'))
+      await set.actions.askDebrief('ana', card.id, set.agent.id, 'high')
+      await until(() => set.asked.length >= 2)
+      assert.deepEqual(set.asked.map((a) => a.effort), ['high', 'high'], 'every step of it')
+
+      const before = set.asked.length
+      set.plays(() => says('Nothing to do.'))
+      await set.actions.createCard({ kind: 'user', login: 'ana' }, { binderId: 'b1', title: 'Write a note', stage: 'ready', meantFor: set.agent.id })
+      await until(() => set.asked.length > before)
+      assert.equal(set.asked[before].effort, undefined)
     } finally {
       await set.close()
     }

@@ -76,6 +76,14 @@ describe('the reasoning a person asks for', () => {
     assert.equal(runner.commandFor({ tool: 'claude', access: 'full', timeoutMinutes: 60, effort: 'high' }, 'k', '/tmp', undefined, 'Go').env.MAX_THINKING_TOKENS, '32000')
     assert.equal(runner.commandFor({ tool: 'claude', access: 'full', timeoutMinutes: 60 }, 'k', '/tmp', undefined, 'Go').env.MAX_THINKING_TOKENS, undefined)
   })
+
+  it('gives Binders’ own agent the effort too, before its prompt, and nothing when none is asked', async () => {
+    const { Runner } = await import('../src/runner.ts')
+    const runner = new Runner({ hubUrl: 'http://hub.test', token: 'bnd_x', workspace: '/tmp' }) as unknown as { commandFor: (settings: object, key: string, dir: string, mcp: string | undefined, prompt: string) => { args: string[] } }
+    const asked = runner.commandFor({ tool: 'binders', access: 'full', timeoutMinutes: 60, effort: 'low' }, 'k', '/tmp', undefined, 'Go').args
+    assert.deepEqual(asked.slice(-3), ['--effort', 'low', 'Go'])
+    assert.ok(!runner.commandFor({ tool: 'binders', access: 'full', timeoutMinutes: 60 }, 'k', '/tmp', undefined, 'Go').args.includes('--effort'))
+  })
 })
 
 describe('OpenCode', () => {

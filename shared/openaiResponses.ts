@@ -1,4 +1,5 @@
 import type { LoopTurn, Step, ToolSpec } from './agent.ts'
+import type { Effort } from './changeSet.ts'
 import { replyMost, type Delta } from './openaiStep.ts'
 
 // One step of the loop (agent.ts) as OpenAI's Responses API takes it: the API OpenAI's newer models are asked in (GPT-5
@@ -14,11 +15,15 @@ export interface ResponsesSent {
   reasoning: boolean
   /** Asked for as it's written (server-sent events); a server that refuses it, all at once. */
   stream: boolean
+  /** The effort it's asked to think with (`reasoning.effort`), when one is given; a server that refuses it, none. */
+  effort: boolean
 }
-export const responsesSendAll: ResponsesSent = { reasoning: true, stream: true }
+export const responsesSendAll: ResponsesSent = { reasoning: true, stream: true, effort: true }
 
 /** What to send next after a server refused a request for something in it, or undefined when it was something else. */
 export function responsesSentAfter(sent: ResponsesSent, refusal: string): ResponsesSent | undefined {
+  // Before reasoning: "reasoning.effort" names both.
+  if (sent.effort && /effort/i.test(refusal)) return { ...sent, effort: false }
   if (sent.reasoning && /include|encrypted|reasoning/i.test(refusal)) return { ...sent, reasoning: false }
   if (sent.stream && /stream/i.test(refusal)) return { ...sent, stream: false }
   return undefined
@@ -43,7 +48,7 @@ export const responsesItems = (raw: unknown): ResponsesItem[] | undefined => {
 }
 
 /** What's sent for a step: its instructions, the conversation so far as items, and the tools as functions. */
-export function responsesBody(model: string, { system, turns, tools }: { system: string; turns: LoopTurn[]; tools: ToolSpec[] }, sent: ResponsesSent = responsesSendAll) {
+export function responsesBody(model: string, { system, turns, tools, effort }: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; effort?: Effort }, sent: ResponsesSent = responsesSendAll) {
   const input: ResponsesItem[] = []
   for (const turn of turns) {
     if (turn.role === 'user') input.push({ role: 'user', content: turn.text })
@@ -65,6 +70,7 @@ export function responsesBody(model: string, { system, turns, tools }: { system:
     store: false,
     ...(sent.reasoning ? { include: ['reasoning.encrypted_content'] } : {}),
     max_output_tokens: replyMost,
+    ...(effort && sent.effort ? { reasoning: { effort } } : {}),
     stream: sent.stream,
     ...(tools.length ? { tools: tools.map((tool) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.input })) } : {}),
   }

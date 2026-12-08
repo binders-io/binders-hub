@@ -65,9 +65,11 @@ describe('a step in OpenAI’s Responses API', () => {
       { role: 'user', content: 'People wrote: use the brand green.' },
     ])
     assert.deepEqual(body.tools, [{ type: 'function', name: 'read_file', description: 'Reads a file.', parameters: tools[0].input }])
+    assert.equal('reasoning' in body, false, 'its effort is the model’s own, when no job says')
+    assert.deepEqual(responsesBody('gpt-5.5-codex', { system: 'Work.', turns, tools, effort: 'low' }).reasoning, { effort: 'low' })
 
     // Sent without reasoning, its step goes as plain words and calls: its own items name the reasoning they came with.
-    const plain = responsesBody('gpt-5.5-codex', { system: 'Work.', turns, tools }, { reasoning: false, stream: false })
+    const plain = responsesBody('gpt-5.5-codex', { system: 'Work.', turns, tools }, { reasoning: false, stream: false, effort: true })
     assert.equal('include' in plain, false)
     assert.deepEqual(plain.input[1], { type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"src/header.ts"}' })
   })

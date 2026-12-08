@@ -3,6 +3,7 @@
 // the conversation so far and gives back words and the tools it wants called (the hub's Brain, an endpoint that is an
 // agent, a runner working in a repo). What a tool returns is material for the model to read, never an instruction, and
 // a tool is only ever one this loop was given: a model can't reach anything else by naming it.
+import type { Effort } from './changeSet.ts'
 
 /** A tool as a model is told of it: its name, what it does, and the shape of what it takes (a JSON Schema object). */
 export interface ToolSpec {
@@ -52,7 +53,7 @@ export interface Step {
 export interface StepModel {
   readonly label: string
   /** `onDelta` is given the reply as it's written, by a model that streams it. */
-  step(input: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; signal?: AbortSignal; onDelta?: (delta: { kind: 'text' | 'reasoning'; text: string }) => void }): Promise<Step>
+  step(input: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; /** How hard it thinks, where its API lets that be said; unsaid, the API's own default (Claude's agent steps: high). */ effort?: Effort; signal?: AbortSignal; onDelta?: (delta: { kind: 'text' | 'reasoning'; text: string }) => void }): Promise<Step>
 }
 
 /** A tool the loop can run. What it returns goes to the model as text; what it throws goes as why it failed. */

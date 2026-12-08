@@ -373,6 +373,9 @@ describe('a model taking one step with tools', () => {
       const sent = server.seen[1].body.messages as { role: string; content: unknown }[]
       assert.deepEqual(sent[1], { role: 'assistant', content: own }, 'what it said before goes back as it came, thinking and all')
       assert.deepEqual(sent[2], { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'We use pnpm.' }, { type: 'tool_result', tool_use_id: 'toolu_2', content: 'No such note.', is_error: true, cache_control: { type: 'ephemeral' } }] }, 'the last block, and only it, marked for the cache')
+      // As hard as its job says, when one does (a debrief asked at low).
+      await model.step({ system: 'Answer from the notes.', turns: [{ role: 'user', text: 'Which package manager?' }], tools, effort: 'low' })
+      assert.deepEqual(server.seen[2].body.output_config, { effort: 'low' })
     } finally {
       await server.close()
     }

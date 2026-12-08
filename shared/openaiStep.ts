@@ -1,4 +1,5 @@
 import type { LoopTurn, Step, ToolSpec } from './agent.ts'
+import { efforts, type Effort } from './changeSet.ts'
 
 // One step of the loop (agent.ts) as OpenAI's chat API takes it, and as the servers that speak it do: Azure's and
 // Foundry's, vLLM, Ollama, LM Studio, a proxy in front of any of them. Only the shapes are here, what's sent and what
@@ -32,8 +33,12 @@ export interface Sent {
    * model writes each call in its reply, where it's read out (`callsInText`).
    */
   tools: boolean
+  /** The effort it's asked to think with (`reasoning_effort`), when one is given; a server that refuses it, none. */
+  effort: boolean
+  /** Levels it refused while taking others (inferd takes low and high, not medium): those are left to its default. */
+  effortsRefused?: Effort[]
 }
-export const sendAll: Sent = { length: 'max_tokens', reasoning: true, stream: true, tools: true }
+export const sendAll: Sent = { length: 'max_tokens', reasoning: true, stream: true, tools: true, effort: true }
 
 /** What a server says when it won't take tools in the request: vLLM's, llama.cpp's, Ollama's, and others' words for it. */
 const toolsRefused = /tool[ _-]?choice|tool[ _-]?call[ _-]?parser|--jinja|does(?:n['’]t| not) support (?:tools|tool[ _-]?(?:calls?|use|calling)|function[ _-]?call(?:s|ing)?)|(?:tools|tool[ _-]?calls?|tool use|tool calling|function[ _-]?calling) (?:is |are )?(?:not supported|unsupported|not enabled|not available)/i
@@ -45,7 +50,13 @@ export function lengthFieldAfter(field: LengthField, refusal: string): LengthFie
 }
 
 /** What to send next after a server refused a request for something in it, or undefined when it was something else. */
-export function sentAfter(sent: Sent, refusal: string): Sent | undefined {
+export function sentAfter(sent: Sent, refusal: string, asked?: Effort): Sent | undefined {
+  // Before reasoning: "reasoning_effort" names both. A refusal naming other levels is of the one asked for, which isn't
+  // asked again; one naming none, of the field.
+  if (sent.effort && /reasoning[_ .-]?effort/i.test(refusal)) {
+    const others = asked && !sent.effortsRefused?.includes(asked) && efforts.some((e) => e !== asked && new RegExp(`\\b${e}\\b`, 'i').test(refusal))
+    return others ? { ...sent, effortsRefused: [...(sent.effortsRefused ?? []), asked] } : { ...sent, effort: false }
+  }
   if (sent.reasoning && /reasoning/i.test(refusal)) return { ...sent, reasoning: false }
   if (sent.stream && /stream/i.test(refusal)) return { ...sent, stream: false }
   if (sent.tools && toolsRefused.test(refusal)) return { ...sent, tools: false }
@@ -85,7 +96,7 @@ const callsInWords = (calls: { name: string; input: unknown }[]) => calls.map((c
  * the request (`sent.tools` false), they're in its instructions, its calls are in what it said, what they returned comes
  * as a person's message, and a person's messages next to each other go as one (some models' templates take no two).
  */
-export function chatBody(model: string, { system, turns, tools }: { system: string; turns: LoopTurn[]; tools: ToolSpec[] }, sent: Sent = sendAll) {
+export function chatBody(model: string, { system, turns, tools, effort }: { system: string; turns: LoopTurn[]; tools: ToolSpec[]; effort?: Effort }, sent: Sent = sendAll) {
   const { length } = sent
   const native = sent.tools !== false
   const messages: Record<string, unknown>[] = [{ role: 'system', content: native || !tools.length ? system : `${system}\n\n${toolsInWords(tools)}` }]
@@ -102,7 +113,7 @@ export function chatBody(model: string, { system, turns, tools }: { system: stri
     else if (!native) person(turn.results.map((result) => (result.failed ? `${result.name} failed: ${result.text}` : `What ${result.name} returned:\n${result.text}`)).join('\n\n'))
     else for (const result of turn.results) messages.push({ role: 'tool', tool_call_id: result.id, content: result.failed ? `It failed: ${result.text}` : result.text })
   }
-  return { model, ...(sent.stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }), messages, ...(length === 'none' ? {} : { [length]: replyMost }), ...(native && tools.length ? { tools: tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input } })) } : {}) }
+  return { model, ...(sent.stream ? { stream: true, stream_options: { include_usage: true } } : { stream: false }), messages, ...(length === 'none' ? {} : { [length]: replyMost }), ...(effort && sent.effort !== false && !sent.effortsRefused?.includes(effort) ? { reasoning_effort: effort } : {}), ...(native && tools.length ? { tools: tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input } })) } : {}) }
 }
 
 /** A piece of a reply as it's written: what it says, or its reasoning. */
