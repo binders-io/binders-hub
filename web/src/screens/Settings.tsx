@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Bot, Boxes, Brain, ChevronLeft, ChevronRight, Cloud, History as HistoryIcon, Inbox, KeyRound, Plug, Server, SlidersHorizontal, Users, Workflow } from 'lucide-react'
 import { space } from '../data/space'
 import { useStore } from '../data/store'
-import { useRoute } from '../route'
 import { More, PageHeader } from '../kit'
 import { BrainPanel } from '../components/BrainPanel'
 import { Clouds } from './settings/Clouds'
@@ -33,20 +32,18 @@ const titleId = 'settings-title'
  * `#/settings/<section>`; with none, it's the one this browser last had open, and on a phone the list of them. Every
  * section starts the same way, with where you are, its name and one line, and its one main action, if it has one, at
  * the right of its name. What's yours rather than the binder's (who you're signed in as, your GitHub, your apps) is on
- * your account page.
+ * your account page. The section named is App's route's, passed in: the app goes by one address (see useRoute).
  */
-export function Settings() {
+export function Settings({ id }: { id?: string }) {
   const { state } = useStore()
-  const [route] = useRoute()
   const phone = usePhone()
   // Where a section's main action goes, once the header is drawn.
   const [place, setPlace] = useState<HTMLElement | null>(null)
-  const here = route.screen === 'settings'
   // Sections only the hub's admins have are General to anyone else, once the hub has said who you are.
   const hubAdmin = !!state.me?.hubAdmin
   const mayManage = state.me?.role === 'owner' || state.me?.role === 'admin'
-  const barred = (id: string | undefined) => !!state.me && !hubAdmin && !!sections.find((s) => s.id === id)?.hubAdmin
-  const named = here && isSection(route.id) ? route.id : undefined
+  const barred = (which: string | undefined) => !!state.me && !hubAdmin && !!sections.find((s) => s.id === which)?.hubAdmin
+  const named = isSection(id) ? id : undefined
   const wanted = barred(named) ? undefined : named
   const remembered = rememberedSection()
   // On a phone with no section named, the list of them; elsewhere, the one last open.
@@ -54,8 +51,8 @@ export function Settings() {
   useEffect(() => {
     if (wanted) rememberSection(wanted)
     // So Back moves between sections, rather than leaving a bare #/settings that stands for any of them.
-    else if (here && current) window.history.replaceState(window.history.state, '', sectionHref(current))
-  }, [here, wanted, current])
+    else if (current) window.history.replaceState(window.history.state, '', sectionHref(current))
+  }, [wanted, current])
   // A phone shows one thing at a time, so what comes up is read from its top.
   useEffect(() => {
     if (!phone || !wanted) return

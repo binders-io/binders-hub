@@ -49,6 +49,11 @@ export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: Option
     const admins = [...(firstGitHub()?.admins() ?? []), ...(options.admins ?? []), ...(hubOptions?.get().admins ?? [])].map((a) => a.toLowerCase())
     return admins.length ? admins.includes(login.toLowerCase()) : true
   }
+  /**
+   * Who may add an agent, in any binder: on a hub that lets only its admins (Settings → Agents), its admins; else anyone
+   * the binder lets (each route checks that). A person's own MCP client isn't an agent, and isn't asked about here.
+   */
+  const mayAddAgents = (login: string) => hubOptions?.get().addAgents !== 'admins' || isAdmin(login)
   /** Someone named as one of the hub's admins: not the "whoever can sign in" of a hub that has named nobody yet. */
   const namedAdmin = (login: string) => [...(firstGitHub()?.admins() ?? []), ...(options.admins ?? []), ...(hubOptions?.get().admins ?? [])].some((a) => a.toLowerCase() === login.toLowerCase())
   /** Who may change how a Binder reaches GitHub: its owners and admins (the hub's admins, while it has no owner). */
@@ -123,5 +128,5 @@ export function makeContext(spaces: Spaces, deps: { auth: Auth; options?: Option
   /** A note's or card's address in the web app: the first Binder's at the hub's own, as its links have always been. */
   const webUrl = (space: string, kind: 'note' | 'card', id: string) => `${options.publicUrl}${space === spaces.list()[0]?.id ? '' : `/${space}`}/#/${kind === 'note' ? 'notes' : 'work'}/${encodeURIComponent(id)}`
 
-  return { spaces, auth, hubOptions, brainSettings, brainMachines, dialed: deps.dialed, inference: deps.inference, sandboxes: deps.sandboxes, backends: deps.backends, clouds: deps.clouds, setups: deps.setups, webUrl, options, secure, callback, isLocal, terminals, backFor, sp, login, param, firstGitHub, isAdmin, namedAdmin, mayManageGitHub, signInSpace, fail, act, bodyOf, mayLink, mayLinkAll }
+  return { spaces, auth, hubOptions, brainSettings, brainMachines, dialed: deps.dialed, inference: deps.inference, sandboxes: deps.sandboxes, backends: deps.backends, clouds: deps.clouds, setups: deps.setups, webUrl, options, secure, callback, isLocal, terminals, backFor, sp, login, param, firstGitHub, isAdmin, namedAdmin, mayAddAgents, mayManageGitHub, signInSpace, fail, act, bodyOf, mayLink, mayLinkAll }
 }

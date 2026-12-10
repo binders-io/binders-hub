@@ -92,8 +92,8 @@ describe('Settings sections', () => {
     hub()
     onPhone()
     window.location.hash = '#/settings'
-    await mount(<Settings />)
-    const nav = screen.getByRole('navigation', { name: 'Settings' })
+    await mount(<App />)
+    const nav = await screen.findByRole('navigation', { name: 'Settings' })
     expect(within(nav).getAllByRole('link').length).toBe(13)
     expect(open()).toBeUndefined()
     expect(within(nav).getAllByRole('link').some((a) => a.getAttribute('aria-current'))).toBe(false)
@@ -102,7 +102,7 @@ describe('Settings sections', () => {
     expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull()
     // What comes up is read from its top.
     expect(document.activeElement).toBe(document.querySelector('.settings-pane h2'))
-    expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('#/settings')
+    expect(within(document.querySelector<HTMLElement>('.settings-head')!).getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('#/settings')
     window.location.hash = '#/settings'
     await waitFor(() => expect(open()).toBeUndefined())
     expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy()
@@ -113,7 +113,8 @@ describe('every section’s header', () => {
   it('says where you are, its name and one line, with the rest behind How this works', async () => {
     hub({ spaces: [{ id: 'acme', name: 'Acme', role: 'owner' }], space: 'acme' })
     window.location.hash = '#/settings/jira'
-    await mount(<Settings />)
+    await mount(<App />)
+    await waitFor(() => expect(open()).toBe('Jira'))
     const header = document.querySelector('.settings-pane .page-header') as HTMLElement
     expect(within(header).getByText('This binder · Acme')).toBeTruthy()
     expect(within(header).getByRole('heading', { level: 2, name: 'Jira' })).toBeTruthy()
@@ -133,7 +134,8 @@ describe('every section’s header', () => {
     window.location.hash = '#/settings/hubbinders'
     const stand = globalThis.fetch
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => (url === '/api/hub/binders' ? json({ binders: [] }) : stand(url, init))))
-    await mount(<Settings />)
+    await mount(<App />)
+    await waitFor(() => expect(open()).toBe('Binders'))
     const header = document.querySelector('.settings-pane .page-header') as HTMLElement
     expect(await within(header).findByRole('button', { name: 'New binder' })).toBeTruthy()
     window.location.hash = '#/settings/status'

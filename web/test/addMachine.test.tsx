@@ -107,6 +107,23 @@ describe('the Agents page’s one way in', () => {
     expect(model.textContent).toContain('Only this binder’s owners and admins can add one')
   })
 
+  it('on a hub whose admins add agents, shows anyone else every kind greyed with why, and Claude Code still theirs', async () => {
+    standInHub(undefined, { ...me, role: 'owner', mayAddAgents: false })
+    await mount(<Agents />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add an agent' }))
+    const dialog = (await screen.findByRole('dialog', { name: 'Add an agent' })) as HTMLElement
+    for (const kind of [/A machine with your code on it/, /A model, with no machine/, /Set one up by hand/]) {
+      const option = within(dialog).getByRole('button', { name: kind }) as HTMLButtonElement
+      expect(option.disabled).toBe(true)
+      expect(option.textContent).toContain('Only this hub’s admins add agents for now: ask one of them.')
+    }
+    expect(within(dialog).queryByText('Recommended')).toBeNull()
+    const claudeCode = within(dialog).getByRole('button', { name: /Use this hub from Claude Code/ }) as HTMLButtonElement
+    expect(claudeCode.disabled).toBe(false)
+    fireEvent.click(claudeCode)
+    expect(await within(dialog).findByRole('heading', { name: 'Paste one command' })).toBeTruthy()
+  })
+
   it('leads, with no agents yet, with an empty state whose one button is Add an agent', async () => {
     standInHub(() => hubState({ agents: [] }))
     await mount(<Agents />)

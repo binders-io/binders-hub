@@ -48,9 +48,11 @@ export function go(route: Route) {
 /**
  * The route, and whether the next screen is still on its way: until its code is here, the one you're on stays. A screen
  * whose code is here (`drawnAtOnce`) is drawn in the task the address changed in: going through a transition cost it
- * React's interruptible rendering, a third more script, and twice the time until it stopped changing.
+ * React's interruptible rendering, a third more script, and twice the time until it stopped changing. App's alone: a
+ * screen takes its part of the address from App, as a prop. A second copy kept its own listener, which App's drawing
+ * the new address took away before the browser got to it, so that screen never heard of the change.
  */
-export function useRoute(drawnAtOnce: (screen: Route['screen']) => boolean = () => false) {
+export function useRoute(drawnAtOnce: (screen: Route['screen']) => boolean) {
   const [route, setRoute] = useState(() => parse(window.location.hash))
   const [moving, startMoving] = useTransition()
   useEffect(() => {

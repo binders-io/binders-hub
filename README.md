@@ -246,10 +246,15 @@ The hub's secret, which seals what it keeps, is `HUB_SECRET`, or `hub/.data/secr
 
 ## Options
 
-Settings → Who gets in has who may sign in, the Binder whose GitHub App they sign in through and who the admins are, and Settings → Agents how change sets merge and who
-agents commit as. They're kept by the hub and take effect at once. Only admins change them; until someone names admins, whoever
+Settings → Who gets in has who may sign in, the Binder whose GitHub App they sign in through and who the admins are, and Settings → Agents how change sets merge, who
+agents commit as and who adds agents. They're kept by the hub and take effect at once. Only admins change them; until someone names admins, whoever
 can sign in can. An environment variable fixes one (Settings shows it as set on the hub): `HUB_ALLOWED_USERS`,
-`HUB_ALLOWED_ORGS`, `HUB_ADMINS`, `HUB_SIGN_IN_BINDER`, `MERGE_METHOD`, `HUB_AGENT_COMMITS`.
+`HUB_ALLOWED_ORGS`, `HUB_ADMINS`, `HUB_SIGN_IN_BINDER`, `MERGE_METHOD`, `HUB_AGENT_COMMITS`, `HUB_ADD_AGENTS`.
+
+Who adds agents is anyone who may change a Binder (`members`, the default) or only the hub's admins (`admins`), in every
+Binder: for a hub bringing agents in gradually. Kept to the admins, nobody else adds one by a machine's line, by hand, as
+a model or through an agent over MCP, and a line made before adds no new machine. Agents added before keep working, and a
+person's own MCP client (Claude Code, say) isn't an agent: it still works in their Binders as them.
 
 A few have no switch, as their defaults suit nearly every hub, and only an environment variable changes them:
 `HUB_POLL` (following GitHub by asking: `auto` while no webhook arrives, `on`, or `off`), `HUB_POLL_SECONDS` (how often, 30),

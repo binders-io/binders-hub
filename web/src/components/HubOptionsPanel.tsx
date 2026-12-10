@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
-import { Building2, Check, GitCommitHorizontal, GitMerge, LogIn, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
+import { Bot, Building2, Check, GitCommitHorizontal, GitMerge, LogIn, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
 import { call } from '../data/api'
 import type { HubOptions } from '../data/model'
 import { useStore } from '../data/store'
@@ -79,10 +79,14 @@ const commitChoices: Choice<HubOptions['agentCommits']>[] = [
   { value: 'owner', name: 'Always its owner', line: 'With the owner’s GitHub sign-in, as them.' },
   { value: 'app', name: 'Always the GitHub App', line: 'As the hub’s GitHub App and its bot.' },
 ]
+const addChoices: Choice<HubOptions['addAgents']>[] = [
+  { value: 'members', name: 'Anyone in a binder', line: 'Whoever may change a binder adds agents to it: by a machine’s line, by hand, or, for its owners and admins, a model.' },
+  { value: 'admins', name: 'Only the hub’s admins', line: 'For bringing agents in a few at a time. Everyone else is told to ask an admin, and their own Claude Code still works in their binders as them, through MCP. Agents added before keep working.' },
+]
 
 /**
  * The hub's options, the same for every binder on it and an admin's to change: `access` is who gets in and who's admin,
- * and `agents` how change sets merge and who agents commit as. Each is a row saying how it stands; an admin presses it to
+ * and `agents` how change sets merge, who agents commit as and who adds them. Each is a row saying how it stands; an admin presses it to
  * change it, in a dialog. Everyone else sees the rows as they are, with who can change them.
  */
 export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
@@ -133,15 +137,18 @@ export function HubOptionsPanel({ part }: { part: 'access' | 'agents' }) {
   if (part === 'agents') {
     const merge = mergeChoices.find((c) => c.value === options.mergeMethod)
     const commits = commitChoices.find((c) => c.value === options.agentCommits)
+    const adders = addChoices.find((c) => c.value === options.addAgents)
     return (
       <div className="hub-options">
         {who}
         <Rows label="Agents">
           <Row icon={<GitMerge size={16} />} title="Merging change sets" meta={merge?.name ?? options.mergeMethod} status={rowNote('mergeMethod')} onPress={press('mergeMethod')} trailing={off('mergeMethod') ? 'none' : undefined} label={off('mergeMethod') ? undefined : `Merging change sets: ${merge?.name}. Change it`} />
           <Row icon={<GitCommitHorizontal size={16} />} title="Agents’ commits and pull requests" meta={commits?.name ?? options.agentCommits} status={rowNote('agentCommits')} onPress={press('agentCommits')} trailing={off('agentCommits') ? 'none' : undefined} label={off('agentCommits') ? undefined : `Agents’ commits and pull requests: ${commits?.name}. Change it`} />
+          <Row icon={<Bot size={16} />} title="Who adds agents" meta={adders?.name ?? options.addAgents} status={rowNote('addAgents')} onPress={press('addAgents')} trailing={off('addAgents') ? 'none' : undefined} label={off('addAgents') ? undefined : `Who adds agents: ${adders?.name}. Change it`} />
         </Rows>
         <AnimatePresence>
           {open === 'mergeMethod' && <ChoiceDialog key="merge" title="Merging change sets" lead="How the hub merges a change set’s pull requests." choices={mergeChoices} value={options.mergeMethod} onPick={(mergeMethod) => void save({ mergeMethod })} onClose={() => setOpen(undefined)} note={note('mergeMethod')} />}
+          {open === 'addAgents' && <ChoiceDialog key="adders" title="Who adds agents" lead="In every binder on this hub. Hub admins always can." choices={addChoices} value={options.addAgents} onPick={(addAgents) => void save({ addAgents })} onClose={() => setOpen(undefined)} note={note('addAgents')} />}
           {open === 'agentCommits' && <ChoiceDialog key="commits" title="Agents’ commits and pull requests" lead="Who agents push and open pull requests as." choices={commitChoices} value={options.agentCommits} onPick={(agentCommits) => void save({ agentCommits })} onClose={() => setOpen(undefined)} note={note('agentCommits')} />}
         </AnimatePresence>
       </div>

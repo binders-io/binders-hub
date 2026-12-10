@@ -151,6 +151,8 @@ const failure = (message: string) => ({ content: [{ type: 'text' as const, text:
 export interface AgentMaking {
   issueToken: (agentId: string) => Promise<string>
   publicUrl: string
+  /** Whether a person may add agents on this hub: not, where its admins add them and they aren't one. */
+  mayAdd?: (login: string) => boolean
 }
 
 // How far an agent's runner may go, least first: an agent sets another up with no more than its own.
@@ -586,6 +588,8 @@ export function mcpServer(hub: Hub, actions: Actions, agentId: string, making?: 
   }, run(async (args: { name: string; tool?: string; model?: string; access?: (typeof accessOrder)[number]; repos?: string[]; binders?: string[]; skills?: string[]; parallel?: number }) => {
     if (!making) throw new Refused('This hub doesn’t set agents up over MCP: a person does it on the Agents page.')
     const me_ = me()
+    // The agent is its owner's, so it's theirs to be allowed to add.
+    if (making.mayAdd && !making.mayAdd(me_.owner)) throw new Refused(`Only this hub’s admins add agents for now, and @${me_.owner} isn’t one: ask one of them.`)
     const name = args.name.trim()
     const live = hub.state.agents.filter((a) => !a.revoked)
     if (live.some((a) => a.name.toLowerCase() === name.toLowerCase())) throw new Refused(`There’s an agent called ${name} already.`)

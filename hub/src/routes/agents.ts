@@ -11,6 +11,7 @@ import type { MachineTerminals } from '../../../shared/terminal.ts'
 import type { Context } from './context.ts'
 import { whatsWrongWithEndpoint } from '../agent/endpoint.ts'
 import { candidates, gateways } from '../brain/autoPick.ts'
+import { adminsAddAgents } from '../options.ts'
 
 // Agents set up by people, and their terminals.
 
@@ -21,9 +22,14 @@ const providerFor = (tool: AgentTool): Provider => (tool === 'codex' ? 'openai' 
 const layoutsMost = 100_000
 
 export async function agentRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, options, terminals, sp, login, param, isAdmin, namedAdmin, act, bodyOf, mayLinkAll, brainMachines, brainSettings, sandboxes, backends } = context
+  const { spaces, auth, options, terminals, sp, login, param, isAdmin, namedAdmin, mayAddAgents, act, bodyOf, mayLinkAll, brainMachines, brainSettings, sandboxes, backends } = context
+  /** On a hub whose admins add agents (Settings → Agents), anyone else is turned away before anything is made. */
+  const addingAgents = (request: FastifyRequest) => {
+    if (!mayAddAgents(login(request))) throw new Refused(adminsAddAgents)
+  }
   // Agents: set up by people, each with a token shown once.
   app.post('/api/agents', act(async (request) => {
+    addingAgents(request)
     // A model of its own isn't set here: that has its own routes, for the Binder's owners and admins, which check its address.
     const { endpoint: _notHere, sandbox: _notThis, cloud: _notThat, model: _itsOwn, smallModel: _itsOwnToo, ...body } = bodyOf(bodies.newAgent, request) as Record<string, unknown>
     await mayLinkAll(request, body.repos)
@@ -36,6 +42,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
   // Each machine that runs it joins below: the hub chooses its tool and makes its agent.
   app.post('/api/agents/join-line', act(async (request) => {
     if (!brainMachines) throw new Refused('This hub can’t add machines.')
+    addingAgents(request)
     const { token, expiresAt } = await brainMachines.agentLine(login(request), sp(request).id)
     const hub = options.publicUrl.replace(/\/+$/, '')
     return { token, expiresAt, command: { unix: `curl -fsSL ${hub}/install | sh -s -- join ${token}`, windows: `& ([scriptblock]::Create((irm ${hub}/install.ps1))) join ${token}` } }
@@ -64,6 +71,9 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
       // The same machine again is the same agent: its owner's, in this Binder, on this host, running this tool.
       const again = agents.find((a) => a.owner.toLowerCase() === line.by.toLowerCase() && a.runsOn?.toLowerCase() === host.toLowerCase() && runnerShown(a).tool === tool.id)
       let agent = again
+      // A line made before the hub's admins took adding agents on adds none now, unless its maker is one of them. The
+      // machine that joined before, joining again, is still its agent.
+      if (!agent && !mayAddAgents(line.by)) return turnedAway(403, `Only this hub’s admins add agents for now, so @${line.by}’s line can’t add this machine to ${info.name}. Ask one of them for a line.`)
       if (!agent) {
         // Only repos the Binder’s own list allows, when it has one: else the folder's, as they are.
         const found = [...new Set((body.repos ?? []).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))]
@@ -391,6 +401,7 @@ export async function agentRoutes(app: FastifyInstance, context: Context) {
 
   app.post('/api/agents/endpoint', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, act(async (request) => {
     manager(request, 'add')
+    addingAgents(request)
     const body = (request.body ?? {}) as Record<string, unknown>
     const name = typeof body.name === 'string' ? body.name : ''
     const endpoint = endpointFrom(body)

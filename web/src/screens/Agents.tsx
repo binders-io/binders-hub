@@ -236,11 +236,15 @@ export function Agents({ add = false }: { add?: boolean }) {
  */
 function AddAgent({ onClose, onMade }: { onClose: () => void; onMade: (made: { agent: Agent; token: string }) => void }) {
   const manager = useMayManageBinder()
+  // On a hub whose admins add agents (Settings → Agents), anyone else has Claude Code, which isn't one, and sees why.
+  const mayAdd = useStore().state.me?.mayAddAgents !== false
+  const adminsAdd = 'Only this hub’s admins add agents for now: ask one of them.'
   const options: GuidedOption[] = [
-    { id: 'machine', icon: <Laptop size={18} />, name: 'A machine with your code on it', line: 'Run one line where your repos are. It works there with Claude Code, Codex or another tool.', recommended: true },
-    { id: 'model', icon: <Cloud size={18} />, name: 'A model, with no machine', disabled: !manager,
-      line: manager ? 'The hub runs it: it distills, writes notes, answers chats, debriefs and challenges. It can’t read or change code.' : 'Only this binder’s owners and admins can add one: it reads the binder’s notes and spends a key.' },
-    { id: 'hand', icon: <SlidersHorizontal size={18} />, name: 'Set one up by hand', line: 'Choose its tool, repos and limits first, then start it with its token.' },
+    { id: 'machine', icon: <Laptop size={18} />, name: 'A machine with your code on it', disabled: !mayAdd, recommended: mayAdd,
+      line: mayAdd ? 'Run one line where your repos are. It works there with Claude Code, Codex or another tool.' : adminsAdd },
+    { id: 'model', icon: <Cloud size={18} />, name: 'A model, with no machine', disabled: !manager || !mayAdd,
+      line: !mayAdd ? adminsAdd : manager ? 'The hub runs it: it distills, writes notes, answers chats, debriefs and challenges. It can’t read or change code.' : 'Only this binder’s owners and admins can add one: it reads the binder’s notes and spends a key.' },
+    { id: 'hand', icon: <SlidersHorizontal size={18} />, name: 'Set one up by hand', disabled: !mayAdd, line: mayAdd ? 'Choose its tool, repos and limits first, then start it with its token.' : adminsAdd },
     { id: 'claude-code', icon: <SquareTerminal size={18} />, name: 'Use this hub from Claude Code', line: 'Adds the hub to your own Claude Code, working as you. It isn’t an agent: it takes no cards.' },
   ]
   const done = (nav: { close: () => void }) => <button type="button" className="button primary" onClick={nav.close}>Done</button>

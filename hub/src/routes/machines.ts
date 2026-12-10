@@ -11,7 +11,7 @@ import type { Context } from './context.ts'
 // What machines reach: the runner and its installer, agents and people over MCP, and GitHub's webhooks.
 
 export async function machineRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, options, backFor, isAdmin, namedAdmin } = context
+  const { spaces, auth, options, backFor, isAdmin, namedAdmin, mayAddAgents } = context
   // The runner, as one file to download: code, no secrets, so no sign-in needed.
   app.get('/runner/binders-runner.mjs', async (_request, reply) => {
     try {
@@ -75,7 +75,7 @@ export async function machineRoutes(app: FastifyInstance, context: Context) {
       // Its token speaks as its owner's agent, so only while its owner is in the Binder (one with no members is open to
       // everyone), or is one of the hub's named admins and it has no owner.
       if (!spaces.roleFor(space.id, there.owner, namedAdmin(there.owner))) return setByHand(reply, `@${there.owner} isn’t in this binder any more, so ${there.name} can’t work in it. Ask one of its owners to add them back, or set the agent up again under someone who is in it.`)
-      return serve(request, reply, mcpServer(space.hub, space.actions, agent.id, { issueToken: (id) => auth.issueAgentToken(id, space.id), publicUrl: options.publicUrl }, space.jira, agent.run))
+      return serve(request, reply, mcpServer(space.hub, space.actions, agent.id, { issueToken: (id) => auth.issueAgentToken(id, space.id), publicUrl: options.publicUrl, mayAdd: mayAddAgents }, space.jira, agent.run))
     }
     if (token?.startsWith('bnd_')) return setByHand(reply, agentStale)
     // A person's token: signed in through OAuth, acting as themselves in the binder the connection is for.

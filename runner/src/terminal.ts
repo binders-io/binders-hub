@@ -255,7 +255,14 @@ export class Terminals {
   /** Every terminal an agent opened for a card, stopped: the card's over. */
   async endFor(card: string) {
     // Unless a person has taken one over: it's theirs now, for them to close.
-    await Promise.all([...this.sessions.values()].filter((s) => s.info.card === card && !s.info.run && !s.touched).map((s) => s.holder?.stopAndWait(3000)))
+    const ending = [...this.sessions.values()].filter((s) => s.info.card === card && !s.info.run && !s.touched)
+    await Promise.all(ending.map(async (session) => {
+      await session.holder?.stopAndWait(3000)
+      // Its holder has gone, and it comes off the list once its last output is read, which on a busy machine is a moment
+      // later. Waited for: a runner that stops next (one job, then out) stops reading what it holds, and one it stopped
+      // reading first stayed listed for good.
+      for (let waited = 0; this.sessions.get(session.info.sid) === session && waited < 5000; waited += 50) await new Promise((done) => setTimeout(done, 50))
+    }))
     for (const [sid, session] of this.over) if (session.info.card === card) this.over.delete(sid)
   }
 

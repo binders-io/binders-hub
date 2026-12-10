@@ -47,7 +47,7 @@ const setCookie = (reply: FastifyReply, name: string, value: string, maxAge: num
 
 
 export async function signInRoutes(app: FastifyInstance, context: Context) {
-  const { spaces, auth, hubOptions, options, secure, isLocal, login, isAdmin, mayManageGitHub, signInSpace, fail, callback } = context
+  const { spaces, auth, hubOptions, options, secure, isLocal, login, isAdmin, mayAddAgents, mayManageGitHub, signInSpace, fail, callback } = context
   /**
    * A newer commit the server's updater (deploy/update.sh) didn't put in, because its tests failed: what it wrote for
    * us, the commit, when, its subject and how the tests ended. Not the one running (a later run put it in after all).
@@ -274,6 +274,8 @@ export async function signInRoutes(app: FastifyInstance, context: Context) {
     hubAdmin: isAdmin(request.user!.login),
     // Who agents' commits are by, when the hub's admins fixed it for all: the Agents page shows it and can't change it.
     agentCommits: hubOptions?.get().agentCommits ?? 'agent',
+    // Whether they may add agents: not where the hub's admins add them (Settings → Agents) and they aren't one.
+    mayAddAgents: mayAddAgents(request.user!.login),
     // Which commit the hub runs, and for its admins a newer one that didn't get in because its tests failed.
     version: process.env.BINDERS_COMMIT ? { commit: process.env.BINDERS_COMMIT, subject: process.env.BINDERS_COMMIT_SUBJECT || undefined, repo: process.env.BINDERS_REPO_URL || undefined } : undefined,
     updateFailed: isAdmin(request.user!.login) ? await updateFailed() : undefined,

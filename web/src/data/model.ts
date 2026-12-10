@@ -48,6 +48,8 @@ export interface Me {
   hubAdmin?: boolean
   /** Who agents' commits are by: each agent's choice (agent), or fixed for all by the hub's admins. */
   agentCommits?: 'agent' | 'owner' | 'app'
+  /** Whether they may add agents: not where the hub's admins add them and they aren't one. Left out by an older hub: yes. */
+  mayAddAgents?: boolean
   /** The commit the hub runs, when it was built by the server's updater. */
   version?: { commit: string; subject?: string; repo?: string }
   /** For its admins: a newer commit the server didn't put in, because its tests failed, and how they ended. */
@@ -84,4 +86,6 @@ export interface HubOptions {
   /** The Binder people sign in through at the hub's own address: none, the first with a GitHub App. */
   signInBinder: string
   agentCommits: 'agent' | 'owner' | 'app'
+  /** Who adds agents, in every binder: anyone who may change it (members), or only the hub's admins. */
+  addAgents: 'members' | 'admins'
 }

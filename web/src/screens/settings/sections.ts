@@ -27,7 +27,7 @@ export const sections: Section[] = [
   { id: 'access', group: 'hub', label: 'Who gets in', detail: 'Who may sign in to this hub, and who runs it.' },
   { id: 'hubbinders', group: 'hub', hubAdmin: true, label: 'Binders', detail: 'Every binder on this hub, and who owns it.' },
   { id: 'brain', group: 'hub', label: 'Inference providers', detail: 'The models the hub sums up, answers and talks with.' },
-  { id: 'agents', group: 'hub', label: 'Agents', detail: 'How change sets merge, and who agents commit as.' },
+  { id: 'agents', group: 'hub', label: 'Agents', detail: 'How change sets merge, who agents commit as, and who adds them.' },
   { id: 'clouds', group: 'hub', hubAdmin: true, label: 'Cloud runners', detail: 'Where agents’ jobs run when they work in the cloud: machines of yours and clouds, each machine gone when its job is.' },
   { id: 'status', group: 'hub', label: 'Status', detail: 'How the hub is doing, and the addresses clients use to reach it.' },
 ]

@@ -9,6 +9,8 @@ export type DevLogin = 'auto' | 'on' | 'off'
 export type MergeMethod = 'merge' | 'squash' | 'rebase'
 /** Who agents' commits, pushes and pull requests are by: as each agent is set (agent), or the same for all. */
 export type AgentCommits = 'agent' | 'owner' | 'app'
+/** Who adds agents: anyone who may change a binder, in it (members), or only the hub's admins, for a slower start. */
+export type AddAgents = 'members' | 'admins'
 
 export interface HubOptions {
   /** Following GitHub by asking: while no webhook arrives (auto), always (on), or never (off). */
@@ -37,6 +39,11 @@ export interface HubOptions {
    * owner, or always the hub's GitHub App. Fixed, it wins over every agent's setting.
    */
   agentCommits: AgentCommits
+  /**
+   * Who adds agents, in every binder: anyone who may change the binder (members), or only the hub's admins, for a hub
+   * bringing agents in gradually. Agents only: a person's own MCP client works as them, and isn't one.
+   */
+  addAgents: AddAgents
 }
 
 export const defaultOptions: HubOptions = {
@@ -51,7 +58,11 @@ export const defaultOptions: HubOptions = {
   signInBinder: '',
   devLogin: 'auto',
   agentCommits: 'agent',
+  addAgents: 'members',
 }
+
+/** Why someone can't add an agent, on a hub whose admins add them: and what still works for them. */
+export const adminsAddAgents = 'Only this hub’s admins add agents for now: ask one of them. Your own Claude Code still works in your binders as you, through MCP.'
 
 /** The environment variable that fixes each option. */
 export const optionVariables: Record<keyof HubOptions, string> = {
@@ -66,6 +77,7 @@ export const optionVariables: Record<keyof HubOptions, string> = {
   signInBinder: 'HUB_SIGN_IN_BINDER',
   devLogin: 'HUB_DEV_LOGIN',
   agentCommits: 'HUB_AGENT_COMMITS',
+  addAgents: 'HUB_ADD_AGENTS',
 }
 
 /**
@@ -95,6 +107,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Partial
   if (env[v.signInBinder]) out.signInBinder = env[v.signInBinder]!.trim()
   if (env[v.devLogin]) out.devLogin = env[v.devLogin] === '1' || env[v.devLogin] === 'on' ? 'on' : env[v.devLogin] === 'auto' ? 'auto' : 'off'
   if (env[v.agentCommits] && ['agent', 'owner', 'app'].includes(env[v.agentCommits]!)) out.agentCommits = env[v.agentCommits] as AgentCommits
+  if (env[v.addAgents] && ['members', 'admins'].includes(env[v.addAgents]!)) out.addAgents = env[v.addAgents] as AddAgents
   return out
 }
 
@@ -139,6 +152,10 @@ function checked(fields: Partial<HubOptions>): Partial<HubOptions> {
   if (fields.agentCommits !== undefined) {
     if (!['agent', 'owner', 'app'].includes(fields.agentCommits)) throw new Refusal('Agents’ commits are by each agent’s choice, its owner, or the hub’s GitHub App.')
     out.agentCommits = fields.agentCommits
+  }
+  if (fields.addAgents !== undefined) {
+    if (!['members', 'admins'].includes(fields.addAgents)) throw new Refusal('Agents are added by a binder’s members or by the hub’s admins.')
+    out.addAgents = fields.addAgents
   }
   return out
 }
