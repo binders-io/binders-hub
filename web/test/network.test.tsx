@@ -147,4 +147,16 @@ describe('work through an MCP client', () => {
     await settle(50)
     expect(screen.queryByRole('button', { name: /MCP client/ })).toBeNull()
   })
+
+  it('draws a connected client as available before it holds a card', async () => {
+    const now = new Date().toISOString()
+    standInHub(() => hubState({ agents: [agent('a1', 'Claude Code · web')], cards: [] }), undefined, { 'client:maya:claude code': { at: now, listening: false, client: { login: 'maya', as: 'Claude Code' } } })
+    await mount(<Network />)
+    await settle(50)
+    const client = screen.getByRole('button', { name: 'Claude Code, @maya’s MCP client: Connected, available' })
+    fireEvent.click(client)
+    const side = within(screen.getByRole('complementary', { name: 'The network' }))
+    expect(side.getByText(/claim_task/)).toBeTruthy()
+  })
 })
+

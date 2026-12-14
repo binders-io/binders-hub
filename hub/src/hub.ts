@@ -37,6 +37,9 @@ export interface Typing {
   text: string
 }
 
+/** How long a person's MCP client stays on the Network after its last call. */
+const clientMs = 15 * 60_000
+
 export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<string, Presence>]; typing: [Typing] }> {
   state: HubState = emptyState()
   version = 0
@@ -388,16 +391,31 @@ export class Hub extends EventEmitter<{ entries: [Entry[]]; presence: [Record<st
     this.emit('presence', this.presence())
   }
 
+  /** People's own MCP clients (their Claude Code, their editor) heard from lately: one for each person and name it goes by. */
+  private clients = new Map<string, { login: string; as: string; at: number }>()
+
+  /** A person's MCP client called, as the name it registered with: it's available to them here, whether or not it holds a card. */
+  clientSeen(login: string, as: string) {
+    const name = as.trim().slice(0, 100)
+    if (!name) return
+    const key = `client:${login.toLowerCase()}:${name.toLowerCase()}`
+    const was = this.clients.get(key)
+    this.clients.set(key, { login: was?.login ?? login, as: was?.as ?? name, at: Date.now() })
+    if (!was || Date.now() - was.at > 60_000) this.emit('presence', this.presence())
+  }
+
   presence(): Record<string, Presence> {
     const since = Date.now() - 2 * 60_000
+    const clients = Object.fromEntries([...this.clients.entries()].filter(([, c]) => c.at > Date.now() - clientMs).map(([key, c]) => [key, { at: new Date(c.at).toISOString(), listening: false, client: { login: c.login, as: c.as } } satisfies Presence]))
+    for (const [key, c] of this.clients) if (c.at <= Date.now() - clientMs) this.clients.delete(key)
     const ids = new Set([...this.seen.keys(), ...this.runs.keys()])
-    return Object.fromEntries([...ids].map((id) => {
+    return { ...clients, ...Object.fromEntries([...ids].map((id) => {
       const p = this.seen.get(id)
       const lately = [...(this.runners.get(id)?.values() ?? [])].filter((r) => r.at > since)
       const places = [...new Set(lately.flatMap((r) => (r.on ? [r.on] : [])))]
       const runs = this.runs.get(id)
       return [id, { at: new Date(p?.at ?? this.startedAt).toISOString(), listening: (p?.waiting ?? 0) > 0, ...(lately.length ? { runners: lately.length } : {}), ...(places.length ? { runnersOn: places } : {}), ...(runs?.length ? { runs } : {}) }]
-    }))
+    })) }
   }
 
   /** The hub's own changes, and what agents do through its tools. */

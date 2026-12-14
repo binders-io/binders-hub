@@ -97,3 +97,20 @@ describe('a card for an MCP client, by name', () => {
     assert.equal(nextFor(hub.state, agent)?.id !== undefined, true)
   })
 })
+
+describe('a person’s MCP client on the Network', () => {
+  it('is available as soon as it is heard from, by the name it registered with, and once however often it calls', async () => {
+    const { hub } = await setUp()
+    const heard: number[] = []
+    hub.on('presence', () => heard.push(1))
+    hub.clientSeen('Maya', 'Claude Code')
+    hub.clientSeen('maya', 'claude code')
+    assert.equal(heard.length, 1)
+    const here = hub.presence()['client:maya:claude code']
+    assert.deepEqual(here?.client, { login: 'Maya', as: 'Claude Code' })
+    assert.equal(here?.listening, false)
+    // An agent of the hub's isn't one, and a call with no name isn't heard.
+    hub.clientSeen('maya', '  ')
+    assert.deepEqual(Object.keys(hub.presence()).filter((id) => id.startsWith('client:')), ['client:maya:claude code'])
+  })
+})

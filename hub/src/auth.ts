@@ -693,7 +693,7 @@ export class Auth {
     await this.kv.set(`person-tokens-of:${stored.user.login.toLowerCase()}`, JSON.stringify(mine.filter((t) => t.id !== stored.id)))
   }
 
-  async personFor(token: string | undefined): Promise<{ user: User; token?: string; space?: string; spaces?: string[]; id: string; kind: 'app' | 'mcp' } | undefined> {
+  async personFor(token: string | undefined): Promise<{ user: User; token?: string; space?: string; spaces?: string[]; id: string; app: string; kind: 'app' | 'mcp' } | undefined> {
     if (!token?.startsWith('bnp_')) return undefined
     const raw = await this.kv.get(`person-token:${sha(token)}`)
     if (!raw) return undefined
@@ -705,7 +705,7 @@ export class Auth {
     } catch {
       // Sealed with another secret: the token stands, its GitHub token doesn't.
     }
-    return { user: stored.user, token: githubToken, space: stored.space, ...(stored.spaces ? { spaces: stored.spaces } : {}), id: stored.id, kind: stored.kind ?? 'app' }
+    return { user: stored.user, token: githubToken, space: stored.space, ...(stored.spaces ? { spaces: stored.spaces } : {}), id: stored.id, app: stored.app, kind: stored.kind ?? 'app' }
   }
 
   /**

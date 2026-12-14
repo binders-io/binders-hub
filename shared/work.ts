@@ -243,6 +243,8 @@ export interface Presence {
   runnersOn?: string[]
   /** Its cloud runs: machines the hub started for it, one job each. */
   runs?: RunView[]
+  /** Set for a person's own MCP client (not an agent): whose it is, and the name it registered with. Its key is client:login:name. */
+  client?: { login: string; as: string }
 }
 
 /** A cloud run, live: one machine the hub started for one of an agent's jobs, gone when the job ends. */

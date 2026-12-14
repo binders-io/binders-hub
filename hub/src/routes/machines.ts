@@ -100,6 +100,8 @@ export async function machineRoutes(app: FastifyInstance, context: Context) {
       return space ? [{ id: s.info.id, name: s.info.name, role: s.role, hub: space.hub, actions: space.actions, brain: space.brain }] : []
     })
     if (!places.length) return unauthorized(reply, request)
+    // Heard from: this client is available to its person in each binder it reaches, on the Network.
+    for (const place of places) place.hub.clientSeen(person.user.login, person.app)
     return serve(request, reply, personServer(places, { login: person.user.login, name: person.user.name }, context.brainSettings ? { settings: context.brainSettings, url: context.webUrl } : undefined))
   }
   // The hub's own, for an agent's token and a person's; and a binder's, for a person connecting to one binder. A runner's

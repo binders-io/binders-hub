@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { ArrowRight, Bot, CircleAlert, GitPullRequestArrow, Hand, Orbit, Plug, Radio, X } from 'lucide-react'
+import type { Presence } from '../../../shared/work.ts'
 import type { Activity, Agent, Card, ChangeSet, Stage } from '../data/model'
 import { isListening, isOnline, useHub, usePresence, useClock } from '../data/store'
 import { AgentAvatar, PersonAvatar, afterName, ago, stageTone } from '../components/bits'
@@ -39,14 +40,18 @@ const inFlight = (c: Card) => c.stage === 'working' || c.stage === 'blocked' || 
 const clientId = (held: { login: string; as: string }) => `client:${held.login.toLowerCase()}:${held.as.toLowerCase()}`
 export const isClient = (id: string) => id.startsWith('client:')
 
-/** The MCP clients holding cards in flight, each as the map draws an agent: its name, and whose it is. */
-export function clientsOf(cards: Card[]): Agent[] {
+/**
+ * The MCP clients on the map, each as it draws an agent: those holding cards in flight, and those the hub heard from
+ * lately (`presence`), connected and available though they hold nothing.
+ */
+export function clientsOf(cards: Card[], presence: Record<string, Presence> = {}): Agent[] {
   const found = new Map<string, Agent>()
+  const add = (id: string, login: string, as: string) => { if (!found.has(id)) found.set(id, { id, name: as, provider: 'other', owner: login, repos: [], binders: [], skills: [], createdAt: '' }) }
   for (const card of cards) {
     if (!card.heldBy || card.agentId || !inFlight(card)) continue
-    const id = clientId(card.heldBy)
-    if (!found.has(id)) found.set(id, { id, name: card.heldBy.as, provider: 'other', owner: card.heldBy.login, repos: [], binders: [], skills: [], createdAt: '' })
+    add(clientId(card.heldBy), card.heldBy.login, card.heldBy.as)
   }
+  for (const [id, p] of Object.entries(presence)) if (p.client && isClient(id)) add(id, p.client.login, p.client.as)
   return [...found.values()]
 }
 
@@ -59,7 +64,7 @@ function agentState(agent: Agent, cards: Card[]): { tone: Tone; status: string }
   if (asks) return { tone: 'amber', status: asks === 1 ? 'Asks you' : `Asks you ${asks}×` }
   if (busy.length) return { tone: 'blue', status: busy.length === 1 ? (busy[0].doing ?? 'Working') : `Working on ${busy.length}` }
   // A client is here only for what it holds: nothing being built, its work is with a person or in review.
-  if (isClient(agent.id)) return { tone: 'green', status: 'Its work is with you' }
+  if (isClient(agent.id)) return cards.length ? { tone: 'green', status: 'Its work is with you' } : { tone: 'green', status: 'Connected, available' }
   if (isModelAgent(agent)) return modelReady(agent) ? { tone: 'green', status: 'Ready' } : { tone: 'faint', status: 'Needs attention' }
   if (isListening(agent)) return { tone: 'green', status: 'Listening for work' }
   if (isOnline(agent)) return { tone: 'green', status: 'Online' }
@@ -397,7 +402,8 @@ export function NetworkMap({ compact = false, picked, onPick, onPickedMoved }: {
   const [focus, setFocus] = useState<string>()
 
   // The hub's agents, and the MCP clients working cards beside them.
-  const live = useMemo(() => [...agents.filter((a) => !a.revoked), ...clientsOf(cards)], [agents, cards])
+  const presenceNow = useHub((s) => s.presence)
+  const live = useMemo(() => [...agents.filter((a) => !a.revoked), ...clientsOf(cards, presenceNow)], [agents, cards, presenceNow])
   const pullCard = useMemo(() => new Map(pulls.filter((p) => p.cardId).map((p) => [p.id, p.cardId!])), [pulls])
   const { center, reach, nodes, edges, crowded } = useMemo(() => layout(size, live, cards, sets, pullCard, me, compact), [size, live, cards, sets, pullCard, me, presence, compact]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (picked) onPickedMoved?.(nodes.find((n): n is Node => n.id === picked && n.kind !== 'more')) }, [nodes]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -709,13 +715,13 @@ function Detail({ node, onClose }: { node: Node; onClose: () => void }) {
           <div><dt>Through</dt><dd>@{a.owner}’s MCP client</dd></div>
           <div><dt>Works as</dt><dd>@{a.owner}</dd></div>
         </dl>
-        <h3>Holding</h3>
+        {node.cards.length > 0 && <h3>Holding</h3>}
         <ul className="detail-cards">
           {node.cards.map((c) => (
             <li key={c.id}><a href={href({ screen: 'work', id: c.id })}><i className={`tone-${cardTone(c)}`} /><span>{c.title}</span><em>{c.needsYou ? 'asks you' : stageWord[c.stage]}</em></a></li>
           ))}
         </ul>
-        <p className="detail-brief">A terminal or editor connected to the hub as @{a.owner} took {node.cards.length === 1 ? 'this card' : 'these cards'} itself. It shows here for as long as it holds one.</p>
+        <p className="detail-brief">{node.cards.length ? `A terminal or editor connected to the hub as @${a.owner} took ${node.cards.length === 1 ? 'this card' : 'these cards'} itself.` : `A terminal or editor connected to the hub as @${a.owner}. It has no card yet: it takes one with claim_task.`} It shows here while it holds one or is in use, and for 15 minutes after.</p>
       </div>
     )
   }
